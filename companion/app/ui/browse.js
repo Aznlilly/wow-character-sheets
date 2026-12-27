@@ -126,9 +126,23 @@ function mail(src, c) {
     m.items.length > 0 && h("div", { class: "bags" }, m.items.map(s => tile(src, s))))),
   hidden > 0 && h("p", { class: "dim small" }, `${plural(hidden, "more message")} waiting. The game shows them once you take some out.`)];
 }
+/** Everyone who knows each recipe, by profession and name. */
+function knownBy() {
+  const known = new Map();
+  for (const e of everyone()) for (const p of e.c.professions) for (const id of p.recipes) {
+    const key = `${p.name}\n${e.src.data.recipes[id]?.name}`;
+    known.set(key, (known.get(key) || new Map()).set(ident(e.src, e.c), e));
+  }
+  return known;
+}
+function alsoKnown(who, { src, c }) {
+  const others = [...who.values()].filter(e => ident(e.src, e.c) !== ident(src, c));
+  return others.length > 0 && h("div", { class: "faint small cut", title: list(others.map(e => fullName(e.c))) }, "Also known by ",
+    others.flatMap((e, i) => [i > 0 && ", ", h("span", { class: "named", style: classStyle(e.c) }, fullName(e.c))]));
+}
 /** The skills and the recipes can come from different shares of one friend. */
-function professions(src, known, unrecorded) {
-  const skills = known.professions, crafts = known.recipes;
+function professions(src, parts, unrecorded) {
+  const skills = parts.professions, crafts = parts.recipes, known = knownBy();
   const names = professionNames([skills, crafts].filter(k => k.state === "shown").flatMap(k => k.from.c.professions));
   const rows = names.map(name => ({ name, skill: skills.state === "shown" && skills.from.c.professions.find(p => p.name === name && p.maxRank > 0),
     recipes: crafts.state === "shown" ? crafts.from.c.professions.find(p => p.name === name)?.recipes || [] : [] }));
@@ -142,7 +156,7 @@ function professions(src, known, unrecorded) {
     skill && h("div", { class: "bar", style: { "margin-top": "12px" } }, h("i", { style: { width: `${100 * skill.rank / skill.maxRank}%` } })),
     recipes.length > 0 && h("div", { class: "recipes" }, recipes.map(id => crafts.from.src.data.recipes[id]).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name)).map(r => h("div", { class: "line" },
       tile(crafts.from.src, { id: r.itemID, count: 1, name: r.name, icon: r.icon }),
-      h("div", {}, h("div", { class: "q cut", style: qualityStyle(crafts.from.src, r.itemID) }, r.name), h("div", { class: "faint small cut", title: materials(crafts.from.src, r) }, materials(crafts.from.src, r)))))))) ];
+      h("div", {}, h("div", { class: "q cut", style: qualityStyle(crafts.from.src, r.itemID) }, r.name), h("div", { class: "faint small cut", title: materials(crafts.from.src, r) }, materials(crafts.from.src, r)), alsoKnown(known.get(`${name}\n${r.name}`), crafts.from))))))) ];
 }
 
 // ---- lists of items and recipes
@@ -203,7 +217,7 @@ function table(rows, columns, none) {
   rows.length > filters.shown && h("div", { class: "row", style: { padding: "14px 20px" } }, button(`Show more of ${rows.length.toLocaleString()}`, () => { filters.shown += 200; render(); })));
 }
 const things = r => tile(r.src, { id: r.id, count: 1, name: r.name, link: r.link, icon: r.icon });
-const nameCell = r => h("div", { class: "line" }, things(r), h("div", {}, h("div", { class: "q", style: qualityStyle(r.src, r.id) }, r.name), r.kind && h("div", { class: "faint small" }, r.kind)));
+const nameCell = r => h("div", { class: "line name" }, things(r), h("div", {}, h("div", { class: "q", style: qualityStyle(r.src, r.id) }, r.name), r.kind && h("div", { class: "faint small" }, r.kind)));
 
 /** Why a list is empty: nothing matches, nobody shares it, or it was never recorded. */
 function nothingFound(icon, parts, what) {
@@ -218,10 +232,10 @@ function nothingFound(icon, parts, what) {
 function itemsPage() {
   const columns = [
     { key: "name", label: "Item", value: r => r.name, show: nameCell },
+    { key: "where", label: "Who has it", value: r => fullName([...r.places.values()][0].c), show: r => chips(holders(r), p => chip(p, p.text)) },
     { key: "quality", label: "Quality", spare: true, value: r => r.quality, show: r => h("span", { class: "dim" }, QUALITY_NAMES[r.quality] || "") },
     { key: "level", label: "Level", number: true, value: r => r.level, show: r => r.level || "" },
     { key: "total", label: "Count", number: true, value: r => r.total, show: r => r.total.toLocaleString() },
-    { key: "where", label: "Where", value: r => fullName([...r.places.values()][0].c), show: r => chips(holders(r), p => chip(p, p.text)) },
   ];
   const [list, update] = live(() => table(itemRows(), columns, () => nothingFound("items", ["gear", "bags", "bank", "mail"], "items")));
   return h("div", { class: "page" }, heading("Items"), h("div", { class: "tools" }, searchBox("Name, type or stat", update), scopePicks(),
@@ -233,9 +247,9 @@ function recipesPage() {
   if (filters.profession && !names.includes(filters.profession)) filters.profession = "";
   const columns = [
     { key: "name", label: "Recipe", value: r => r.name, show: nameCell },
+    { key: "who", label: "Known by", value: r => fullName(r.who[0].c), show: r => chips(r.who, w => chip(w)) },
     { key: "profession", label: "Profession", value: r => r.profession, show: r => r.profession },
     { key: "materials", label: "Materials", value: r => materials(r.src, r.recipe), show: r => h("span", { class: "dim small" }, materials(r.src, r.recipe)) },
-    { key: "who", label: "Who can make it", value: r => fullName(r.who[0].c), show: r => chips(r.who, w => chip(w)) },
   ];
   const [list, update] = live(() => table(recipeRows(), columns, () => nothingFound("recipes", ["recipes"], "recipes")));
   return h("div", { class: "page" }, heading("Recipes"), h("div", { class: "tools" }, searchBox("Recipe or material", update), scopePicks(),

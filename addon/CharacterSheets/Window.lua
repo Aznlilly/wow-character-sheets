@@ -733,14 +733,17 @@ local function OwnerLine(owner)
 	return skin.Colored(ns.FullName(entry.char), skin.ClassColor(entry.char)) .. (entry.mine and "" or (" (" .. entry.person .. ")")) .. (places ~= "" and (" " .. places) or "")
 end
 
-local function OwnersText(row)
-	local texts = {}
+-- As many as fit in this many letters, then how many more. The tooltip has them all.
+local function OwnersText(row, room)
+	local texts, used = {}, 0
 	for index, owner in ipairs(row.owners) do
-		if index > 3 then
-			texts[index] = (#row.owners - 3) .. " more"
+		local text = OwnerLine(owner)
+		used = used + #text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") + 4
+		if index > 1 and used > room - (index < #row.owners and 10 or 0) then
+			texts[index] = "+" .. (#row.owners - index + 1) .. " more"
 			break
 		end
-		texts[index] = OwnerLine(owner)
+		texts[index] = text
 	end
 	return table.concat(texts, "    ")
 end
@@ -827,7 +830,7 @@ local function FoundLines()
 		local item = row.source.items[row.stack.id] or {}
 		return {
 			icon = item.icon or QUESTION_MARK, quality = item.quality, text = row.name, color = skin.QualityColor(item.quality),
-			sub = OwnersText(row), right = row.total,
+			sub = OwnersText(row, 108), right = row.total,
 			tip = function(frame) ItemTooltip(frame, row.source, row.stack, AddOwners(row, "Where")) end,
 			click = function()
 				if not LinkInChat(row.source, row.stack) then
@@ -840,8 +843,8 @@ local function FoundLines()
 		local item = row.recipe.itemID and row.source.items[row.recipe.itemID] or {}
 		return {
 			icon = RecipeIcon(row.source, row.recipe), quality = item.quality, text = row.name, color = skin.QualityColor(item.quality),
-			sub = OwnersText(row), right = row.profession,
-			tip = RecipeTip(row.source, row.recipe, AddOwners(row, "Who can make it")),
+			sub = "Known by  " .. OwnersText(row, 82), right = row.profession,
+			tip = RecipeTip(row.source, row.recipe, AddOwners(row, "Known by")),
 			click = function() OpenOwner(row.owners[1]) end,
 		}
 	end)

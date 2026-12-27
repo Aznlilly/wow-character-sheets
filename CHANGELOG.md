@@ -13,6 +13,18 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+## Sheet 8 (2026-12-27)
+
+- New: the Crafting tab shows who knows each recipe, and Storage repeats the character's name on the bank and the mail.
+
+## Addon 0.11.0 (2026-12-27)
+
+- New: every recipe says who knows it, and long lists of names always fit.
+
+## App 0.12.0 (2026-12-27)
+
+- New: Items and Recipes show who has or knows each one right beside its name, and a character's recipes show who else knows them.
+
 ## Sheet 7 (2026-12-27)
 
 - New: the sheet's version is under the title of the Overview tab.

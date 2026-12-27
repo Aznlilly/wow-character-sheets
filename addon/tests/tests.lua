@@ -160,6 +160,9 @@ w.nav.recipes:Click()
 local recipes = w.pages.recipes.list
 check("recipes, mine and theirs", #recipes.lines == 3 and not lines(recipes):find("Characters", 1, true))
 for _, l in ipairs(recipes.lines) do l.tip(recipes) end
+local named = 0
+for _, l in ipairs(recipes.lines) do named = named + (l.sub:find("^Known by  |c") and 1 or 0) end
+check("every recipe says who knows it", named == #recipes.lines)
 
 w.status:Click()
 local checkup = w.pages.recorded.list

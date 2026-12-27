@@ -50,6 +50,8 @@ pub enum Content {
     #[default]
     Fill,
     Text(String),
+    /// Pieces of one text, each in its own color.
+    Colored(Vec<(String, u32)>),
     /// Always one of Blizzard's own picture addresses, built from numbers.
     Picture(String),
     /// A whole character, drawn larger than its spot, which cuts off the edges.
@@ -103,6 +105,24 @@ fn tint(color: u32, part: u32) -> u32 {
         let mix = (((color >> shift) & 255) * part + ((PANEL >> shift) & 255) * (100 - part)) / 100;
         all | mix << shift
     })
+}
+
+/// Names in their class colors, as many as fit in `room` letters, then how many more.
+fn who(characters: &[&Character], room: usize) -> Vec<(String, u32)> {
+    let (mut pieces, mut used) = (Vec::new(), 0);
+    for (at, c) in characters.iter().enumerate() {
+        let name = c.full_name();
+        used += name.chars().count() + 2;
+        if at > 0 && used > room {
+            pieces.push((format!("  +{} more", characters.len() - at), DIM));
+            break;
+        }
+        if at > 0 {
+            pieces.push((", ".into(), DIM));
+        }
+        pieces.push((name, class_color(c)));
+    }
+    pieces
 }
 
 fn thousands(n: i64) -> String {
@@ -402,22 +422,27 @@ fn storage(data: &Data, chosen: &[&Character], shows: &dyn Fn(&Character, &str) 
         let row = page.row(38);
         let spot = page.text(row, 1, ACROSS * 2 - 1, c.full_name(), 18, class_color(c));
         (spot.display, spot.underline) = (true, Some(tint(class_color(c), 45)));
-        for (part, label) in [("bags", "Bags"), ("bank", "Bank"), ("mail", "Mail")] {
-            if !shows(c, part) {
-                continue;
-            }
+        for (at, (part, label)) in [("bags", "Bags"), ("bank", "Bank"), ("mail", "Mail")].into_iter().filter(|(p, _)| shows(c, p)).enumerate() {
             let all = match part {
                 "bags" => totals(data, c.bags.iter().flat_map(|b| b.slots.values())),
                 "bank" => totals(data, c.bank.iter().flat_map(|b| b.slots.values())),
                 _ => totals(data, c.mail.iter().flat_map(|m| m.items.iter())),
             };
             let row = page.row(34);
-            page.text(row, 1, 8, label, 10, DIM).bold = true;
+            let mut title = vec![(label.to_string(), DIM)];
+            if at > 0 {
+                // The name on top can be far out of sight by now.
+                title.extend([("   ".into(), DIM), (c.full_name(), class_color(c))]);
+            }
+            page.put(row, 1, 1, ACROSS * 2 - 1, Content::Colored(title)).bold = true;
             for line in all.chunks(ACROSS) {
                 let (row, below) = (page.row(52), page.row(20));
                 page.row(6);
                 for (i, (stack, count)) in line.iter().enumerate() {
                     page.icon(data, row, 1 + i * 2, 1, stack, None);
+                    if let Some(note) = page.spots.last_mut().and_then(|s| s.note.as_mut()) {
+                        note.push_str(&format!("\n\n{}, {label}", c.full_name()));
+                    }
                     if *count > 1 {
                         page.text(below, 1 + i * 2, 1, thousands(*count), 9, TEXT).across = 1;
                     }
@@ -454,12 +479,11 @@ fn crafting(data: &Data, chosen: &[&Character], shows: &dyn Fn(&Character, &str)
                 (spot.color, spot.size) = (class_color(c), 10);
             }
         }
-        let mut recipes: BTreeMap<(&str, i64), Vec<String>> = BTreeMap::new();
-        let makers: Vec<_> = chosen.iter().filter(|c| shows(c, "recipes")).collect();
-        for c in &makers {
+        let mut recipes: BTreeMap<(&str, i64), Vec<&Character>> = BTreeMap::new();
+        for c in chosen.iter().filter(|c| shows(c, "recipes")) {
             for id in c.professions.iter().filter(|p| p.name == name).flat_map(|p| &p.recipes) {
                 if let Some(recipe) = data.recipes.get(id) {
-                    recipes.entry((&recipe.name, *id)).or_default().push(c.name.clone());
+                    recipes.entry((&recipe.name, *id)).or_default().push(c);
                 }
             }
         }
@@ -468,19 +492,22 @@ fn crafting(data: &Data, chosen: &[&Character], shows: &dyn Fn(&Character, &str)
             page.row(12);
         }
         for line in recipes.chunks(ACROSS) {
-            let (row, below) = (page.row(24), page.row(22));
-            page.row(10);
-            for (i, ((name, id), who)) in line.iter().enumerate() {
+            let (row, known, below) = (page.row(18), page.row(16), page.row(16));
+            page.row(12);
+            for (i, ((name, id), makers)) in line.iter().enumerate() {
                 let recipe = &data.recipes[id];
                 let made = Stack { id: recipe.item_id.unwrap_or(0), name: Some(name.to_string()), ..Default::default() };
                 let info = data.items.get(&made.id);
-                page.icon(data, row, 1 + i * 3, 2, &made, info.and_then(|i| i.icon).or(recipe.icon));
-                let who = if makers.len() > 1 { format!("   {}", who.join(", ")) } else { String::new() };
+                page.icon(data, row, 1 + i * 3, 3, &made, info.and_then(|i| i.icon).or(recipe.icon));
                 let spot = page.text(row, 2 + i * 3, 1, format!("  {name}"), 10, quality_color(info.and_then(|i| i.quality)));
-                (spot.bold, spot.down) = (true, 2);
-                spot.note = (!who.is_empty()).then(|| format!("Made by{}", &who[2..]));
+                spot.bold = true;
+                let mut names = vec![("  Known by ".to_string(), DIM)];
+                names.extend(who(makers, 40));
+                let spot = page.put(known, 2 + i * 3, 1, 1, Content::Colored(names));
+                (spot.size, spot.bold) = (8, true);
+                spot.note = (makers.len() > 1).then(|| format!("Known by\n{}", makers.iter().map(|c| c.full_name()).collect::<Vec<_>>().join("\n")));
                 let materials: Vec<String> = recipe.reagents.iter().map(|r| format!("{} {}", r.count, data.item_name(r))).collect();
-                page.text(below, 2 + i * 3, 1, format!("  {}", materials.join(", ")), 8, DIM).down = 0;
+                page.text(below, 2 + i * 3, 1, format!("  {}", materials.join(", ")), 8, DIM);
             }
         }
     }

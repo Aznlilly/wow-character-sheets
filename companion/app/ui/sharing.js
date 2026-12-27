@@ -156,7 +156,8 @@ function canvasView(c) {
   const whole = picture => { picture?.classList.add("whole"); return picture; };
   const inside = ({ content, color: ink }) => content.picture ? image(content.picture)
     : content.figure ? whole(image(content.figure)) : content.bar !== undefined
-    ? [h("span", {}, "■".repeat(content.bar)), h("span", { style: { color: "#3a3d42" } }, "■".repeat(20 - content.bar))] : content.text;
+    ? [h("span", {}, "■".repeat(content.bar)), h("span", { style: { color: "#3a3d42" } }, "■".repeat(20 - content.bar))]
+    : content.colored ? h("span", { style: { "white-space": "pre" } }, content.colored.map(([text, ink]) => h("span", { style: { color: color(ink) } }, text))) : content.text;
   return h("div", { style: { height: `${y.at(-1) * scale}px`, overflow: "hidden", background: "#121314" } },
     h("div", { class: "canvas", style: { width: `${x.at(-1)}px`, transform: `scale(${scale})`, "transform-origin": "0 0" } }, c.spots.map(s => h("div", { title: s.note, style: {
       left: `${x[s.column]}px`, top: `${y[s.row]}px`, width: `${x[s.column + s.columns] - x[s.column]}px`, height: `${y[s.row + s.rows] - y[s.row]}px`,

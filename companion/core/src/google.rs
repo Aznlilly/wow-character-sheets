@@ -447,6 +447,17 @@ fn draw(existing: &BTreeSet<i64>, at: usize, canvas: &Canvas, between: char, out
             Content::Fill => continue,
             // Plain values, so a name can't run anything in the sheet.
             Content::Text(text) => cell["userEnteredValue"] = json!({"stringValue": text}),
+            Content::Colored(pieces) => {
+                // Google counts letters in UTF-16.
+                let (mut text, mut at, mut runs) = (String::new(), 0, Vec::new());
+                for (piece, color) in pieces.iter().filter(|(piece, _)| !piece.is_empty()) {
+                    runs.push(json!({"startIndex": at, "format": {"foregroundColorStyle": rgb(*color)}}));
+                    at += piece.encode_utf16().count();
+                    text.push_str(piece);
+                }
+                cell["userEnteredValue"] = json!({"stringValue": text});
+                cell["textFormatRuns"] = json!(runs);
+            }
             Content::Bar(filled) => {
                 cell["userEnteredValue"] = json!({"stringValue": "■".repeat(BAR)});
                 let run = |start: usize, color: u32| json!({"startIndex": start, "format": {"foregroundColorStyle": rgb(color)}});

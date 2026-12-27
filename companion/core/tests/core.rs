@@ -782,6 +782,44 @@ fn drawn_tabs_follow_the_same_choices() {
 }
 
 #[test]
+fn every_recipe_says_who_knows_it() {
+    let mut data = sample();
+    let craft = data.characters.iter().flat_map(|c| &c.professions).find(|p| p.name == "Tailoring" && p.recipes.len() > 1).unwrap().clone();
+    data.characters[0].professions = vec![craft.clone()];
+    data.characters[1].surname = Some("Thistlewickenshire the Élégant 🧵".into());
+    for c in &mut data.characters[1..] {
+        c.professions = vec![sheets_core::model::Profession { recipes: craft.recipes[..1].to_vec(), ..craft.clone() }];
+    }
+    let share = Share { recipes: true, scope: Scope::All, ..Default::default() };
+    let names = |data: &Data| -> Vec<(String, Option<String>)> {
+        let canvas = drawn(data, &share).into_iter().find(|c| c.title == "Crafting").unwrap();
+        canvas.spots.iter().filter_map(|s| match &s.content {
+            Content::Colored(pieces) => Some((pieces.iter().map(|p| p.0.as_str()).collect::<String>().trim().trim_start_matches("Known by ").to_string(), s.note.clone())),
+            _ => None,
+        }).collect()
+    };
+    let all: Vec<String> = data.characters.iter().map(|c| c.full_name()).collect();
+    let shown = names(&data);
+    assert_eq!(shown.len(), craft.recipes.len());
+    let shared = shown.iter().find(|(_, note)| note.is_some()).unwrap();
+    assert!(shared.0.starts_with(&all[0]) && shared.0.ends_with(" more"), "{shared:?}");
+    assert!(all.iter().all(|name| shared.1.as_ref().unwrap().contains(name)));
+    assert!(shown.iter().filter(|(_, note)| note.is_none()).all(|(text, _)| *text == all[0]));
+    // Someone who doesn't share recipes isn't named.
+    let two = Share { skip: vec![data.characters[1].guid.clone()], ..share.clone() };
+    let text = format!("{:?}", drawn(&data, &two));
+    assert!(!text.contains("Thistlewickenshire"));
+    // Colors start where Google counts them, and never past the end.
+    for request in requests(&BTreeSet::new(), &tabs(&data, &share), &drawn(&data, &share), ',') {
+        for cell in request["updateCells"]["rows"].as_array().into_iter().flatten().flat_map(|r| r["values"].as_array().unwrap()) {
+            let length = cell["userEnteredValue"]["stringValue"].as_str().unwrap_or_default().encode_utf16().count() as u64;
+            let starts: Vec<u64> = cell["textFormatRuns"].as_array().into_iter().flatten().map(|r| r["startIndex"].as_u64().unwrap()).collect();
+            assert!(starts.is_sorted_by(|a, b| a < b) && starts.iter().all(|at| *at < length), "{starts:?} {length}");
+        }
+    }
+}
+
+#[test]
 fn figures_lose_the_empty_space_around_them() {
     // A tall figure off to one side of a wide, empty picture.
     let (width, height) = (160, 120);
