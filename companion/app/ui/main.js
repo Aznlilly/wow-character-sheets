@@ -42,7 +42,7 @@ function sidebar() {
       state.updates.app && h("div", { class: "nudge" }, h("span", { class: "grow" }, `Version ${state.updates.app} is ready`), button("Restart", restart, { kind: "main small", disabled: busy })),
       state.updates.waiting ? h("div", { class: "nudge" }, "New addon ready. Close the game and it goes in by itself.")
         : state.addon === "outdated" && h("div", { class: "nudge" }, h("span", { class: "grow" }, "Addon update ready"), button("Update", installAddon, { kind: "main small", disabled: busy })),
-      nav("settings", "settings", "Settings", state.dataError && alarm(state.dataError)),
+      nav("settings", "settings", "Settings", state.dataError ? alarm(state.dataError) : h("span", { class: "count", title: "The version of this app" }, `v${state.versions.app}`)),
       h("div", { class: "watch", title: "The game saves when you log out" }, h("span", { class: `dot ${state.dataError ? "bad" : state.savedAt ? "good" : ""}` }), state.savedAt ? `Game saved ${ago(state.savedAt)}` : "Waiting for the game to save")),
   ];
 }
@@ -52,6 +52,7 @@ const lookForUpdates = () => act("look", async () => { await invoke("look_for_up
 const chooseGame = () => act("game", () => invoke("choose_game"));
 
 // ---- settings
+const UPDATES = [[1, "Every hour"], [6, "Every 6 hours"], [24, "Once a day"], [168, "Once a week"], [0, "Only when I ask"]];
 function settingsPage() {
   const fact = (icon, title, text, ...actions) => h("div", { class: "option fixed" }, svg(icon), h("div", {}, h("h3", {}, title), h("p", {}, text)), actions);
   const change = work => async on => { try { await work(on); } catch (e) { toast(String(e), true); } render(); };
@@ -73,10 +74,12 @@ function settingsPage() {
     section("Google", fact("sheet", state.signedIn ? "Signed in" : "Not signed in", state.signedIn ? "The app can only see sheets it made, or that you picked." : state.googleReady ? "Needed for sheets, and for opening friends' sheets." : NO_GOOGLE,
       state.signedIn ? button("Sign out", () => act("out", () => invoke("sign_out"), "Signed out."), { disabled: busy }) : state.googleReady && signInButton())),
     section("This app",
-      fact("characters", `Version ${v.app}`, `Comes with addon ${v.addon} and makes sheet version ${v.sheet}.` + (state.updates.app ? ` Version ${state.updates.app} starts next time.` : state.updates.checkedAt ? ` Looked for new versions ${ago(state.updates.checkedAt)}.` : ""),
-        state.updates.app ? button("Restart", restart, { kind: "main", disabled: busy }) : button(busy === "look" ? "Looking…" : "Look now", lookForUpdates, { disabled: busy })),
+      fact("characters", `Version ${v.app}`, `Comes with addon ${v.addon} and makes sheet version ${v.sheet}.` + (state.updates.app ? ` Version ${state.updates.app} starts next time.` : state.updates.checkedAt ? ` Checked for new versions ${ago(state.updates.checkedAt)}.` : ""),
+        state.updates.app ? button("Restart", restart, { kind: "main", disabled: busy }) : button(busy === "look" ? "Checking…" : "Check now", lookForUpdates, { disabled: busy })),
       state.updates.problem && h("p", { class: "error small" }, state.updates.problem),
-      option("auto-update", null, "Update by itself", "Gets new versions of the app and the addon from this project's page on GitHub. The addon goes in while the game is closed.", state.autoUpdate, change(async on => { await invoke("set_auto_update", { on }); state.autoUpdate = on; })),
+      h("div", { class: "option fixed" }, h("div", {}, h("h3", {}, "Check for updates"), h("p", {}, state.updateHours ? "New versions of the app and the addon come from this project's page on GitHub by themselves. The addon goes in while the game is closed." : "Nothing is updated until you press Check now.")),
+        h("select", { id: "update-hours", "aria-label": "How often to check for updates", onchange: e => act("updates", () => invoke("set_update_hours", { hours: Number(e.target.value) })) },
+          UPDATES.map(([hours, text]) => h("option", { value: hours, selected: state.updateHours === hours }, text)))),
       option("autostart", null, "Start with Windows", "Opens quietly next to the clock, so your sheets stay up to date.", startsWithWindows, change(async on => { await invoke("set_autostart", { on }); startsWithWindows = on; })),
       option("tray", null, "Keep running when the window is closed", "Click the icon next to the clock to come back. Right-click it to quit.", !state.quitOnClose, change(async on => { await invoke("set_quit_on_close", { on: !on }); state.quitOnClose = !on; }))));
 }

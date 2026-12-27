@@ -1,7 +1,7 @@
 # Builds the companion app and the addon into dist. Run build.cmd to start it.
+param($dist = (Join-Path $PSScriptRoot 'dist'))
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$dist = Join-Path $root 'dist'
 $companion = Join-Path $root 'companion'
 $target = Join-Path $companion 'target'
 
@@ -54,7 +54,7 @@ $release = Join-Path $target 'release'
 try {
     Copy-Item (Join-Path $release 'character-sheets.exe') $dist -Force
 } catch {
-    Stop-Build "Couldn't replace dist\character-sheets.exe. If the app is running, right-click its icon next to the clock, choose Quit, and build again."
+    Stop-Build "Couldn't replace character-sheets.exe in $dist. If the app is running, right-click its icon next to the clock, choose Quit, and build again."
 }
 # Only builds made with the GNU toolchain need this file beside the app.
 $loader = Join-Path $release 'WebView2Loader.dll'
@@ -75,5 +75,5 @@ Compress-Archive -Path $addon -DestinationPath (Join-Path $dist 'CharacterSheets
 
 Invoke-Versions record (Get-Date -Format yyyy-MM-dd)
 
-Write-Host "`nDone. In dist:" -ForegroundColor Green
+Write-Host "`nDone. In ${dist}:" -ForegroundColor Green
 Get-ChildItem $dist | ForEach-Object { Write-Host "  $($_.Name)" }

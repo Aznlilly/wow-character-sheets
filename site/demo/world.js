@@ -134,7 +134,7 @@ function friend(id, name, minutes, sections, characters, more) {
 const share = (id, name, parts, more) => ({ id, name, scope: "accounts", accounts: ["one", "two"], characters: [], skip: [], own: {}, auto: true, accountNames: false, sheetId: `demo-${id}`, title: null, publishedAt: NOW - 240, ...Object.fromEntries(PARTS.map(([key]) => [key, parts.includes(key)])), ...more });
 const EVERYTHING = PARTS.map(p => p[0]);
 const world = {
-  game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: "0.10.0", versions: { app: "0.10.0", addon: "0.10.0", sheet: 6 }, updates: { app: null, waiting: false, checkedAt: NOW - 1800, problem: null }, autoUpdate: true,
+  game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: "0.10.0", versions: { app: "0.11.0", addon: "0.10.0", sheet: 7 }, updates: { app: null, waiting: false, checkedAt: NOW - 1800, problem: null }, updateHours: 6,
   data: DATA, dataError: null, savedAt: NOW - 130, googleReady: true, signedIn: true, shareErrors: {}, friendMinutes: 15, quitOnClose: false, hideInGame: false,
   accounts: [{ id: "one", name: "Main", used: true, characters: 2 }, { id: "two", name: "Alts", used: true, characters: 2 }],
   shares: [share("a", "My characters", EVERYTHING, { accountNames: true }), share("b", "What I can craft", ["professions", "recipes"])],
@@ -199,7 +199,7 @@ const answers = {
   refresh_friends() { world.friends.forEach(f => { f.refreshedAt = Date.now() / 1000; }); },
   look_for_updates() { world.updates.checkedAt = Date.now() / 1000; },
   set_friend_minutes({ minutes }) { world.friendMinutes = minutes; },
-  set_auto_update({ on }) { world.autoUpdate = on; },
+  set_update_hours({ hours }) { world.updateHours = hours; },
   set_quit_on_close({ on }) { world.quitOnClose = on; },
   set_hide_in_game({ on }) { world.hideInGame = on; },
   set_autostart() {},

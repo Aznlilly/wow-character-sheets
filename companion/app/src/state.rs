@@ -24,7 +24,8 @@ const CLIENT_FILE: &str = "google-client.json";
 const SETTINGS_FILE: &str = "settings.json";
 /// The addon that was downloaded last.
 const ADDON_FILE: &str = "addon.json";
-const LOOK_FOR_UPDATES: Duration = Duration::from_secs(6 * 3600);
+/// How often to look for new versions, unless someone chose otherwise.
+const UPDATE_HOURS: u64 = 6;
 const LOOK_AGAIN: Duration = Duration::from_secs(3600);
 
 #[derive(Default, Serialize, Deserialize)]
@@ -43,6 +44,8 @@ struct Settings {
     hide_in_game: bool,
     /// Off by default: new versions of the app and the addon come by themselves.
     manual_updates: bool,
+    /// How often to look for them.
+    update_hours: Option<u64>,
     /// The app version that was put in place last. When it still isn't the one
     /// running, trying again would go on forever.
     tried_update: Option<String>,
@@ -51,6 +54,13 @@ struct Settings {
     /// Settings of a newer app. Kept, so going back a version loses nothing.
     #[serde(flatten)]
     rest: BTreeMap<String, serde_json::Value>,
+}
+
+impl Settings {
+    /// 0 when nothing should happen by itself.
+    fn update_hours(&self) -> u64 {
+        if self.manual_updates { 0 } else { self.update_hours.unwrap_or(UPDATE_HOURS).max(1) }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -208,7 +218,8 @@ pub struct View {
     addon_version: Option<String>,
     versions: Versions,
     updates: UpdateState,
-    auto_update: bool,
+    /// 0 is never, only when asked.
+    update_hours: u64,
     accounts: Vec<AccountView>,
     /// When the game last saved new data.
     saved_at: Option<i64>,
@@ -387,7 +398,7 @@ impl App {
             addon_version: inner.settings.game.as_deref().and_then(locate::addon_version),
             versions: Versions { app: self.version.clone(), addon: addon.version.clone(), sheet: LAYOUT },
             updates,
-            auto_update: !inner.settings.manual_updates,
+            update_hours: inner.settings.update_hours(),
             game: inner.settings.game.clone(),
             accounts: inner
                 .settings
@@ -484,10 +495,21 @@ impl App {
         self.updates.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn set_auto_update(&self, on: bool) -> Result<(), String> {
+    /// 0 turns it off.
+    pub fn set_update_hours(&self, hours: u64) -> Result<(), String> {
         let mut inner = self.inner();
-        inner.settings.manual_updates = !on;
-        self.save(&inner)
+        let was_off = inner.settings.manual_updates;
+        inner.settings.manual_updates = hours == 0;
+        if hours > 0 {
+            inner.settings.update_hours = Some(hours);
+        }
+        self.save(&inner)?;
+        drop(inner);
+        // Turned on again: look right away. A shorter wait counts from now.
+        let mut state = self.updates();
+        let soonest = Instant::now() + Duration::from_secs(hours * 3600);
+        state.next = if was_off { None } else { state.next.map(|at| at.min(soonest)) };
+        Ok(())
     }
 
     /// Whether to start the new version now, without anyone noticing.
@@ -517,8 +539,9 @@ impl App {
     /// Downloads whatever is newer. The app is replaced on disk and starts next time.
     pub fn look_for_updates(&self) -> Result<(), String> {
         let result = self.download_updates(&update_source());
+        let wait = Duration::from_secs(self.inner().settings.update_hours().max(1) * 3600);
         let mut state = self.updates();
-        state.next = Some(Instant::now() + if result.is_ok() { LOOK_FOR_UPDATES } else { LOOK_AGAIN });
+        state.next = Some(Instant::now() + if result.is_ok() { wait } else { LOOK_AGAIN });
         state.problem = result.as_ref().err().cloned();
         if result.is_ok() {
             state.checked_at = Some(now());

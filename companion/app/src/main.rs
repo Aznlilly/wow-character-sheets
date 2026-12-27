@@ -50,8 +50,8 @@ fn look_for_updates(app: State<App>) -> Reply<()> {
 }
 
 #[tauri::command(async)]
-fn set_auto_update(app: State<App>, on: bool) -> Reply<()> {
-    app.set_auto_update(on)
+fn set_update_hours(app: State<App>, hours: u64) -> Reply<()> {
+    app.set_update_hours(hours)
 }
 
 #[tauri::command(async)]
@@ -281,7 +281,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            view, choose_game, save_account, install_addon, look_for_updates, set_auto_update, restart, sign_in, sign_out, save_share, remove_share, publish, preview, figure,
+            view, choose_game, save_account, install_addon, look_for_updates, set_update_hours, restart, sign_in, sign_out, save_share, remove_share, publish, preview, figure,
             open_sheet, add_friend, refresh_friends, rename_friend, remove_friend, set_friend_minutes, autostart, set_autostart, set_quit_on_close, set_hide_in_game
         ])
         .run(context)

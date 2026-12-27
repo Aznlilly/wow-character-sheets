@@ -218,6 +218,8 @@ fn overview(data: &Data, share: &Share, names: &BTreeMap<String, String>, chosen
     if golden.len() > 1 {
         page.text(title, 5, 4, format!("{}  in all", sum(&golden)), 14, GOLD).across = 2;
     }
+    let row = page.row(22);
+    page.text(row, 1, 5, format!("Made by Character Sheets, sheet version {LAYOUT}"), 9, DIM).down = 0;
     // One account's name alone would only hint that there are more.
     let by_account = share.account_names && chosen.iter().any(|c| c.account != chosen[0].account);
     let accounts: Vec<Option<&String>> = if by_account {
@@ -281,9 +283,6 @@ fn overview(data: &Data, share: &Share, names: &BTreeMap<String, String>, chosen
             }
         }
     }
-    page.row(24);
-    let row = page.row(24);
-    page.text(row, 1, 5, format!("Made with Character Sheets, sheet version {LAYOUT}"), 8, 0x6E6D69);
     page.done()
 }
 

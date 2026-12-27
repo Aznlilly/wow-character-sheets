@@ -2,8 +2,9 @@
 # Everyone's app then updates itself. Only versions without a release yet are published.
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
-$dist = Join-Path $root 'dist'
 $companion = Join-Path $root 'companion'
+# Not dist: an app started from there has to get this version as an update.
+$dist = Join-Path (Join-Path $companion 'target') 'publish'
 $owner = 'Aznlilly'
 $repo = "$owner/wow-character-sheets"
 
@@ -45,7 +46,7 @@ if ($branch -ne 'main') {
     Stop-Release "Releases are made from main, and this is $branch."
 }
 
-& (Join-Path $root 'build.ps1')
+& (Join-Path $root 'build.ps1') $dist
 Assert-Worked 'Nothing was published, because the build failed.'
 if (Test-Path (Join-Path $dist 'WebView2Loader.dll')) {
     Stop-Release 'This build needs a second file beside the app, so it can''t update itself. Build with the Visual Studio version of Rust: rustup default stable-msvc'

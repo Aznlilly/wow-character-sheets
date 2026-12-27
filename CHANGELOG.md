@@ -6,9 +6,25 @@ The app, the addon and the sheets each have their own version. Write what change
 
 ### App
 
+
 ### Addon
 
+
 ### Sheet
+
+
+## Sheet 7 (2026-12-27)
+
+- New: the sheet's version is under the title of the Overview tab.
+
+## Addon 0.10.0 (2026-12-27)
+
+- New: the version is always in view, at the bottom of the window.
+
+## App 0.11.0 (2026-12-27)
+
+- New: choose how often to check for updates, from every hour to only when you ask. It starts at every 6 hours.
+- New: the version is always in view, next to Settings.
 
 ## Addon 0.9.2 (2026-12-27)
 

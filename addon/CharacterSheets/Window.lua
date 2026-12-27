@@ -1675,7 +1675,7 @@ function RefreshSidebar()
 		done, broken = done + (line[3] == "done" and 1 or 0), broken or line[3] == "error"
 	end
 	skin.Paint(window.status.dot, broken and C.bad or done == all and C.good or C.warn)
-	window.status.label:SetText(broken and "Something went wrong" or done == all and "Everything recorded" or ("%d of %d parts recorded"):format(done, all))
+	window.status.label:SetText(broken and "Needs a look" or done == all and "All recorded" or ("%d of %d recorded"):format(done, all))
 	skin.Paint(window.status.label, page == "recorded" and C.text or C.dim)
 	if not window.search:HasFocus() then
 		window.search:SetText(query)
@@ -1787,6 +1787,9 @@ local function CreateWindow()
 	f.status.dot, f.status.label = skin.Picture(f.status, "dot", 8), skin.Text(f.status, "small", "dim")
 	f.status.dot:SetPoint("LEFT", 8, 0)
 	f.status.label:SetPoint("LEFT", 26, 0)
+	f.version = skin.Text(f.status, "small", "faint")
+	f.version:SetPoint("RIGHT", -8, 0)
+	f.version:SetText("v" .. ns.version)
 	f.status:SetScript("OnClick", function() ns.StartCheck() end)
 
 	f.pages = {}
