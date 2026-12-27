@@ -20,9 +20,11 @@ That is enough to use it. In this "Testing" state only listed test users can sig
 
 ### Publish it, so anyone can sign in and stay signed in
 
-1. Put the three pages in `../site` online at an address you own, after filling in the contact line in `privacy.html`.
-2. Under [Branding](https://console.cloud.google.com/auth/branding), enter the links to them and the address's domain.
-3. Under Audience, press "Publish app".
+1. Put the pages in `../site` online at an address you own.
+2. Prove that the domain is yours in [Search Console](https://search.google.com/search-console), with the Google account that owns the project.
+3. Under [Branding](https://console.cloud.google.com/auth/branding), enter the links to the home, privacy and terms pages, and the domain.
+4. Under Audience, press "Publish app".
+5. Back under Branding, press "Verify Branding", then "Publish branding".
 
 The app only asks for `drive.file`, which Google classes as non-sensitive, so its review for sensitive access shouldn't apply. Until Google has verified the branding, the sign-in page doesn't show the app's name and logo.
 

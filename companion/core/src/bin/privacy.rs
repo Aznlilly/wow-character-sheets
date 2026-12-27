@@ -41,9 +41,12 @@ struct Rules {
     values: Vec<Vec<u8>>,
 }
 
+/// The project's own public address, on the website.
+const SUPPORT: &str = "support.wow-character-sheets@pixelhumble.com";
+
 fn fine_email(address: &str) -> bool {
     let address = address.to_lowercase();
-    ["@users.noreply.github.com", "@example.com", "@example.org"].iter().any(|end| address.ends_with(end)) || address.starts_with("noreply@") || address.starts_with("git@")
+    address == SUPPORT || ["@users.noreply.github.com", "@example.com", "@example.org"].iter().any(|end| address.ends_with(end)) || address.starts_with("noreply@") || address.starts_with("git@")
 }
 
 impl Rules {
@@ -299,7 +302,7 @@ mod tests {
 
     #[test]
     fn lets_everything_else_through() {
-        for fine in ["beeping zorblaxian", "someone@example.com", "1+noreply@users.noreply.github.com", "Player-2-00000114", "/character/2/20/276", "a@b", "@media (x)"] {
+        for fine in ["beeping zorblaxian", "someone@example.com", SUPPORT, "1+noreply@users.noreply.github.com", "Player-2-00000114", "/character/2/20/276", "a@b", "@media (x)"] {
             assert!(found(fine).is_empty(), "{fine}");
         }
         let rules = Rules::new(&BTreeSet::new(), vec![]).unwrap();
