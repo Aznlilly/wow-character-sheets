@@ -6,7 +6,7 @@ use sheets_core::figure::{self, Figure};
 use sheets_core::friends::{self, Shared, Sheet};
 use sheets_core::google::{Google, Grant, OauthClient, SystemStore, SHEET_GONE};
 use sheets_core::handoff;
-use sheets_core::locate::{self, AddonState, SavedFile};
+use sheets_core::locate::{self, AddonState, Kept, SavedFile};
 use sheets_core::model::{Data, LiveFriend, SCHEMA};
 use sheets_core::share::{checksum, data_for, tabs, Cell, Share, FOR_THE_APP, LAYOUT};
 use sheets_core::updates::{self, Updates};
@@ -32,6 +32,9 @@ const LOOK_AGAIN: Duration = Duration::from_secs(3600);
 #[serde(default, rename_all = "camelCase")]
 struct Settings {
     game: Option<PathBuf>,
+    /// The addon was in that game before. Whoever removes it doesn't get it back
+    /// until they ask.
+    addon_placed: bool,
     shares: Vec<Share>,
     /// Every WoW account seen so far, in the order they appeared.
     accounts: Vec<Account>,
@@ -214,6 +217,8 @@ pub struct App {
 pub struct View {
     game: Option<PathBuf>,
     addon: Option<AddonState>,
+    /// It was there before, and someone took it out.
+    addon_removed: bool,
     /// The version in the game's folder, if any.
     addon_version: Option<String>,
     versions: Versions,
@@ -253,6 +258,8 @@ struct UpdateState {
     waiting: bool,
     checked_at: Option<i64>,
     problem: Option<String>,
+    /// Why the addon couldn't be put in the game.
+    addon_problem: Option<String>,
     #[serde(skip)]
     next: Option<Instant>,
 }
@@ -395,6 +402,7 @@ impl App {
         let inner = self.inner();
         View {
             addon: inner.settings.game.as_deref().map(|game| locate::addon_state(game, &addon)),
+            addon_removed: inner.settings.addon_placed && inner.settings.game.as_deref().is_some_and(|g| locate::addon_state(g, &addon) == AddonState::Missing),
             addon_version: inner.settings.game.as_deref().and_then(locate::addon_version),
             versions: Versions { app: self.version.clone(), addon: addon.version.clone(), sheet: LAYOUT },
             updates,
@@ -450,9 +458,15 @@ impl App {
 
     pub fn set_game(&self, game: PathBuf) -> Result<(), String> {
         let mut inner = self.inner();
+        if inner.settings.game.as_ref() != Some(&game) {
+            inner.settings.addon_placed = false;
+        }
         inner.settings.game = Some(game);
         inner.hand_off_at = Some(Instant::now());
-        self.save(&inner)
+        self.save(&inner)?;
+        drop(inner);
+        self.keep_addon();
+        Ok(())
     }
 
     pub fn save_account(&self, id: &str, name: &str, used: bool) -> Result<(), String> {
@@ -524,16 +538,24 @@ impl App {
     /// Runs every half minute. Returns true when the window should redraw.
     pub fn update(&self) -> bool {
         let before = serde_json::to_string(&*self.updates()).ok();
+        let mut installed = false;
         if self.inner().settings.manual_updates {
             self.updates().waiting = false;
         } else {
             let due = self.updates().next.is_none_or(|at| at <= Instant::now());
             if due {
+                // The game may have been installed after this app.
+                if self.game().is_none() {
+                    if let Some(game) = locate::find_game() {
+                        let _ = self.set_game(game);
+                        installed = true;
+                    }
+                }
                 let _ = self.look_for_updates();
             }
-            self.put_addon_in_place();
+            installed |= self.keep_addon();
         }
-        before != serde_json::to_string(&*self.updates()).ok()
+        installed || before != serde_json::to_string(&*self.updates()).ok()
     }
 
     /// Downloads whatever is newer. The app is replaced on disk and starts next time.
@@ -577,26 +599,50 @@ impl App {
         Ok(())
     }
 
-    /// Updates the addon in the game's folder. Not while the game runs: it could
-    /// load half of the old and half of the new files on /reload.
-    fn put_addon_in_place(&self) {
+    /// Not for those who only update when they ask.
+    pub fn keep_addon_at_start(&self) -> bool {
+        !self.inner().settings.manual_updates && self.keep_addon()
+    }
+
+    /// Installs the addon where it's missing, and keeps it whole and up to date.
+    /// Returns true when it went in.
+    pub fn keep_addon(&self) -> bool {
         let addon = self.addon();
-        let Some(game) = self.game() else { return };
-        let older = locate::addon_version(&game).is_some_and(|installed| is_newer(&addon.version, &installed));
-        let waiting = older && locate::game_running(&game);
-        self.updates().waiting = waiting;
-        if older && !waiting {
-            if let Err(e) = self.install_addon() {
-                self.updates().problem = Some(e);
-            }
+        let (game, before) = {
+            let inner = self.inner();
+            let Some(game) = inner.settings.game.clone() else { return false };
+            (game, inner.settings.addon_placed)
+        };
+        let mut placed = before;
+        let kept = locate::keep_addon(&game, &addon, &mut placed);
+        self.updates().waiting = kept == Ok(Kept::Waiting);
+        let installed = kept == Ok(Kept::Installed);
+        let mut inner = self.inner();
+        if placed != before && inner.settings.game.as_ref() == Some(&game) {
+            inner.settings.addon_placed = placed;
+            let _ = self.save(&inner);
         }
+        if installed {
+            inner.hand_off_at = Some(Instant::now());
+        }
+        drop(inner);
+        let mut updates = self.updates();
+        match kept {
+            Err(e) => updates.addon_problem = Some(e),
+            Ok(_) => updates.addon_problem = None,
+        }
+        installed
     }
 
     pub fn install_addon(&self) -> Result<(), String> {
         let addon = self.addon();
         let mut inner = self.inner();
         locate::install_addon(inner.settings.game.as_deref().ok_or("Choose your WoW folder first.")?, &addon)?;
+        inner.settings.addon_placed = true;
         inner.hand_off_at = Some(Instant::now());
+        self.save(&inner)?;
+        drop(inner);
+        self.updates().addon_problem = None;
         Ok(())
     }
 

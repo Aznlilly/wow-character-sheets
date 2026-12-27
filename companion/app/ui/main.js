@@ -41,12 +41,13 @@ function sidebar() {
     h("div", { class: "foot" },
       state.updates.app && h("div", { class: "nudge" }, h("span", { class: "grow" }, `Version ${state.updates.app} is ready`), button("Restart", restart, { kind: "main small", disabled: busy })),
       state.updates.waiting ? h("div", { class: "nudge" }, "New addon ready. Close the game and it goes in by itself.")
-        : state.addon === "outdated" && h("div", { class: "nudge" }, h("span", { class: "grow" }, "Addon update ready"), button("Update", installAddon, { kind: "main small", disabled: busy })),
+        : state.updates.addonProblem ? h("div", { class: "nudge" }, h("span", { class: "grow" }, "The addon couldn't be installed"), button("See why", () => go({ name: "settings" }), { kind: "main small" }))
+        : (state.addon === "damaged" || (state.addon === "outdated" && state.addonVersion !== state.versions.addon)) && h("div", { class: "nudge" }, h("span", { class: "grow" }, state.addon === "damaged" ? "The addon is missing files" : "Addon update ready"), button(state.addon === "damaged" ? "Repair" : "Update", installAddon, { kind: "main small", disabled: busy })),
       nav("settings", "settings", "Settings", state.dataError ? alarm(state.dataError) : h("span", { class: "count", title: "The version of this app" }, `v${state.versions.app}`)),
       h("div", { class: "watch", title: "The game saves when you log out" }, h("span", { class: `dot ${state.dataError ? "bad" : state.savedAt ? "good" : ""}` }), state.savedAt ? `Game saved ${ago(state.savedAt)}` : "Waiting for the game to save")),
   ];
 }
-const installAddon = () => act("addon", () => invoke("install_addon"), "Addon installed. Restart the game if it's running.");
+const installAddon = () => act("addon", () => invoke("install_addon"), "Addon installed. Start the game, or restart it if it's open.");
 const restart = () => act("restart", () => invoke("restart"));
 const lookForUpdates = () => act("look", async () => { await invoke("look_for_updates"); }, "That was the check. Anything new is on its way.");
 const chooseGame = () => act("game", () => invoke("choose_game"));
@@ -60,14 +61,17 @@ function settingsPage() {
   const v = state.versions, old = state.addonVersion || "unknown";
   const addon = {
     installed: `Version ${v.addon}. Installed and up to date.`,
-    outdated: state.updates.waiting ? `Version ${v.addon} is ready. The game has ${old}. It goes in by itself once the game is closed.` : old === v.addon ? `Version ${v.addon}. Some of its files are different. Updating puts them right.` : `Version ${v.addon} is ready. The game has ${old}. Restart the game after updating.`,
+    outdated: state.updates.waiting ? `Version ${v.addon} is ready. The game has ${old}. It goes in by itself once the game is closed.` : old === v.addon ? `Version ${v.addon}. Some of its files were changed. That's fine if it was you. Reinstalling brings the originals back.` : `Version ${v.addon} is ready. The game has ${old}. Restart the game after updating.`,
+    damaged: `Some of its files are missing. ${state.updates.waiting ? "They come back by themselves once the game is closed." : "Repairing puts them back."}`,
     newer: `Version ${old} is installed. This app comes with an older one, ${v.addon}, so it leaves yours alone.`,
-  }[state.addon] || "Not installed yet.";
+  }[state.addon] || (!state.game ? "Goes in by itself once the game is found." : state.addonRemoved ? "It was taken out of the game, so the app leaves it out. Install puts it back." : "Not installed yet.");
+  const install = { outdated: old === v.addon ? "Reinstall" : "Update", damaged: "Repair" }[state.addon] || "Install";
   return h("div", { class: "page" }, heading("Settings"),
     state.dataError && h("div", { class: "note error" }, svg("warn"), state.dataError),
     section("Game",
       fact("folder", "WoW: Forever", state.game || "Not found. Choose your World of Warcraft folder.", button(state.game ? "Change" : "Choose folder", chooseGame, { disabled: busy })),
-      fact("download", "Addon", addon, (!state.addon || state.addon === "missing" || state.addon === "outdated") && button(state.addon === "outdated" ? "Update" : "Install", installAddon, { kind: "main", disabled: busy || !state.game })),
+      fact("download", "Addon", addon, !["installed", "newer"].includes(state.addon) && button(install, installAddon, { kind: install === "Reinstall" ? "" : "main", disabled: busy || !state.game })),
+      state.updates.addonProblem && h("p", { class: "error small" }, state.updates.addonProblem),
       option("in-game", "game", "Show everyone in the game", "The addon's window also gets your other WoW accounts and your friends. It picks up changes when you log in.", !state.hideInGame, change(async on => { await invoke("set_hide_in_game", { on: !on }); state.hideInGame = !on; }))),
     state.accounts.length > 0 && section(manyAccounts() ? "WoW accounts" : "WoW account", state.accounts.map(accountRow),
       manyAccounts() && h("p", { class: "faint small", style: { "padding-top": "12px", "border-top": "1px solid var(--line)" } }, "Names are for you, unless you choose to show them in a sheet or to a friend. An account you turn off disappears from the app and from your sheets.")),
@@ -93,12 +97,12 @@ function accountRow(a) {
 }
 
 // ---- the first run
-const ready = () => state.addon !== "missing" && state.data.characters.length > 0;
+const ready = () => (state.addon !== "missing" || state.addonRemoved) && state.data.characters.length > 0;
 function welcomePage() {
   const has = state.addon === "installed" || state.addon === "newer";
   const steps = [
     [!!state.game, "Find the game", state.game ? state.game : "It wasn't found by itself. Choose your World of Warcraft folder.", button("Choose folder", chooseGame, { kind: "main", disabled: busy })],
-    [has, "Add the addon", has ? "Installed. Restart the game if it's running." : "Copies it into the game for you. It records your characters while you play.", button(state.addon === "outdated" ? "Update" : "Install", installAddon, { kind: "main", disabled: busy })],
+    [has, "Add the addon", has ? "Done for you. Start the game, or restart it if it's open, and look for the gold card on the minimap." : state.updates.addonProblem || (state.addonRemoved && state.addon === "missing" ? "It was taken out of the game. Without it, nothing new is recorded." : "It records your characters while you play."), button({ outdated: "Update", damaged: "Repair" }[state.addon] || (state.updates.addonProblem ? "Try again" : "Install"), installAddon, { kind: "main", disabled: busy })],
     [state.data.characters.length > 0, "Play, then log out", state.data.characters.length ? `${plural(state.data.characters.length, "character")} recorded.` : "Your characters appear here by themselves. To get everything, on each character:",
       null, [["bank", "Open your bank"], ["mail", "Open a mailbox"], ["professions", "Open each profession's window"]]],
   ];
@@ -106,7 +110,7 @@ function welcomePage() {
   return h("div", { class: "page welcome" }, h("div", {}, h("h1", {}, "Character Sheets"), h("p", { class: "dim", style: { "font-size": "17px", "margin-top": "10px" } }, "Every character, bag, bank and recipe you have in WoW: Forever, in one place.")),
     state.dataError && h("div", { class: "note error" }, svg("warn"), state.dataError),
     h("div", {}, steps.map(([done, title, text, action, todo], i) => h("section", { class: `step ${done ? "done" : i === now ? "now" : "later"}` }, h("div", { class: "mark" }, done ? svg("check") : i + 1),
-      h("div", {}, h("h2", {}, title), h("p", { class: "dim cut" }, text), !done && i === now && todo && h("div", { class: "todo" }, todo.map(([icon, what]) => h("div", {}, svg(icon, true), what)))), !done && i === now && action))),
+      h("div", {}, h("h2", {}, title), h("p", { class: i === 0 ? "dim cut" : "dim" }, text), !done && i === now && todo && h("div", { class: "todo" }, todo.map(([icon, what]) => h("div", {}, svg(icon, true), what)))), !done && i === now && action))),
     h("div", {}, now < 0 ? button("Show my characters", () => go({ name: "characters" }), { kind: "main" }) : button("Look around first", () => go({ name: "characters" }), { kind: "quiet" })));
 }
 

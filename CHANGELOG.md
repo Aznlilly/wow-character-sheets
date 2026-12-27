@@ -13,6 +13,10 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+## App 0.13.0 (2026-12-27)
+
+- New: the addon goes into the game by itself when it isn't there yet, and is made whole again when files are missing. If you take it out, it stays out until you press Install.
+
 ## Addon 0.12.0 (2026-12-27)
 
 - New: friends get changes with about a quarter of the messages, because only the rows that changed are sent.

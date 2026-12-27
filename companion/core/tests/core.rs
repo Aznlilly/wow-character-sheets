@@ -865,6 +865,71 @@ fn the_game_only_gets_figures_that_go_with_shared_gear() {
 }
 
 #[test]
+fn the_addon_is_installed_and_kept_whole() {
+    use locate::{addon_state, keep_addon, AddonState, Kept};
+    let root = std::env::temp_dir().join(format!("keep-addon-{}", std::process::id()));
+    // There is no Interface folder yet, and another version of the game next to it.
+    let game = root.join("_forever_");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::create_dir_all(root.join("_retail_")).unwrap();
+    let addon = Addon::built_in();
+    let folder = game.join("Interface/AddOns/CharacterSheets");
+    let running = game.join("running");
+    let mut placed = false;
+
+    // Missing: it goes in, also while the game runs, which only notices when it starts.
+    std::fs::write(&running, "").unwrap();
+    assert_eq!(keep_addon(&game, &addon, &mut placed), Ok(Kept::Installed));
+    assert!(placed && addon_state(&game, &addon) == AddonState::Installed && !root.join("_retail_/Interface").exists());
+    assert_eq!(keep_addon(&game, &addon, &mut placed), Ok(Kept::AsIs));
+
+    // Half of it is gone: it's made whole, once the game is closed.
+    let other = game.join("Interface/AddOns/Other/Other.toc");
+    std::fs::create_dir_all(other.parent().unwrap()).unwrap();
+    std::fs::write(&other, "someone else's").unwrap();
+    for name in ["Core.lua", "CharacterSheets.toc"] {
+        std::fs::remove_file(folder.join(name)).unwrap();
+        assert_eq!(addon_state(&game, &addon), AddonState::Damaged);
+        // Elsewhere a file called "running" stands for the game.
+        if cfg!(not(windows)) {
+            assert_eq!(keep_addon(&game, &addon, &mut placed), Ok(Kept::Waiting));
+        }
+        std::fs::remove_file(&running).unwrap();
+        assert_eq!(keep_addon(&game, &addon, &mut placed), Ok(Kept::Installed));
+        std::fs::write(folder.join("Data.lua"), "").unwrap();
+        assert_eq!(keep_addon(&game, &addon, &mut placed), Ok(Kept::Installed), "an empty file counts as gone");
+        std::fs::write(&running, "").unwrap();
+    }
+    std::fs::remove_file(&running).unwrap();
+
+    // Someone changed a file: theirs stays, until there is a newer version.
+    std::fs::write(folder.join("Data.lua"), "-- mine").unwrap();
+    assert_eq!(keep_addon(&game, &addon, &mut placed), Ok(Kept::AsIs));
+    let toc = std::fs::read_to_string(folder.join("CharacterSheets.toc")).unwrap();
+    std::fs::write(folder.join("CharacterSheets.toc"), toc.replace(&addon.version, "0.0.1")).unwrap();
+    assert_eq!(keep_addon(&game, &addon, &mut placed), Ok(Kept::Installed));
+
+    // Taken out on purpose, with the app's own file left behind: it stays out.
+    locate::write_shared(&game, "ns.shared=nil").unwrap();
+    for name in addon.files.keys() {
+        std::fs::remove_file(folder.join(name)).unwrap();
+    }
+    assert_eq!(addon_state(&game, &addon), AddonState::Missing);
+    assert_eq!(keep_addon(&game, &addon, &mut placed), Ok(Kept::AsIs));
+    locate::install_addon(&game, &addon).unwrap();
+    assert_eq!(addon_state(&game, &addon), AddonState::Installed);
+    assert_eq!(std::fs::read_to_string(other).unwrap(), "someone else's");
+
+    // No place to write: it says so, and tries again next time.
+    let blocked = root.join("blocked");
+    std::fs::create_dir_all(blocked.join("Interface")).unwrap();
+    std::fs::write(blocked.join("Interface/AddOns"), "a file").unwrap();
+    let mut placed = false;
+    assert!(keep_addon(&blocked, &addon, &mut placed).is_err() && !placed);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn a_newer_addon_is_left_alone() {
     let game = std::env::temp_dir().join(format!("newer-addon-{}", std::process::id()));
     let mut addon = Addon::built_in();

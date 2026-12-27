@@ -67,6 +67,9 @@ fn candidates() -> Vec<PathBuf> {
 #[serde(rename_all = "camelCase")]
 pub enum AddonState {
     Missing,
+    /// Files are missing or empty: something stopped halfway, or deleted them.
+    Damaged,
+    /// An older version, or this one with other contents in some files.
     Outdated,
     Installed,
     /// Newer than what this app has, so the app leaves it alone.
@@ -84,8 +87,11 @@ pub fn addon_version(game: &Path) -> Option<String> {
 
 pub fn addon_state(game: &Path, addon: &Addon) -> AddonState {
     let folder = addon_folder(game);
-    if !folder.join(TOC).exists() {
-        return AddonState::Missing;
+    let lost = |name: &str| fs::metadata(folder.join(name)).map_or(true, |m| m.len() == 0);
+    if lost(TOC) {
+        // Pictures and the app's own file can stay behind when someone removes it.
+        let left = addon.files.keys().any(|name| !lost(name));
+        return if left { AddonState::Damaged } else { AddonState::Missing };
     }
     let same = addon
         .files
@@ -95,9 +101,47 @@ pub fn addon_state(game: &Path, addon: &Addon) -> AddonState {
         AddonState::Installed
     } else if addon_version(game).is_some_and(|v| is_newer(&v, &addon.version)) {
         AddonState::Newer
+    } else if addon_version(game).is_none_or(|v| v == addon.version) && addon.files.keys().any(|name| lost(name)) {
+        AddonState::Damaged
     } else {
         AddonState::Outdated
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kept {
+    /// Nothing to do, or nothing that should happen without asking.
+    AsIs,
+    Installed,
+    /// Goes in once the game is closed.
+    Waiting,
+}
+
+/// Puts the addon in the game, and keeps it whole and up to date. `placed` remembers
+/// that it was there: if it's gone after that, someone removed it, and it stays away
+/// until they ask. Files someone changed stay as well, until the next version.
+pub fn keep_addon(game: &Path, addon: &Addon, placed: &mut bool) -> Result<Kept, String> {
+    let state = addon_state(game, addon);
+    let due = match state {
+        AddonState::Missing => !*placed,
+        AddonState::Damaged => true,
+        AddonState::Outdated => addon_version(game).is_none_or(|v| is_newer(&addon.version, &v)),
+        AddonState::Installed | AddonState::Newer => false,
+    };
+    if state != AddonState::Missing {
+        *placed = true;
+    }
+    if !due {
+        return Ok(Kept::AsIs);
+    }
+    // On /reload a running game could load half of the old and half of the new files.
+    // An addon that wasn't there when it started isn't loaded at all.
+    if state != AddonState::Missing && game_running(game) {
+        return Ok(Kept::Waiting);
+    }
+    install_addon(game, addon)?;
+    *placed = true;
+    Ok(Kept::Installed)
 }
 
 pub fn install_addon(game: &Path, addon: &Addon) -> Result<(), String> {
@@ -115,7 +159,11 @@ pub fn install_addon(game: &Path, addon: &Addon) -> Result<(), String> {
         }
         Ok(())
     };
-    write().map_err(|e| format!("Couldn't copy the addon to {}: {e}", folder.display()))
+    write().map_err(|e| match e.kind() {
+        std::io::ErrorKind::PermissionDenied => format!("Windows doesn't let the app write to {}. Close the game and try again. If that doesn't help, start this app once with \"Run as administrator\".", folder.display()),
+        std::io::ErrorKind::StorageFull => "There is no room left on the game's drive for the addon.".into(),
+        _ => format!("Couldn't copy the addon to {}: {e}", folder.display()),
+    })
 }
 
 /// Whether a program from the game's folder is running. When that can't be told,

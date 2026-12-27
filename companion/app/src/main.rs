@@ -241,15 +241,21 @@ fn main() {
                 }
             });
             let handle = app.handle().clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(Duration::from_secs(if cfg!(debug_assertions) { 3 } else { 30 }));
-                let app = handle.state::<App>();
-                if app.update() {
+            std::thread::spawn(move || {
+                // The addon this app comes with goes in right away. A newer one follows.
+                if handle.state::<App>().keep_addon_at_start() {
                     let _ = handle.emit("changed", ());
                 }
-                let hidden = handle.get_webview_window("main").is_some_and(|w| !w.is_visible().unwrap_or(true));
-                if hidden && app.may_restart() {
-                    let _ = start_new_version(&handle, true);
+                loop {
+                    std::thread::sleep(Duration::from_secs(if cfg!(debug_assertions) { 3 } else { 30 }));
+                    let app = handle.state::<App>();
+                    if app.update() {
+                        let _ = handle.emit("changed", ());
+                    }
+                    let hidden = handle.get_webview_window("main").is_some_and(|w| !w.is_visible().unwrap_or(true));
+                    if hidden && app.may_restart() {
+                        let _ = start_new_version(&handle, true);
+                    }
                 }
             });
             // On its own, so a slow connection doesn't delay noticing new saves.
