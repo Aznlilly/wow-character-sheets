@@ -1,11 +1,11 @@
 {
   "addon": {
-    "version": "0.11.0",
-    "content": "07e6148baa3d5ad9e7e7bab4"
+    "version": "0.12.0",
+    "content": "b70d0c53d0e0e3cbf77d3938"
   },
   "app": {
-    "version": "0.12.0",
-    "content": "52d573d902b45b977f3ca5f5"
+    "version": "0.12.1",
+    "content": "70438565988f61ac0346f41e"
   },
   "sheet": {
     "version": "8",

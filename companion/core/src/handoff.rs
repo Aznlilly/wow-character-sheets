@@ -100,6 +100,7 @@ fn character(c: &Character, source: &Source) -> String {
         .text("guild", c.guild.as_deref())
         .text("faction", c.faction.as_deref())
         .number("at", Some(c.last_seen()).filter(|at| *at > 0))
+        .raw("times", &list(PARTS.iter().chain(&["gold"]).filter(|p| if **p == "gold" { shares(p) } else { has(p) }).map(|p| format!("{p}={}", c.part_seen(p)))))
         .number("money", shares("gold").then_some(c.money));
     if source.friend.is_some() {
         t.text("account", Some(&c.account));

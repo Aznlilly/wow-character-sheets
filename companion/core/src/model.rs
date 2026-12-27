@@ -186,6 +186,13 @@ impl Character {
         self.gear.values().chain(bags).chain(self.mail.iter().flat_map(|m| &m.items))
     }
 
+    /// When one part was recorded: a bank is often much older than the bags. Sheets
+    /// only know one time for everything.
+    pub fn part_seen(&self, part: &str) -> i64 {
+        let own = self.scanned.get(part).or_else(|| self.scanned.get("character").filter(|_| part == "gold"));
+        own.copied().unwrap_or_else(|| self.last_seen())
+    }
+
     pub fn last_seen(&self) -> i64 {
         self.scanned.values().copied().max().unwrap_or(0)
     }
@@ -289,6 +296,11 @@ fn live_friend(v: &Value, known: &Data) -> LiveFriend {
             one.unrecorded = PARTS.iter().filter(|p| c.get("unrecorded").get(p).truthy()).map(|p| p.to_string()).collect();
             one.private = PARTS.iter().chain(&["gold"]).filter(|p| c.get("private").get(p).truthy()).map(|p| p.to_string()).collect();
             one.scanned = c.get("at").int().map(|at| ("game".to_string(), at)).into_iter().collect();
+            for (part, at) in c.get("times").entries() {
+                if let (Key::Str(part), Some(at)) = (part, at.int()) {
+                    one.scanned.insert(part.clone(), at);
+                }
+            }
             data.characters.push(one);
         }
     }

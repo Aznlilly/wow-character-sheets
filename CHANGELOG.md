@@ -13,6 +13,17 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+## Addon 0.12.0 (2026-12-27)
+
+- New: friends get changes with about a quarter of the messages, because only the rows that changed are sent.
+- Fix: something lost on the way is noticed and sent again by itself.
+- Fix: the bank, bags, gold and everything else each keep their newest copy, also when a friend plays on another account that is behind.
+- Fix: nobody else's addon can say anything about your own characters.
+
+## App 0.12.1 (2026-12-27)
+
+- Fix: each part of a friend's character comes from its newest copy, so an old bank no longer replaces a newer one.
+
 ## Sheet 8 (2026-12-27)
 
 - New: the Crafting tab shows who knows each recipe, and Storage repeats the character's name on the bank and the mail.

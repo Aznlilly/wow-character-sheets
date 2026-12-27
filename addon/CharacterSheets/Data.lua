@@ -35,6 +35,14 @@ function ns.LastSeen(char)
 	return last
 end
 
+-- When one part was recorded. A bank is often much older than the bags. What claims
+-- to come from the future proves nothing, so any other copy goes before it.
+local SECTION = { gold = "character", info = "character" }
+function ns.PartTime(char, part)
+	local at = char.times and char.times[part] or char.scanned and char.scanned[SECTION[part] or part] or ns.LastSeen(char)
+	return at <= GetServerTime() + 300 and at or 0
+end
+
 function ns.Ago(at)
 	local minutes = math.floor((GetServerTime() - at) / 60)
 	if minutes < 1 then
@@ -106,13 +114,16 @@ function ns.Entries(everything)
 				end
 				entry.accountKey = entry.accountKey or source.key
 				-- What this game recorded itself is always the newest.
-				local at = source.this and math.huge or char.at or 0
-				if entry.gold == nil or (char.money and at > entry.goldAt) then
-					entry.gold, entry.goldAt = char.money, at
+				local function time(part)
+					return source.this and math.huge or ns.PartTime(char, part)
+				end
+				local at, goldAt = time("info"), time("gold")
+				if entry.gold == nil or (char.money and goldAt > entry.goldAt) then
+					entry.gold, entry.goldAt = char.money, goldAt
 				end
 				if at > (entry.newest or 0) then
 					entry.newest, entry.char = at, char
-					entry.at = not source.this and at or nil
+					entry.at = not source.this and math.max(at, char.at or 0) or nil
 				end
 				entry.friend = entry.friend or source.friend
 				local figure = char.figure or (source.figures and source.figures[id] and source.figures[id].figure)
@@ -120,8 +131,9 @@ function ns.Entries(everything)
 					entry.figure, entry.figureAt = figure, at
 				end
 				for _, part in ipairs(PARTS) do
-					if char[part] and (not entry.parts[part] or at > entry.parts[part].at) then
-						entry.parts[part] = { source = source, data = char[part], at = at }
+					local partAt = time(part)
+					if char[part] and (not entry.parts[part] or partAt > entry.parts[part].at) then
+						entry.parts[part] = { source = source, data = char[part], at = partAt, char = char }
 					end
 					if source.mine or (char.unrecorded and char.unrecorded[part]) then
 						entry.unrecorded[part] = true

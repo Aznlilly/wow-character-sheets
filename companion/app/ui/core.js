@@ -83,9 +83,13 @@ function part(src, c, name) {
     state: !shares(e.src, e.c, name) ? "private" : e.c.unrecorded.includes(name) ? "unrecorded" : isEmpty(e.c, name) ? "empty" : "shown" }));
   // Of what is known, the newest copy counts: a friend can share a sheet and in the game too.
   const rank = s => s.state === "private" ? 2 : s.state === "unrecorded" ? 1 : 0;
-  return states.sort((a, b) => rank(a) - rank(b) || seenAt(b.from.c) - seenAt(a.from.c))[0];
+  return states.sort((a, b) => rank(a) - rank(b) || seenAt(b.from.c, name) - seenAt(a.from.c, name))[0];
 }
-const seenAt = c => Math.max(0, ...Object.values(c.scanned));
+/** When something was recorded, for one part if that is known. What claims to come from the future proves nothing. */
+function seenAt(c, name) {
+  const at = c.scanned[name] ?? (name === "gold" ? c.scanned.character : undefined) ?? Math.max(0, ...Object.values(c.scanned));
+  return at > Date.now() / 1000 + 600 ? 0 : at;
+}
 function isEmpty(c, name) {
   if (name === "gear") return !Object.keys(c.gear).length;
   if (name === "bags" || name === "bank") return c[name].every(bag => !Object.keys(bag.slots).length);

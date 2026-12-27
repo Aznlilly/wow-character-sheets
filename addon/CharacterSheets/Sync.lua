@@ -3,10 +3,17 @@
 -- each addon sends what its owner chose, and then only what changes. Two accounts
 -- of one owner send each other everything, once both say that is what they are.
 -- Everything travels as addon whispers.
+--
+-- Only the account that plays a character says what it has. Every part carries the
+-- time it was recorded, so an older copy never replaces a newer one, whichever way it
+-- came. Once a part is there, only its changed rows are sent: "D" messages name the
+-- copy they build on, and the result has to match the owner's checksum. If it
+-- doesn't, the whole part is sent again.
 local _, ns = ...
 
 local PREFIX = "CharacterSheets"
 local PIECE = 225 -- the game allows 255 bytes, and each piece carries a header
+local DENSE = 240 -- the same without base64, which makes everything a third longer
 local BATCH = 6000
 local MOST_PIECES, MOST_CHARACTERS, MOST_REQUESTS = 600, 60, 20
 local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "gold" }
@@ -382,10 +389,112 @@ local function Info(entry, accountNames)
 	}
 end
 
+local RowsSince
+
 local NOTHING = { own = { me = false } }
 local EVERYTHING = { own = {} }
 for _, part in ipairs(PARTS) do
 	EVERYTHING[part] = true
+end
+
+-- A part as one flat list of rows. A bag or a profession becomes a row of its own,
+-- which starts with false, followed by what is in it.
+local function Flat(data)
+	local rows = {}
+	for _, row in ipairs(data) do
+		if type(row) ~= "table" then
+			return nil
+		end
+		local head = { false }
+		rows[#rows + 1] = head
+		for _, value in ipairs(row) do
+			if type(value) == "table" then
+				rows[#rows + 1] = value
+			else
+				head[#head + 1] = value
+			end
+		end
+	end
+	return rows
+end
+local function Unflat(rows)
+	local data = {}
+	for _, row in ipairs(rows) do
+		if row[1] == false then
+			data[#data + 1] = { select(2, unpack(row)) }
+		elseif #data > 0 then
+			local last = data[#data]
+			last[#last + 1] = row
+		end
+	end
+	return data
+end
+
+local function RowKey(row)
+	local out = {}
+	for index, value in ipairs(row) do
+		out[index] = type(value) == "table" and "{" .. table.concat(value, ",") .. "}" or tostring(value)
+	end
+	return table.concat(out, "\1")
+end
+
+-- What this account sent lately: [character and part][checksum] = its rows. After
+-- logging in it is empty, and parts that changed meanwhile are sent whole.
+local sentRows, sentOrder = {}, {}
+local function RememberRows(unit)
+	local key = unit.guid .. unit.part
+	sentRows[key], sentOrder[key] = sentRows[key] or {}, sentOrder[key] or {}
+	if not sentRows[key][unit.sum] then
+		sentRows[key][unit.sum] = unit.data
+		table.insert(sentOrder[key], unit.sum)
+		if #sentOrder[key] > 8 then
+			sentRows[key][table.remove(sentOrder[key], 1)] = nil
+		end
+	end
+end
+
+-- The new rows, and for the rest where to copy them from: the first row and how many
+-- follow. Nil when the whole part is hardly longer.
+function RowsSince(unit, base)
+	local before = base and sentRows[unit.guid .. unit.part]
+	before = before and before[base]
+	if not before then
+		return nil
+	end
+	unit.since = unit.since or {}
+	local known = unit.since[base]
+	if known == nil then
+		known = false
+		local old, new = Flat(before), Flat(unit.data)
+		if old and new then
+			local keys, places, rows, last = {}, {}, {}, nil
+			for index = #old, 1, -1 do
+				keys[index] = RowKey(old[index])
+				places[keys[index]] = index
+			end
+			for _, row in ipairs(new) do
+				local key = RowKey(row)
+				if last and keys[last + 1] == key then
+					last = last + 1
+					rows[#rows] = rows[#rows] + 1
+				elseif places[key] then
+					last = places[key]
+					rows[#rows + 1], rows[#rows + 2] = last, 1
+				else
+					last = nil
+					rows[#rows + 1] = row
+				end
+			end
+			local size = #C_EncodingUtil.SerializeCBOR(rows)
+			if size < unit.size * 0.8 then
+				known = { rows = rows, size = size }
+			end
+		end
+		unit.since[base] = known
+	end
+	if known then
+		return known.rows, known.size
+	end
 end
 
 -- While one change goes out to many friends, each part is only packed once.
@@ -396,7 +505,9 @@ local function Pack(entry, part, kind, make)
 	if not unit then
 		local data = make()
 		local text = C_EncodingUtil.SerializeCBOR(data)
-		unit = { guid = entry.key, part = part, sum = Checksum(text), size = #text, data = data }
+		local char = entry.parts[part] and entry.parts[part].char or entry.char
+		unit = { guid = entry.key, part = part, sum = Checksum(text), size = #text, data = data, at = ns.PartTime(char, part) }
+		RememberRows(unit)
 		if packed then
 			packed[key] = unit
 		end
@@ -464,7 +575,7 @@ end
 
 local R = Enum.SendAddonMessageResult or {}
 local pumping = false
-local Pump
+local Pump, Say
 
 local function Wake(delay)
 	if not pumping then
@@ -493,6 +604,40 @@ local function CanSend()
 		return false
 	end
 	return not (C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown())
+end
+
+-- Tells friends' addons what they should have by now. If something was lost on the
+-- way, they answer with what they have. Older addons don't know the question.
+local function Digest(sums)
+	local list = {}
+	for guid, parts in pairs(sums) do
+		for part, sum in pairs(parts) do
+			list[#list + 1] = ("%s %s %.0f"):format(guid, part, sum)
+		end
+	end
+	table.sort(list)
+	return Checksum(table.concat(list, "\n"))
+end
+
+local dense = true -- until this game refuses such a message
+local function CheckLater(friend)
+	local peer = Peer(friend)
+	if not peer.rows or peer.partly or peer.checking then
+		return
+	end
+	peer.checking = true
+	C_Timer.After(20, function()
+		peer.checking = false
+		if peers[friend] ~= peer or not peer.online or not peer.have or #peer.queue > 0 or peer.dirty then
+			return
+		end
+		local digest = Digest(peer.have)
+		if digest ~= peer.checked then
+			peer.checked = digest
+			peer.queue[1] = ("E:%.0f"):format(digest)
+			Wake(0.1)
+		end
+	end)
 end
 
 local SMALL = 12
@@ -573,6 +718,14 @@ function Pump()
 		Wake(15)
 		return
 	end
+	if friend and dense and result == R.InvalidMessage and text:match("^%l:") then
+		-- Start over with this friend, in plain letters.
+		dense = false
+		name = Peer(friend).name
+		GoneOffline(friend)
+		Say(name, ("?:1:%s:%s"):format(friend.theirSecret or "", friend.mySecret), friend)
+		return
+	end
 	done()
 	if friend and result == R.TargetOffline then
 		GoneOffline(friend)
@@ -590,13 +743,15 @@ function Pump()
 			ns.Push(friend)
 		elseif Peer(friend).leaving then
 			GoneOffline(friend)
+		else
+			CheckLater(friend)
 		end
 	end
 	-- Dungeons and battlegrounds allow one message a second.
 	Wake(IsInInstance() and 1.1 or 0.3)
 end
 
-local function Say(name, text, friend, guess)
+function Say(name, text, friend, guess)
 	local list = guess and guesses or hellos
 	list[#list + 1] = { name = name, text = text, friend = friend }
 	Wake(0.1)
@@ -620,14 +775,28 @@ function ns.SendTest(text)
 	end
 end
 
+-- Messages can hold any byte but zero.
+local function Dense(text)
+	return (text:gsub("[%z\1]", { ["\0"] = "\1\2", ["\1"] = "\1\3" }))
+end
+local function Undense(text)
+	return (text:gsub("\1([\2\3])", { ["\2"] = "\0", ["\3"] = "\1" }))
+end
+
+-- A small letter means that a message is dense. Older addons only read capitals.
 local lastID = 0
 local function Queue(friend, kind, content)
 	local peer = Peer(friend)
-	local packed = C_EncodingUtil.EncodeBase64(C_EncodingUtil.CompressString(C_EncodingUtil.SerializeCBOR(content)))
+	local packed, piece = C_EncodingUtil.CompressString(C_EncodingUtil.SerializeCBOR(content)), DENSE
+	if peer.rows and dense and not peer.plain then
+		packed, kind = Dense(packed), kind:lower()
+	else
+		packed, piece = C_EncodingUtil.EncodeBase64(packed), PIECE
+	end
 	lastID = lastID % 999 + 1
-	local pieces = math.ceil(#packed / PIECE)
+	local pieces = math.ceil(#packed / piece)
 	for index = 1, pieces do
-		peer.queue[#peer.queue + 1] = ("%s:%d:%d:%d:%s"):format(kind, lastID, index, pieces, packed:sub((index - 1) * PIECE + 1, index * PIECE))
+		peer.queue[#peer.queue + 1] = ("%s:%d:%d:%d:"):format(kind, lastID, index, pieces) .. packed:sub((index - 1) * piece + 1, index * piece)
 	end
 	peer.total = #peer.queue
 	Wake(0.1)
@@ -669,12 +838,13 @@ function ns.Push(friend)
 			end
 		end
 	end
-	peer.have = {}
+	peer.have, peer.partly = {}, outline.keep ~= nil
 	for _, unit in ipairs(units) do
 		peer.have[unit.guid] = peer.have[unit.guid] or {}
 		peer.have[unit.guid][unit.part] = unit.sum
-		if not had[unit.guid] or had[unit.guid][unit.part] ~= unit.sum then
-			new[#new + 1] = unit
+		local sum = had[unit.guid] and had[unit.guid][unit.part]
+		if sum ~= unit.sum then
+			new[#new + 1] = { unit = unit, base = sum }
 		end
 	end
 	local sum = Checksum(C_EncodingUtil.SerializeCBOR(shape))
@@ -687,16 +857,26 @@ function ns.Push(friend)
 		times[character[1]] = character[3]
 	end
 	local batch, size = {}, 0
-	for _, unit in ipairs(new) do
-		batch[#batch + 1] = { unit.guid, unit.part, unit.sum, unit.data, times[unit.guid] }
-		size = size + unit.size
+	local kind = peer.rows and "D" or "U"
+	for _, change in ipairs(new) do
+		local unit = change.unit
+		local rows, length
+		if peer.rows then
+			rows, length = RowsSince(unit, change.base)
+		end
+		if rows then
+			batch[#batch + 1] = { unit.guid, unit.part, unit.sum, rows, unit.at, change.base }
+		else
+			batch[#batch + 1] = { unit.guid, unit.part, unit.sum, unit.data, peer.rows and unit.at or times[unit.guid] }
+		end
+		size = size + (length or unit.size)
 		if size > BATCH then
-			Queue(friend, "U", batch)
+			Queue(friend, kind, batch)
 			batch, size = {}, 0
 		end
 	end
 	if #batch > 0 then
-		Queue(friend, "U", batch)
+		Queue(friend, kind, batch)
 	end
 	if ns.IsOwn(friend) then
 		ns.PassOnFriends(friend)
@@ -740,10 +920,12 @@ local function SendKind(friend)
 	Wake(0.1)
 end
 
--- Older addons pass over messages they don't know, this one included.
+-- Older addons pass over messages they don't know, these included. "C:1" says that
+-- this one reads changed rows and dense messages.
 local function SendVersion(friend)
 	local peer = Peer(friend)
 	peer.queue[#peer.queue + 1] = "V:" .. ns.version
+	peer.queue[#peer.queue + 1] = "C:1"
 	Wake(0.1)
 end
 
@@ -807,12 +989,20 @@ local function Secret()
 	return table.concat(out)
 end
 
--- A friend who already shares a sheet, found by a character both have.
-function ns.SheetPerson(names)
+-- A friend who already shares a sheet, found by a character both have. A name that
+-- another friend was really seen playing is theirs, whoever else lists it.
+function ns.SheetPerson(names, friend)
+	local taken = {}
+	for _, other in ipairs(ns.db.friends) do
+		if other ~= friend and other.linked and other.last then
+			taken[Key(other.last)] = true
+		end
+	end
 	for _, source in ipairs(ns.shared and ns.shared.sources or {}) do
 		if not source.mine and not source.live then
 			for _, char in pairs(source.characters) do
-				if names[Key(ns.FullName(char))] then
+				local name = Key(ns.FullName(char))
+				if names[name] and not taken[name] then
 					return source.person
 				end
 			end
@@ -824,7 +1014,7 @@ function ns.FriendName(friend)
 	if friend.kind == "own" then
 		return ns.OtherAccountName(friend) or ns.IsOwn(friend) and "Other account" or friend.added, false
 	end
-	local sheet = ns.SheetPerson(NamesOf(friend))
+	local sheet = ns.SheetPerson(NamesOf(friend), friend)
 	return sheet or friend.label or friend.added, sheet ~= nil
 end
 
@@ -1046,6 +1236,37 @@ end
 
 local GAME_FIELD = { gold = "money" }
 
+-- Nobody else can say anything about the characters played on this account. A friend
+-- can't either about those on the owner's other accounts.
+local function IsMine(friend, guid)
+	if ns.db.characters[guid] then
+		return true
+	elseif ns.IsOwn(friend) then
+		return false
+	end
+	for _, source in ipairs(ns.shared and ns.shared.sources or {}) do
+		if source.mine and source.characters[guid] then
+			return true
+		end
+	end
+	for _, other in ipairs(ns.db.friends) do
+		if other ~= friend and ns.IsOwn(other) and other.characters[guid] then
+			return true
+		end
+	end
+	return false
+end
+
+local function Time(value)
+	return math.min(Number(value, 1e11), GetServerTime())
+end
+
+-- When the copy of a part that is here was recorded, or nil without one.
+local function HeldSince(char, part)
+	local there = part == "info" and char.name or part ~= "info" and char[GAME_FIELD[part] or part]
+	return there ~= nil and there ~= false and ns.PartTime(char, part) or nil
+end
+
 -- The outline says who and what is shared now. Anything else is dropped.
 local function ReadOutline(friend, content)
 	local parts, shared, listed = {}, {}, {}
@@ -1056,28 +1277,37 @@ local function ReadOutline(friend, content)
 	end
 	for _, row in ipairs(Rows(content.characters, MOST_CHARACTERS)) do
 		local guid = type(row[1]) == "string" and row[1]:match("^Player%-[%w%-]+$")
-		if guid and #guid < 60 then
+		if guid and #guid < 60 and not IsMine(friend, guid) then
 			listed[guid] = true
-			local char = friend.characters[guid] or {}
-			char.unrecorded, char.private, char.at = {}, {}, math.max(Number(row[3], 1e11), char.at or 0)
+			local char, at = friend.characters[guid] or {}, Time(row[3])
+			char.unrecorded, char.private = {}, {}
+			if not char.times then
+				-- Saved by an older version, with one time for everything.
+				char.times = {}
+				for _, part in ipairs({ "info", unpack(PARTS) }) do
+					char.times[part] = HeldSince(char, part)
+				end
+			end
 			for _, part in ipairs(type(row[4]) == "table" and row[4] or {}) do
 				if shared[part] then
 					char.private[part] = true
 				end
 			end
 			for _, part in ipairs(type(row[2]) == "table" and row[2] or {}) do
-				if shared[part] then
+				-- Their other account may not know yet what this one recorded.
+				if shared[part] and (HeldSince(char, part) or 0) <= at then
 					char.unrecorded[part] = true
 				end
 			end
 			for _, part in ipairs(PARTS) do
 				if not shared[part] or char.private[part] or char.unrecorded[part] then
-					char[GAME_FIELD[part] or part] = nil
+					char[GAME_FIELD[part] or part], char.times[part] = nil, nil
 					if friend.sums[guid] then
 						friend.sums[guid][part] = nil
 					end
 				end
 			end
+			char.at = math.max(at, char.at and char.at <= GetServerTime() + 300 and char.at or 0)
 			friend.characters[guid] = char
 			friend.sums[guid] = friend.sums[guid] or {}
 		end
@@ -1093,18 +1323,78 @@ local function ReadOutline(friend, content)
 	friend.parts, friend.shared = parts, shared
 end
 
-local function ReadUnits(friend, content)
-	for _, unit in ipairs(Rows(content, 1000)) do
-		local guid, part, data = unit[1], unit[2], unit[4]
-		local char = friend.characters[guid]
-		-- Someone's other account can have an older copy. Newer things stay.
-		local at = Number(unit[5], 1e11)
-		local old = char and at < (char.at or 0) and (part == "info" and char.name or char[GAME_FIELD[part] or part]) ~= nil
-		if char and not old and READ[part] and type(data) == "table" and (part == "info" or (friend.shared and friend.shared[part] and not (char.private and char.private[part]))) then
-			READ[part](char, data, friend)
-			friend.sums[guid][part] = Number(unit[3], 4294967296)
-			char.at = math.max(at, char.at or 0)
+-- The copy that is here, the way the owner's addon packs it.
+local function PackAgain(friend, guid, part)
+	local char = friend.characters[guid]
+	local data = char[GAME_FIELD[part] or part]
+	if part == "info" or part == "gold" or not data then
+		return nil
+	end
+	local source = { characters = friend.characters, items = ns.db.items, recipes = friend.recipes }
+	local entry = { key = guid, char = char, parts = { [part] = { data = data, source = source } } }
+	if part == "mail" and ns.IsOwn(friend) then
+		return PackMessages(entry.parts.mail)
+	end
+	return PACK[part](entry.parts[part], entry)
+end
+
+-- Puts a part together from the copy that is here and the rows that changed. Nil when
+-- the outcome isn't exactly what the owner has.
+local function Rebuild(friend, guid, part, sum, rows, base)
+	if friend.sums[guid][part] ~= base then
+		return nil
+	end
+	local old, new, index = PackAgain(friend, guid, part), {}, 1
+	old = old and Flat(old)
+	while old and index <= #rows and #new < 5000 do
+		local row = rows[index]
+		if type(row) == "table" then
+			new[#new + 1] = row
+			index = index + 1
+		else
+			local first, count = Number(row), Number(rows[index + 1])
+			if first < 1 or count < 1 or first + count - 1 > #old then
+				return nil
+			end
+			for place = first, first + count - 1 do
+				new[#new + 1] = old[place]
+			end
+			index = index + 2
 		end
+	end
+	local data = old and Unflat(new)
+	return data and Checksum(C_EncodingUtil.SerializeCBOR(data)) == sum and data or nil
+end
+
+local function ReadUnits(friend, content)
+	local missing = false
+	for _, unit in ipairs(Rows(content, 1000)) do
+		local guid, part, sum, data, at, base = unit[1], unit[2], Number(unit[3], 4294967296), unit[4], Time(unit[5]), unit[6]
+		local char = friend.characters[guid]
+		if char and READ[part] and type(data) == "table" and (part == "info" or (friend.shared and friend.shared[part] and not (char.private and char.private[part]))) then
+			char.times = char.times or {}
+			local held = HeldSince(char, part)
+			if held and friend.sums[guid][part] == sum then
+				-- Said twice.
+				char.times[part] = math.max(at, held)
+			elseif not held or at >= held then
+				-- Someone's other account can have an older copy. Newer things stay.
+				if base then
+					data = Rebuild(friend, guid, part, sum, data, base)
+				end
+				if data then
+					READ[part](char, data, friend)
+					friend.sums[guid][part], char.times[part] = sum, at
+					char.at = math.max(at, char.at or 0)
+				else
+					-- What is here stays until all of it comes again.
+					friend.sums[guid][part], missing = nil, true
+				end
+			end
+		end
+	end
+	if missing then
+		SendHave(friend)
 	end
 	friend.at = GetServerTime()
 	Tidy(friend)
@@ -1124,7 +1414,7 @@ local function ReadHave(friend, content)
 		have[row[1] or 0] = sums
 	end
 	local peer = Peer(friend)
-	peer.have, peer.held, peer.outline = have, have, nil
+	peer.have, peer.held, peer.outline, peer.checked = have, have, nil, nil
 	ns.Push(friend)
 end
 
@@ -1259,28 +1549,40 @@ local function ReadFriends(account, content)
 	end
 end
 
-local READERS = { O = ReadOutline, U = ReadUnits, H = ReadHave, F = ReadFriends }
+local READERS = { O = ReadOutline, U = ReadUnits, D = ReadUnits, H = ReadHave, F = ReadFriends }
 
 -- Long messages arrive in pieces, in order.
+local function Repair(friend)
+	local peer = Peer(friend)
+	if not peer.repairing then
+		peer.repairing = true
+		C_Timer.After(10, function()
+			peer.repairing = false
+			if peer.online then
+				SendHave(friend)
+			end
+		end)
+	end
+end
+
 local function Collect(friend, kind, id, index, pieces, text)
 	local peer = Peer(friend)
 	local incoming = peer.incoming
+	if incoming and incoming.id == id and incoming.kind == kind and index <= #incoming.parts and incoming.parts[index] == text then
+		return -- the same piece twice
+	end
 	if index == 1 then
+		if incoming then
+			-- The end of the message before this one was lost.
+			Repair(friend)
+		end
 		incoming = { kind = kind, id = id, pieces = pieces, parts = {} }
 		peer.incoming = incoming
 	end
 	if not incoming or incoming.id ~= id or incoming.kind ~= kind or #incoming.parts ~= index - 1 or pieces > MOST_PIECES then
 		-- Something was lost. Saying what arrived gets the rest sent again.
 		peer.incoming = nil
-		if not peer.repairing then
-			peer.repairing = true
-			C_Timer.After(10, function()
-				peer.repairing = false
-				if peer.online then
-					SendHave(friend)
-				end
-			end)
-		end
+		Repair(friend)
 		return
 	end
 	incoming.parts[index] = text
@@ -1289,14 +1591,20 @@ local function Collect(friend, kind, id, index, pieces, text)
 		return
 	end
 	peer.incoming = nil
+	local small = kind ~= kind:upper()
 	local ok, content = pcall(function()
-		return C_EncodingUtil.DeserializeCBOR(C_EncodingUtil.DecompressString(C_EncodingUtil.DecodeBase64(table.concat(incoming.parts))))
+		local whole = table.concat(incoming.parts)
+		return C_EncodingUtil.DeserializeCBOR(C_EncodingUtil.DecompressString(small and Undense(whole) or C_EncodingUtil.DecodeBase64(whole)))
 	end)
 	if ok and type(content) == "table" then
-		local read, problem = pcall(READERS[kind], friend, content)
+		local read, problem = pcall(READERS[kind:upper()], friend, content)
 		if not read then
 			ns.errors.sync = tostring(problem)
 		end
+	elseif small then
+		-- Damaged on the way. Base64 is longer, but gets through anywhere.
+		peer.queue[#peer.queue + 1] = "P:1"
+		Repair(friend)
 	end
 	Changed()
 end
@@ -1331,7 +1639,7 @@ local function Greeted(name, kind, secret, theirSecret)
 	-- A new greeting means a new start on their side, also after a crash.
 	peer.name, peer.online = name, true
 	peer.have, peer.outline, peer.incoming, peer.queue = nil, nil, nil, {}
-	peer.version, peer.ahead = nil, nil
+	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended = nil, nil, nil, nil, nil, nil
 	friend.theirSecret, friend.linked, friend.last = theirSecret, true, name
 	for _, list in ipairs({ hellos, guesses }) do
 		for index = #list, 1, -1 do
@@ -1395,6 +1703,20 @@ local function Received(prefix, text, channel, sender)
 			elseif VersionNumber(text:match("^V:(.*)$") or "") then
 				peer.version = text:sub(3)
 				Changed()
+			elseif text == "C:1" then
+				peer.rows = true
+			elseif text == "P:1" then
+				if not peer.plain then
+					peer.plain = true
+					SendHave(friend)
+				end
+			elseif text:match("^E:%d+$") then
+				-- Once for each state, in case the two keep different copies for a reason.
+				local digest = tonumber(text:sub(3))
+				if digest ~= Digest(friend.sums) and digest ~= peer.mended then
+					peer.mended = digest
+					SendHave(friend)
+				end
 			elseif text == "K:1:own" or text == "K:1:friend" then
 				local was = ns.IsOwn(friend)
 				friend.theirKind = text:sub(5)
@@ -1403,7 +1725,7 @@ local function Received(prefix, text, channel, sender)
 				end
 				Changed()
 			else
-				local type, id, index, pieces, piece = text:match("^([OUHF]):(%d+):(%d+):(%d+):(.*)$")
+				local type, id, index, pieces, piece = text:match("^([OUHFouhfDd]):(%d+):(%d+):(%d+):(.*)$")
 				if type then
 					Collect(friend, type, tonumber(id), tonumber(index), tonumber(pieces), piece)
 				end

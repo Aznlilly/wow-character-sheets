@@ -81,7 +81,7 @@ function characterPage({ src, c }) {
   const all = groups(people()).flatMap(g => g.people), here = all.findIndex(e => ident(e.src, e.c) === ident(src, c));
   const step = (by, icon, title) => button("", () => openCharacter(all.at((here + by) % all.length).c), { kind: "quiet square", icon, title });
   const place = [accountLabel(src, c), !src.mine && `Shared by ${src.name}`].filter(Boolean).join(". ");
-  const recorded = src.mine ? c.scanned[shown] : seenAt(known[shown]?.from.c || c) || src.refreshedAt;
+  const recorded = src.mine ? c.scanned[shown] : seenAt(known[shown]?.from.c || c, shown) || src.refreshedAt;
   return h("div", { class: "page", style: classStyle(c) },
     h("header", { class: "hero" }, crest(c, "xl"),
       h("div", {}, h("h1", {}, fullName(c)), h("p", {}, about(c), c.guild && ` of <${c.guild}>`), place && h("p", { class: "small" }, place)),
