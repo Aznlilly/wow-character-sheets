@@ -1,0 +1,3 @@
+#!/bin/sh
+# Once more over everything, for commits made without the check.
+exec sh "$(git rev-parse --show-toplevel)/.githooks/privacy" history

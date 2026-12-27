@@ -1,0 +1,250 @@
+-- A minimal stand-in for the WoW: Forever client.
+Game = {
+	guid = "Player-9-0001", first = "Mira", last = "Vale", money = 12345, bankOpen = false,
+	timers = {}, containers = {}, gear = {}, inbox = {}, professions = {}, linked = false, visible = {},
+}
+Enum = {
+	BagIndex = { Backpack = 0, ReagentBag = 5 },
+	BankType = { Character = 0, Guild = 1, Account = 2 },
+	CraftingReagentType = { Basic = 1 },
+	TooltipDataLineType = { SellPrice = 11, ItemLevel = 31 },
+}
+Constants = { CharacterNameSeparatorConsts = { CHARACTERNAME_SURNAME_SEPARATOR = " " } }
+ATTACHMENTS_MAX_RECEIVE = 16
+SlashCmdList, UISpecialFrames, tinsert, unpack = {}, {}, table.insert, table.unpack or unpack
+
+local names = { [100] = "Copper Bar", [101] = "Rough Blade", [102] = "Linen Cloth", [103] = "Wool Bag" }
+Uncached = {}
+function Link(id, name) return "|cnIQ1:|Hitem:" .. id .. "::::::::20:::::::::|h[" .. (name or names[id] or "Thing " .. id) .. "]|h|r" end
+
+Region = {}
+Region.__index = function(_, key)
+	-- Methods start with a capital. Anything else is a field nobody has set.
+	return Region[key] or (type(key) == "string" and key:find("^%u") and function() end) or nil
+end
+function Region:RegisterEvent(e)
+	if e == "BANK_TABS_CHANGED" then error("unknown event") end
+	Listeners[e] = Listeners[e] or {}
+	table.insert(Listeners[e], self)
+end
+local function Create(kind, parent, name)
+	local region = setmetatable({ kind = kind, parent = parent, scripts = {}, shown = true, points = {}, children = {} }, Region)
+	if parent then table.insert(parent.children, region) end
+	if name then _G[name] = region end
+	return region
+end
+function Region:SetScript(k, fn) self.scripts[k] = fn end
+function Region:HookScript(k, fn)
+	local before = self.scripts[k]
+	self.scripts[k] = before and function(...) before(...); fn(...) end or fn
+end
+function Region:CreateFontString() return Create("FontString", self) end
+function Region:CreateTexture() return Create("Texture", self) end
+function Region:GetText()
+	-- Like the game: a label without text has nil, and only a field has "".
+	if self.kind ~= "EditBox" and (self.shownText or "") == "" then return nil end
+	return tostring(self.shownText or "")
+end
+function Region:Click(mouse) self.scripts.OnClick(self, mouse or "LeftButton") end
+function Region:SetChecked(v) self.checked = v end
+function Region:GetChecked() return self.checked end
+function Region:SetPoint(...) self.points[(...)] = { ... } end
+function Region:ClearAllPoints() self.points = {} end
+function Region:SetWidth(w) self.width = w end
+function Region:SetHeight(h) self.height = h end
+function Region:SetSize(w, h) self.width, self.height = w, h end
+function Region:GetStringWidth() return #(self:GetText() or "") * 7 end
+function Region:GetFrameLevel() return 1 end
+function Region:HasFocus() return false end
+function Region:GetPoint() return "CENTER", UIParent, "CENTER", 5, 6 end
+function Region:GetWidth() return self.width or 198 end
+function Region:GetCenter() return 100, 100 end
+function Region:GetEffectiveScale() return 1 end
+function Region:SetupMenu(fill) self.fill = fill end
+function Region:GenerateMenu()
+	self.options = {}
+	self.fill(self, { SetScrollMode = function() end, CreateRadio = function(_, text, chosen, choose)
+		self.options[text] = { chosen = chosen(), choose = choose }
+	end, CreateCheckbox = function(_, text, chosen, choose)
+		self.options[text] = { chosen = chosen(), choose = choose }
+	end })
+end
+function Region:SetDataProvider(lines)
+	self.rows = {}
+	for i, line in ipairs(lines) do
+		assert(self.view.extent(i, line) > 0)
+		-- One row is drawn twice, as when the list reuses it while scrolling.
+		self.row = self.row or CreateFrame("Frame")
+		self.view.draw(self.row, line)
+		self.rows[i] = CreateFrame("Frame", nil, self)
+		self.view.draw(self.rows[i], line)
+	end
+end
+function Region:SetText(t)
+	self.shownText = t
+	if self.kind == "EditBox" and self.scripts.OnTextChanged then self.scripts.OnTextChanged(self) end
+end
+function Region:IsShown() return self.shown end
+function Region:Hide() self.shown = false end
+function Region:SetShown(v)
+	assert(type(v) == "boolean", "SetShown needs a boolean")
+	local changed = v ~= self.shown
+	self.shown = v
+	if v and changed and self.scripts.OnShow then self.scripts.OnShow(self) end
+end
+function Region:Show() self:SetShown(true) end
+Listeners = {}
+function CreateFrame(kind, name, parent) return Create(kind, parent, name) end
+function CreateFont(name) return Create("Font", nil, name) end
+function GetLocale() return "enUS" end
+function Fire(e, ...)
+	for _, f in ipairs(Listeners[e] or {}) do f.scripts.OnEvent(f, e, ...) end
+end
+function RunTimers()
+	while #Game.timers > 0 do
+		table.sort(Game.timers, function(a, b) return a.at < b.at end)
+		local timer = table.remove(Game.timers, 1)
+		Now = math.max(Now, timer.at)
+		timer.fn()
+	end
+end
+UIParent, Minimap = CreateFrame("Frame"), CreateFrame("Frame")
+GameTooltip = setmetatable({ scripts = {}, lines = {} }, Region)
+function GameTooltip:SetOwner() self.lines = {} end
+function GameTooltip:SetText(t) self.lines = { t } end
+function GameTooltip:AddLine(t) self.lines[#self.lines + 1] = t end
+function GameTooltip:AddDoubleLine(l, r) self.lines[#self.lines + 1] = l .. "  " .. r end
+function GameTooltip:SetHyperlink(link)
+	if not link:find("^item:%d") then error("bad link") end
+	self.lines = { link }
+end
+function CreateScrollBoxListLinearView()
+	return { SetElementExtentCalculator = function(v, f) v.extent = f end, SetElementInitializer = function(v, _, f) v.draw = f end }
+end
+ScrollUtil = { InitScrollBoxListWithScrollBar = function(box, _, view) box.view = view end }
+function CreateDataProvider(lines) return lines end
+function GetMoneyString(money) return money .. "c" end
+function GetCursorPosition() return 200, 100 end
+function IsModifiedClick() return false end
+function ReloadUI() Reloaded = true end
+date = os.date
+math.atan2 = math.atan2 or math.atan
+ITEM_QUALITY_COLORS = { [1] = { r = 1, g = 1, b = 1 }, [3] = { r = 0, g = 0.4, b = 0.9 } }
+C_ClassColor = { GetClassColor = function() return { r = 0.2, g = 0.8, b = 0.9 } end }
+Settings = {
+	RegisterCanvasLayoutCategory = function(panel, name) return { name = name }, {} end,
+	RegisterAddOnCategory = function(category) assert(category.name); OptionsPage = category.name end,
+}
+Now, Order = 0, 0
+function GetTime() return Now end
+C_Timer = { After = function(delay, fn)
+	Order = Order + 1
+	table.insert(Game.timers, { at = Now + delay + Order / 1e6, fn = fn })
+end }
+-- Repeating timers only run when a test says so.
+Tickers = {}
+C_Timer.NewTicker = function(_, fn) Tickers[#Tickers + 1] = fn end
+function InCombatLockdown() return Game.combat end
+function IsInInstance() return Game.instance end
+Enum.SendAddonMessageResult = { Success = 0, InvalidPrefix = 1, InvalidMessage = 2, AddonMessageThrottle = 3, ChannelThrottle = 8, GeneralError = 9, AddOnMessageLockdown = 11, TargetOffline = 12 }
+C_ChatInfo = {
+	RegisterAddonMessagePrefix = function(prefix) assert(#prefix <= 16) end,
+	InChatMessagingLockdown = function() return false end,
+	SendAddonMessage = function(prefix, text, channel, target)
+		assert(#prefix <= 16 and #text <= 255 and channel == "WHISPER" and not text:find("%z"))
+		return Whisper and Whisper(prefix, text, target) or 12
+	end,
+}
+ERR_CHAT_PLAYER_NOT_FOUND_S = "No player named '%s' is currently playing."
+ChatFrameUtil = { AddMessageEventFilter = function(_, fn) ChatFilter = fn end }
+-- Stands in for the game's own packing. Only the two ends have to agree.
+local function pack(v)
+	if type(v) == "table" then
+		local keys, out = {}, {}
+		for k in pairs(v) do keys[#keys + 1] = k end
+		table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
+		for i, k in ipairs(keys) do out[i] = "[" .. pack(k) .. "]=" .. pack(v[k]) end
+		return "{" .. table.concat(out, ",") .. "}"
+	end
+	return type(v) == "string" and ("%q"):format(v) or tostring(v)
+end
+C_EncodingUtil = {
+	SerializeCBOR = pack,
+	DeserializeCBOR = function(text) return assert(load("return " .. text, "message", "t", {}))() end,
+	CompressString = function(text) return Deflate and Deflate(text) or text end,
+	DecompressString = function(text) return Inflate and Inflate(text) or text end,
+	EncodeBase64 = function(text) return text end,
+	DecodeBase64 = function(text) return text end,
+}
+
+SECRET = {}
+function issecretvalue(v) return v == SECRET end
+Players = {} -- who the game knows: [guid] = { name, own, tag, friend }
+function GetPlayerInfoByGUID(guid) local p = Players[guid]; if p then return "Mage", "MAGE", "Gnome", "Gnome", 3, p.name, "" end end
+C_AccountInfo = { IsGUIDRelatedToLocalAccount = function(guid) return Players[guid] ~= nil and Players[guid].own == true end }
+C_BattleNet = { GetAccountInfoByGUID = function(guid) local p = Players[guid]; return p and p.tag and { battleTag = p.tag, isFriend = p.friend == true } or nil end }
+function BNGetInfo() return 1, "Me#1" end
+function UnitGUID() return Game.guid end
+function UnitName() return Game.first, Game.last end
+function UnitClass() return "Mage", "MAGE", 8 end
+function UnitRace() return "Gnome", "Gnome", 7 end
+function UnitFactionGroup() return "Alliance", "Alliance" end
+function UnitSex() return 3 end
+function UnitLevel() return 22 end
+function GetMoney() return Game.money end
+function GetGuildInfo() return nil end
+function GetCurrentRegionName() return "US" end
+function GetRealmName() return "" end
+function GetServerTime() return 1800000000 end
+function GetBuildInfo() return "1.60.1", "71619", "", 16001 end
+C_GameRules = { IsHardcoreActive = function() return false end }
+C_Item = {
+	GetItemInfo = function(id)
+		if Uncached[id] then return nil end
+		return names[id], Link(id), 1, 10, 5, "Trade Goods", "Metal", 20, "", 5000 + id, 25, 7, 7
+	end,
+	GetItemInfoInstant = function(id) return id, "Trade Goods", "Metal", "", 5000 + id, 7, 7 end,
+}
+C_TooltipInfo = { GetHyperlink = function(link)
+	local id = tonumber(link:match("^item:(%d+)"))
+	if Uncached[id] then return { lines = { { leftText = "Retrieving item information" } } } end
+	return { lines = {
+		{ leftText = names[id], type = 22 }, { leftText = "Item Level 10", type = 31 },
+		{ leftText = "Main Hand", rightText = "Sword", leftColor = { r = 1, g = 1, b = 1 }, rightColor = { r = 1, g = 0.125, b = 0.125 } },
+		{ leftText = " " }, { leftText = SECRET },
+		{ leftText = "Equip: Glows.", leftColor = { r = 0, g = 1, b = 0 } }, { leftText = "Sell Price", type = 11 },
+	} }
+end }
+C_Container = {
+	GetContainerNumSlots = function(bag)
+		if bag > 5 and not Game.bankOpen then return 0 end
+		return Game.containers[bag] and Game.containers[bag].size or 0
+	end,
+	GetContainerItemInfo = function(bag, slot) return Game.containers[bag][slot] end,
+}
+C_Bank = {
+	CanViewBank = function(t) return Game.bankOpen and t == 0 end,
+	FetchPurchasedBankTabIDs = function() return { 6, 7 } end,
+}
+function GetInventoryItemID(_, s) return Game.gear[s] and Game.gear[s].id end
+function GetInventoryItemLink(_, s) return Game.gear[s].link end
+function GetInboxNumItems() return #Game.inbox, #Game.inbox + 3 end
+function GetInboxHeaderInfo(i) local m = Game.inbox[i]; return nil, nil, m.sender, m.subject, m.money, 0, m.days, #m.items end
+function GetInboxItem(i, a) local it = Game.inbox[i].items[a]; if it then return names[it.id], it.id, 1, it.count, 1, true, false end end
+function GetInboxItemLink(i, a) local it = Game.inbox[i].items[a]; return it and Link(it.id) end
+function GetProfessions() return Game.professions[1], nil, Game.professions[2] end
+function GetProfessionInfo(i) local p = Game.skills[i]; return p.name, 1, p.rank, 150, 1, 1, p.line end
+Game.skills = { { name = "Tailoring", rank = 80, line = 197 }, { name = "Fishing", rank = 10, line = 356 } }
+C_TradeSkillUI = {
+	IsTradeSkillLinked = function() return Game.linked end,
+	IsTradeSkillReady = function() return true end,
+	GetBaseProfessionInfo = function() return { professionID = 197, professionName = "Tailoring" } end,
+	GetFilteredRecipeIDs = function() return Game.visible end,
+	GetRecipeInfo = function(id) return { recipeID = id, name = "Recipe " .. id, icon = 9, learned = id < 900 } end,
+	GetRecipeSchematic = function()
+		return { outputItemID = 103, quantityMax = 1, reagentSlotSchematics = {
+			{ required = true, reagentType = 1, quantityRequired = 3, reagents = { { itemID = 102 } } },
+			{ required = false, reagentType = 0, quantityRequired = 1, reagents = { { itemID = 100 } } },
+		} }
+	end,
+}

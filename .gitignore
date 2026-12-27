@@ -1,0 +1,17 @@
+# Keys. Only the note about what goes in the folder belongs in git.
+secrets/*
+!secrets/README.md
+target/
+dist/
+node_modules/
+google-client.json
+client_secret*.json
+.env*
+*.pem
+*.key
+
+# Earlier builds kept aside; the app inside holds the Google client
+/replaced-*/
+
+# Copied into the site when it is published, see .github/workflows/site.yml
+/site/demo/ui/

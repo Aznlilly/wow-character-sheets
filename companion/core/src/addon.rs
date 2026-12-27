@@ -1,0 +1,86 @@
+//! The addon's files and version: the copy built into this app, or a newer one
+//! that was downloaded.
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Every file of the addon, by its path in the addon's folder. See `build.rs`.
+const BUILT_IN: &[(&str, &[u8])] = &include!(concat!(env!("OUT_DIR"), "/addon.rs"));
+pub const TOC: &str = "CharacterSheets.toc";
+
+/// "1.2.3" as numbers, so 0.10.0 is newer than 0.9.0. Nothing for other texts.
+/// A sheet version is a single number.
+pub fn version_number(text: &str) -> Option<[u32; 3]> {
+    let parts: Vec<&str> = text.trim().split('.').collect();
+    if parts.len() > 3 {
+        return None;
+    }
+    let mut number = [0; 3];
+    for (at, part) in parts.iter().enumerate() {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        number[at] = part.parse().ok()?;
+    }
+    Some(number)
+}
+
+pub fn is_newer(version: &str, than: &str) -> bool {
+    version_number(version).is_some_and(|v| Some(v) > version_number(than))
+}
+
+/// The version an addon's .toc file states.
+pub fn toc_version(toc: &str) -> Option<String> {
+    let version = toc.lines().find_map(|l| l.strip_prefix("## Version:"))?.trim();
+    version_number(version).map(|_| version.to_string())
+}
+
+pub struct Addon {
+    pub version: String,
+    /// The layout of the data it saves. See `model::SCHEMA`.
+    pub schema: i64,
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Package {
+    files: BTreeMap<String, String>,
+}
+
+/// A plain name, in at most one folder, so a file can't end up anywhere else.
+fn safe(path: &str) -> bool {
+    let plain = |part: &str| !part.is_empty() && !part.starts_with('.') && !part.ends_with(['.', ' ']) && part.bytes().all(|b| b.is_ascii_alphanumeric() || b" -_.".contains(&b));
+    path.split('/').count() <= 2 && path.split('/').all(plain)
+}
+
+impl Addon {
+    fn new(files: BTreeMap<String, Vec<u8>>) -> Result<Addon, String> {
+        let text = |name: &str| files.get(name).map(|bytes| String::from_utf8_lossy(bytes).into_owned());
+        let version = text(TOC).and_then(|toc| toc_version(&toc)).ok_or("The addon has no version.")?;
+        let core = text("Core.lua").unwrap_or_default();
+        let schema = core.lines().find_map(|l| l.strip_prefix("ns.schema = ")?.split_whitespace().next()?.parse().ok()).ok_or("The addon doesn't say how it saves.")?;
+        Ok(Addon { version, schema, files })
+    }
+
+    pub fn built_in() -> Addon {
+        Addon::new(BUILT_IN.iter().map(|(name, content)| (name.to_string(), content.to_vec())).collect()).expect("the build checks this")
+    }
+
+    /// All files in one text, for a release.
+    pub fn package(&self) -> String {
+        let files = self.files.iter().map(|(name, content)| (name.clone(), STANDARD.encode(content))).collect();
+        serde_json::to_string(&Package { files }).expect("only texts")
+    }
+
+    pub fn from_package(text: &str) -> Result<Addon, String> {
+        let package: Package = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let mut files = BTreeMap::new();
+        for (name, content) in package.files {
+            if !safe(&name) {
+                return Err(format!("The addon has a file with an odd name: {name}"));
+            }
+            files.insert(name, STANDARD.decode(content).map_err(|e| e.to_string())?);
+        }
+        Addon::new(files)
+    }
+}

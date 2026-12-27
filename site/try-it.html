@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Try Character Sheets in your browser</title>
+<meta name="description" content="The real app window with a made-up group of friends. Look through their characters and search across everyone.">
+<link rel="canonical" href="https://wow-character-sheets.pixelhumble.com/try-it.html">
+<meta property="og:title" content="Try Character Sheets in your browser">
+<meta property="og:description" content="The real app window with a made-up group of friends. Look through their characters and search across everyone.">
+<meta property="og:url" content="https://wow-character-sheets.pixelhumble.com/try-it.html">
+<meta property="og:image" content="https://wow-character-sheets.pixelhumble.com/pictures/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="pictures/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+<a class="brand" href="./"><img src="pictures/icon.png" alt="" width="30" height="30">Character Sheets</a>
+<nav aria-label="Pages"><a href="how-it-works.html">How it works</a><a href="try-it.html" aria-current=page>Try it</a><a href="https://github.com/Aznlilly/wow-character-sheets">GitHub</a></nav>
+</div></header>
+<main>
+<div class="page wrap">
+<h1>Try it</h1>
+<p class="lead">This is the app's real window with three made-up friends: Jo, Robin and Sam. Open one of their characters, or search for "silk" to see who has some and who can sew with it. Nothing you do here is saved.</p>
+<div class="try" id="try"><iframe src="demo/" title="Character Sheets with made-up characters"></iframe></div>
+<p class="small dim" style="margin-top:14px">In the real app, your character's armory picture stands where the banners are, and items have the game's own icons.</p>
+</div>
+</main>
+<footer class="bottom"><div class="wrap">
+<p>A free fan project. Not affiliated with or endorsed by Blizzard Entertainment or Google. The characters on this site are made up.</p>
+<a href="privacy.html">Privacy</a><a href="terms.html">Terms</a><a href="https://github.com/Aznlilly/wow-character-sheets/issues">Report a problem</a>
+</div></footer>
+<script>
+// The app's window needs some room, so on a small screen all of it gets smaller.
+const box = document.getElementById("try"), demo = box.firstElementChild;
+const fit = () => {
+  const wide = Math.max(1180, box.clientWidth), scale = box.clientWidth / wide;
+  demo.style.width = `${wide}px`;
+  demo.style.transform = `scale(${scale})`;
+  box.style.height = `${800 * scale}px`;
+};
+addEventListener("resize", fit);
+fit();
+</script>
+</body>
+</html>

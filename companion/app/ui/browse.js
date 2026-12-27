@@ -1,0 +1,270 @@
+"use strict";
+// Pages for looking at characters and finding things.
+
+// ---- characters
+function charactersPage() {
+  const shown = people();
+  if (!shown.length) return h("div", { class: "page" }, heading("Characters"), noCharacters());
+  const mine = shown.filter(e => e.src.mine), rest = shown.filter(e => !e.src.mine);
+  return h("div", { class: "page" }, heading("Characters"), newInSheets(),
+    mine.length > 0 && totals(mine),
+    groups(mine).map(g => h("section", {},
+      groups(mine).length > 1 && groupHead(g.account, null, g),
+      h("div", { class: "cards" }, g.people.map(card)))),
+    mine.length === 0 && noCharacters(),
+    [...Map.groupBy(rest, e => e.src.person).values()].map(theirs => h("section", {},
+      groupHead(theirs[0].src.name, freshness(theirs[0].src.name), { gold: gold(theirs), partial: theirs.some(e => part(e.src, e.c, "gold").state === "private") }),
+      h("div", { class: "cards" }, theirs.map(card)))));
+}
+const noCharacters = () => empty("characters", "None of your characters yet", "Log in to the game with the addon on, then log out. Your characters show up here by themselves.",
+  state.addon !== "installed" && button("Finish setting up", () => go({ name: "welcome" }), { kind: "main" }));
+const groupHead = (title, note, g) => h("div", { class: "group" }, h("h2", {}, title), note && h("span", { class: "dim small" }, note),
+  g.gold !== null && h("span", { class: "coin", title: g.partial ? "Only the gold that is shared" : undefined }, money(g.gold)));
+/** When a friend's data last came in, by whichever way was latest. */
+function freshness(name) {
+  const live = state.liveFriends.filter(f => f.name === name), sheets = state.friends.filter(f => f.name === name);
+  const at = Math.max(0, ...[...live, ...sheets].map(f => f.refreshedAt || 0));
+  return at ? `Updated ${ago(at)}` : "";
+}
+/** The owner's gold in all, and how it splits over WoW accounts. */
+function totals(mine) {
+  const accounts = groups(mine).filter(g => g.gold !== null);
+  const all = gold(mine) || 0;
+  const recipes = new Set(mine.flatMap(({ src, c }) => c.professions.flatMap(p => p.recipes.map(id => `${p.name}\n${src.data.recipes[id]?.name}`)))).size;
+  const fact = (value, label, kind = "lesser") => h("div", { class: kind }, h("b", {}, value), h("span", {}, label));
+  return h("section", { class: "panel" }, h("div", { class: "sum" },
+    h("div", {}, h("b", { class: "coin" }, money(all)), h("span", {}, "Your gold")),
+    accounts.length > 1 && accounts.map(g => fact(money(g.gold), g.account)),
+    h("div", { class: "grow" }), fact(mine.length, mine.length === 1 ? "Character" : "Characters", "lesser spare"), recipes > 0 && fact(recipes.toLocaleString(), "Recipes", "lesser spare")),
+    accounts.length > 1 && all > 0 && h("div", { class: "split", "aria-hidden": "true" }, accounts.map(g => h("i", { title: `${g.account}: ${money(g.gold)}`, style: { flex: String(Math.max(g.gold, 1)) } }))));
+}
+function card({ src, c }) {
+  const wealth = part(src, c, "gold"), crafts = part(src, c, "professions").from.c.professions.filter(p => p.maxRank).sort(professionOrder);
+  const missing = src.mine ? ["bank", "mail"].filter(p => c.unrecorded.includes(p)) : [];
+  return h("button", { class: "card", style: classStyle(c), onclick: () => openCharacter(c) },
+    h("div", { class: "row nowrap" }, crest(c, "l"), h("div", {}, h("h3", { class: "cut" }, fullName(c)), h("div", { class: "dim small" }, about(c)), c.guild && h("div", { class: "faint small cut" }, `<${c.guild}>`))),
+    h("div", { class: "facts" },
+      wealth.state !== "private" && h("div", {}, h("span", {}, "Gold"), h("b", { class: "coin" }, money(wealth.from.c.money))),
+      crafts.map(p => h("div", {}, h("span", {}, p.name), h("b", {}, `${p.rank} / ${p.maxRank}`))),
+      missing.length > 0 && h("p", { class: "faint" }, `Not recorded yet: ${list(missing)}`)));
+}
+
+// ---- one character
+const HOW = {
+  gear: "Log in on this character to record its gear.",
+  bags: "Log in on this character to record its bags.",
+  bank: "Open the bank on this character, then log out.",
+  mail: "Open a mailbox on this character, then log out.",
+  professions: "Log in on this character to record its professions.",
+};
+const NOTHING = { gear: "Nothing equipped", bags: "The bags are empty", bank: "The bank is empty", mail: "No mail", professions: "No professions learned" };
+function characterPage({ src, c }) {
+  const known = Object.fromEntries(PARTS.map(([key]) => [key, part(src, c, key)]));
+  const open = key => known[key].state !== "private";
+  // Recipes are listed under their profession, so either one opens that tab.
+  const tabs = PARTS.slice(0, 5).filter(([key]) => open(key) || (key === "professions" && open("recipes")));
+  const hidden = PARTS.filter(([key]) => !open(key)).map(([, label]) => label.toLowerCase());
+  const shown = tabs.some(([key]) => key === tab) ? tab : tabs[0]?.[0];
+  const worn = known.gear.from;
+  const levels = Object.entries(worn.c.gear).filter(([slot]) => slot !== "4" && slot !== "19").map(([, s]) => item(worn.src, s.id).itemLevel || 0);
+  const average = levels.length ? Math.round(levels.reduce((a, b) => a + b, 0) / levels.length) : 0;
+  const draw = { gear, bags: (s, c) => containers(s, c, "bags"), bank: (s, c) => containers(s, c, "bank"), mail };
+  const unrecorded = what => empty(what, "Not recorded yet", src.mine ? HOW[what] : `${src.name} shares this, but hasn't recorded it on this character yet.`);
+  const body = () => {
+    if (shown === "professions") return professions(src, known, unrecorded);
+    const { state, from } = known[shown];
+    if (state === "unrecorded") return unrecorded(shown);
+    if (state === "empty") return empty(shown, NOTHING[shown]);
+    return h("section", { class: shown === "gear" ? "panel stage" : "panel stack" }, draw[shown](from.src, { ...from.c, picture: from.c.picture || c.picture }));
+  };
+  // The arrows go through everyone in the order of the sidebar.
+  const all = groups(people()).flatMap(g => g.people), here = all.findIndex(e => ident(e.src, e.c) === ident(src, c));
+  const step = (by, icon, title) => button("", () => openCharacter(all.at((here + by) % all.length).c), { kind: "quiet square", icon, title });
+  const place = [accountLabel(src, c), !src.mine && `Shared by ${src.name}`].filter(Boolean).join(". ");
+  const recorded = src.mine ? c.scanned[shown] : seenAt(known[shown]?.from.c || c) || src.refreshedAt;
+  return h("div", { class: "page", style: classStyle(c) },
+    h("header", { class: "hero" }, crest(c, "xl"),
+      h("div", {}, h("h1", {}, fullName(c)), h("p", {}, about(c), c.guild && ` of <${c.guild}>`), place && h("p", { class: "small" }, place)),
+      h("div", { class: "sum" },
+        open("gold") && h("div", {}, h("b", { class: "coin" }, money(known.gold.from.c.money)), h("span", {}, "Gold")),
+        average > 0 && h("div", {}, h("b", {}, average), h("span", {}, "Average item level")))),
+    h("div", { class: "row" }, h("div", { class: "tabs", role: "tablist" }, tabs.map(([key, label]) =>
+      h("button", { role: "tab", id: `tab-${key}`, "aria-selected": String(shown === key), onclick: () => { tab = key; render(); } }, svg(key, true), label))),
+      h("div", { class: "grow" }), recorded > 0 && h("span", { class: "stamp" }, `${src.mine ? "Recorded" : "Updated"} ${ago(recorded)}`),
+      all.length > 1 && h("div", { class: "row tight" }, step(-1, "left", "Previous character"), step(1, "chevron", "Next character"))),
+    src.mine && sheetPicks(c),
+    shown ? body() : empty("lock", "Only the basics", `${src.name} shares this character's name and level, and nothing else.`),
+    tabs.length > 0 && hidden.length > 0 && h("p", { class: "row tight stamp" }, svg("lock", true), `${src.name} doesn't share ${list(hidden, "or")}.`));
+}
+/** Like the armory: the figure in the middle, what they wear on both sides, weapons below. */
+function gear(src, c) {
+  const one = slot => {
+    const s = c.gear[slot], level = s && item(src, s.id).itemLevel;
+    return h("div", { class: s ? "gear" : "gear off" }, tile(src, s, SLOTS[slot]), h("div", { class: "words" },
+      s ? h("div", { class: "q", style: qualityStyle(src, s.id) }, itemName(src, s)) : h("div", { class: "faint" }, "Empty"),
+      h("div", { class: "faint small cut" }, SLOTS[slot], level > 1 && slot !== 4 && slot !== 19 && `, level ${level}`)));
+  };
+  const shape = figure(c.picture);
+  const why = !src.mine ? "" : c.level < 10 ? "The armory shows a character from level 10." : shape === null ? "No armory picture yet. It can take some hours after logging out." : "";
+  return h("div", { class: "doll" },
+    h("div", { class: "col" }, LEFT.map(one)),
+    h("div", { class: "figure" }, shape ? h("img", { src: shape, alt: `${fullName(c)}, as the armory shows them` }) : [h("span", { class: "letter", "aria-hidden": "true" }, c.name[0]), why && h("p", { class: "faint small" }, why)]),
+    h("div", { class: "col other" }, RIGHT.map(one)),
+    h("div", { class: "weapons" }, WEAPONS.map(one)));
+}
+function containers(src, c, where) {
+  const slots = c[where].flatMap(bag => Array.from({ length: bag.size }, (_, i) => bag.slots[i + 1]));
+  const used = slots.filter(Boolean).length;
+  return [src.mine && h("div", { class: "row nowrap" }, h("span", { class: "dim small", style: { "white-space": "nowrap" } }, `${used} of ${slots.length} slots used`), h("div", { class: "bar grow" }, h("i", { style: { width: `${100 * used / slots.length}%` } }))),
+    h("div", { class: "bags" }, slots.map(s => tile(src, s)))];
+}
+function mail(src, c) {
+  const hidden = c.mailTotal - c.mail.length;
+  return [c.mail.map(m => h("div", { class: "stack" },
+    h("div", { class: "row" }, h("div", { class: "grow" }, h("h3", {}, m.subject || "No subject"), src.mine && h("p", { class: "dim small" }, `From ${m.sender || "unknown"}`)),
+      m.money > 0 && h("span", { class: "coin" }, money(m.money)), m.expiresAt && h("span", { class: "dim small" }, `Expires ${new Date(m.expiresAt * 1000).toLocaleDateString()}`)),
+    m.items.length > 0 && h("div", { class: "bags" }, m.items.map(s => tile(src, s))))),
+  hidden > 0 && h("p", { class: "dim small" }, `${plural(hidden, "more message")} waiting. The game shows them once you take some out.`)];
+}
+/** The skills and the recipes can come from different shares of one friend. */
+function professions(src, known, unrecorded) {
+  const skills = known.professions, crafts = known.recipes;
+  const names = professionNames([skills, crafts].filter(k => k.state === "shown").flatMap(k => k.from.c.professions));
+  const rows = names.map(name => ({ name, skill: skills.state === "shown" && skills.from.c.professions.find(p => p.name === name && p.maxRank > 0),
+    recipes: crafts.state === "shown" ? crafts.from.c.professions.find(p => p.name === name)?.recipes || [] : [] }));
+  const note = {
+    private: `${src.name} doesn't share recipes.`,
+    unrecorded: src.mine ? "To add the recipes, open each profession's window once on this character." : `${src.name} hasn't recorded this character's recipes yet.`,
+  }[crafts.state];
+  if (!rows.length) return skills.state === "unrecorded" ? unrecorded("professions") : empty("professions", skills.state === "private" ? "No recipes learned" : NOTHING.professions);
+  return [note && h("div", { class: "note dim" }, svg("recipes"), note), rows.map(({ name, skill, recipes }) => h("section", { class: "panel" },
+    h("div", { class: "row" }, h("h2", { class: "grow" }, name), recipes.length > 0 && h("span", { class: "faint small" }, plural(recipes.length, "recipe")), skill && h("span", { class: "dim small" }, "Current skill level: ", h("b", {}, `${skill.rank} / ${skill.maxRank}`))),
+    skill && h("div", { class: "bar", style: { "margin-top": "12px" } }, h("i", { style: { width: `${100 * skill.rank / skill.maxRank}%` } })),
+    recipes.length > 0 && h("div", { class: "recipes" }, recipes.map(id => crafts.from.src.data.recipes[id]).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name)).map(r => h("div", { class: "line" },
+      tile(crafts.from.src, { id: r.itemID, count: 1, name: r.name, icon: r.icon }),
+      h("div", {}, h("div", { class: "q cut", style: qualityStyle(crafts.from.src, r.itemID) }, r.name), h("div", { class: "faint small cut", title: materials(crafts.from.src, r) }, materials(crafts.from.src, r)))))))) ];
+}
+
+// ---- lists of items and recipes
+/** A part of a page that can be redrawn without losing the search box. */
+function live(draw, props) {
+  const el = h("section", props);
+  const update = () => el.replaceChildren(...[draw()].flat(9).filter(Boolean));
+  update();
+  return [el, update];
+}
+function searchBox(label, update) {
+  return h("label", { class: "searchbox" }, svg("search"), h("input", { type: "search", id: "search", "aria-label": label, placeholder: label, value: query,
+    oninput: e => { query = e.target.value; filters.shown = 100; const side = document.getElementById("find"); if (side) side.value = query; update(); } }));
+}
+/** A dropdown whose first option says what it filters, so it needs no label. */
+function choose(label, key, options, then) {
+  const none = key === "person" ? "all" : "";
+  return h("select", { id: `filter-${key}`, class: filters[key] !== none && "set", "aria-label": label, onchange: e => { filters[key] = e.target.value; filters.shown = 100; then?.(); render(); } },
+    options.map(([value, text, inside]) => inside
+      ? h("optgroup", { label: text }, inside.map(([v, t]) => h("option", { value: v, selected: filters[key] === v }, t)))
+      : h("option", { value, selected: filters[key] === value }, text)));
+}
+/** Whose, which WoW account, which character. Each one narrows the next. */
+function scopePicks() {
+  const personName = src => src.mine ? "Me" : src.name;
+  // Options for one filter, under each person's name when there are several people.
+  const options = (name, key, label) => {
+    const people = new Map();
+    for (const { src, c } of everyone()) {
+      if (!inScope(src, c, name)) continue;
+      const own = people.get(personName(src)) || new Map();
+      people.set(personName(src), own.set(key(src, c), label(src, c)));
+    }
+    return people.size > 1 ? [...people].map(([who, own]) => ["", who, [...own]]) : [...people.values()].flatMap(own => [...own]);
+  };
+  const count = list => list.reduce((n, o) => n + (o[2]?.length ?? 1), 0);
+  const persons = [...new Map(everyone().map(({ src }) => [src.person, personName(src)]))];
+  const accounts = options("account", accountKey, (src, c) => accountLabel(src, c) || "Their characters");
+  const named = everyone().some(({ src, c }) => inScope(src, c, "account") && accountLabel(src, c));
+  return [
+    persons.length > 1 && choose("Person", "person", [["all", "Everyone"], ...persons], () => { filters.account = filters.character = ""; }),
+    named && count(accounts) > 1 && choose("WoW account", "account", [["", "Any account"], ...accounts], () => { filters.character = ""; }),
+    people().length > 1 && choose("Character", "character", [["", "Any character"], ...options("character", ident, (src, c) => fullName(c))]),
+  ];
+}
+const NO_FILTERS = { person: "all", account: "", character: "", where: "", quality: "", profession: "" };
+const clearFilters = () => Object.entries(NO_FILTERS).some(([key, none]) => filters[key] !== none) &&
+  button("Clear filters", () => { Object.assign(filters, NO_FILTERS); render(); }, { kind: "quiet", icon: "close" });
+function table(rows, columns, none) {
+  const column = columns.find(c => c.key === filters.sort) || columns[0];
+  const by = (a, b) => { const x = column.value(a), y = column.value(b); return typeof x === "number" ? x - y : x.localeCompare(y); };
+  rows.sort((a, b) => (filters.down ? -by(a, b) : by(a, b)) || a.name.localeCompare(b.name));
+  if (!rows.length) return none();
+  return h("div", { class: "panel", style: { padding: 0 } }, h("table", {},
+    h("thead", {}, h("tr", {}, columns.map(c => h("th", { class: c.number ? "number" : c.spare && "spare", "aria-sort": c === column ? (filters.down ? "descending" : "ascending") : undefined },
+      h("button", { onclick: () => { filters.down = c === column ? !filters.down : !!c.number; filters.sort = c.key; render(); } }, c.label, c === column && svg(filters.down ? "arrowDown" : "up", true)))))),
+    h("tbody", {}, rows.slice(0, filters.shown).map(r => h("tr", {}, columns.map(c => h("td", { class: c.number ? "number" : c.spare && "spare" }, c.show(r))))))),
+  rows.length > filters.shown && h("div", { class: "row", style: { padding: "14px 20px" } }, button(`Show more of ${rows.length.toLocaleString()}`, () => { filters.shown += 200; render(); })));
+}
+const things = r => tile(r.src, { id: r.id, count: 1, name: r.name, link: r.link, icon: r.icon });
+const nameCell = r => h("div", { class: "line" }, things(r), h("div", {}, h("div", { class: "q", style: qualityStyle(r.src, r.id) }, r.name), r.kind && h("div", { class: "faint small" }, r.kind)));
+
+/** Why a list is empty: nothing matches, nobody shares it, or it was never recorded. */
+function nothingFound(icon, parts, what) {
+  const chosen = people().filter(({ src, c }) => inScope(src, c));
+  const states = chosen.flatMap(({ src, c }) => parts.map(p => part(src, c, p).state));
+  const friend = chosen[0] && !chosen[0].src.mine && chosen.every(e => e.src.person === chosen[0].src.person) && chosen[0].src.name;
+  if (friend && states.every(s => s === "private")) return empty("lock", `${friend} doesn't share ${what}`);
+  if (!states.includes("shown")) return states.includes("empty") ? empty(icon, `No ${what} here`) :
+    empty(icon, `No ${what} recorded yet`, what === "recipes" ? "Open each profession's window once in the game, then log out." : "Log in to the game with the addon on, then log out.");
+  return empty("search", `No ${what} match`, "Try fewer words, or clear the filters.");
+}
+function itemsPage() {
+  const columns = [
+    { key: "name", label: "Item", value: r => r.name, show: nameCell },
+    { key: "quality", label: "Quality", spare: true, value: r => r.quality, show: r => h("span", { class: "dim" }, QUALITY_NAMES[r.quality] || "") },
+    { key: "level", label: "Level", number: true, value: r => r.level, show: r => r.level || "" },
+    { key: "total", label: "Count", number: true, value: r => r.total, show: r => r.total.toLocaleString() },
+    { key: "where", label: "Where", value: r => fullName([...r.places.values()][0].c), show: r => chips(holders(r), p => chip(p, p.text)) },
+  ];
+  const [list, update] = live(() => table(itemRows(), columns, () => nothingFound("items", ["gear", "bags", "bank", "mail"], "items")));
+  return h("div", { class: "page" }, heading("Items"), h("div", { class: "tools" }, searchBox("Name, type or stat", update), scopePicks(),
+    choose("Where", "where", [["", "Anywhere"], ["Wearing", "Wearing"], ["Bags", "Bags"], ["Bank", "Bank"], ["Mail", "Mail"]]),
+    choose("Quality", "quality", [["", "Any quality"], ...QUALITY_NAMES.slice(1).map((q, i) => [String(i + 1), i === 4 ? q : `${q} or better`])]), clearFilters()), list);
+}
+function recipesPage() {
+  const names = professionNames(everyone().flatMap(e => e.c.professions.filter(p => p.recipes.length)));
+  if (filters.profession && !names.includes(filters.profession)) filters.profession = "";
+  const columns = [
+    { key: "name", label: "Recipe", value: r => r.name, show: nameCell },
+    { key: "profession", label: "Profession", value: r => r.profession, show: r => r.profession },
+    { key: "materials", label: "Materials", value: r => materials(r.src, r.recipe), show: r => h("span", { class: "dim small" }, materials(r.src, r.recipe)) },
+    { key: "who", label: "Who can make it", value: r => fullName(r.who[0].c), show: r => chips(r.who, w => chip(w)) },
+  ];
+  const [list, update] = live(() => table(recipeRows(), columns, () => nothingFound("recipes", ["recipes"], "recipes")));
+  return h("div", { class: "page" }, heading("Recipes"), h("div", { class: "tools" }, searchBox("Recipe or material", update), scopePicks(),
+    names.length > 1 && choose("Profession", "profession", [["", "Any profession"], ...names.map(p => [p, p])]), clearFilters()), list);
+}
+
+// ---- everything at once
+const SOME = 6;
+function searchPage() {
+  const keep = { ...filters };
+  Object.assign(filters, { where: "", quality: "", profession: "" });
+  const found = { characters: characterRows(), professions: professionRows(), items: itemRows(), recipes: recipeRows() };
+  Object.assign(filters, keep);
+  // Matches in the name come before matches in a tooltip or a list of materials.
+  const matches = matcher();
+  for (const rows of Object.values(found)) {
+    const named = new Map(rows.map(r => [r, matches(r.name)]));
+    rows.sort((a, b) => named.get(b) - named.get(a) || b.quality - a.quality || a.name.localeCompare(b.name));
+  }
+  const some = (key, title, rows, draw, all) => rows.length > 0 && h("section", { class: "panel" },
+    h("div", { class: "row", style: { "margin-bottom": "8px" } }, h("h2", { class: "grow" }, title, " ", h("span", { class: "faint" }, rows.length.toLocaleString())),
+      all && rows.length > SOME && button("See all", () => go({ name: key }), { kind: "quiet small" })),
+    h("div", { class: "hits" }, rows.slice(0, all ? SOME : 30).map(draw)));
+  const nothing = Object.values(found).every(rows => !rows.length);
+  return h("div", { class: "page" }, heading(`Results for “${query.trim()}”`), h("div", { class: "tools" }, scopePicks(), clearFilters()),
+    nothing ? empty("search", "Nothing matches", "Try fewer words, or part of a name. Stats like “strength” work too.") : [
+      some("characters", "Characters", found.characters, ({ src, c }) => h("div", { class: "line" }, crest(c), h("div", {}, h("div", { class: "named", style: classStyle(c) }, h("b", {}, fullName(c))), h("div", { class: "faint small" }, about(c))), h("div", { class: "chips" }, chip({ src, c }, "Open")))),
+      some("items", "Items", found.items, r => h("div", { class: "line" }, things(r), h("div", {}, h("div", { class: "q", style: qualityStyle(r.src, r.id) }, r.name), h("div", { class: "faint small" }, [r.kind, r.total > 1 && `${r.total.toLocaleString()} in all`].filter(Boolean).join(", "))), chips(holders(r), p => chip(p, p.text), 4)), true),
+      some("recipes", "Recipes", found.recipes, r => h("div", { class: "line" }, things(r), h("div", {}, h("div", { class: "q", style: qualityStyle(r.src, r.id) }, r.name), h("div", { class: "faint small" }, `${r.profession}: ${materials(r.src, r.recipe)}`)), chips(r.who, w => chip(w), 4)), true),
+      some("professions", "Professions", found.professions, r => h("div", { class: "line" }, h("div", { class: "tile" }, svg("professions")), h("div", {}, h("b", {}, r.name)), chips(r.who, w => chip(w, w.rank || "")))),
+    ]);
+}

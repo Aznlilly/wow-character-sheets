@@ -1,0 +1,48 @@
+# Character Sheets companion
+
+Reads what the addon records, shows it, and keeps any number of Google Sheets up to date. Written in Rust with [Tauri](https://tauri.app).
+
+- `core/`: reading the game's file, finding the game, choosing what to share, Google.
+- `app/`: the window, tray icon and settings. The addon in `../addon` is built in.
+
+## Connect Google (once, by whoever builds the app)
+
+People who use the app only press "Sign in with Google". For that, the app needs one Google client of its own, built in.
+
+1. [Create a project](https://console.cloud.google.com/projectcreate).
+2. Turn on the [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com) and the [Google Picker API](https://console.cloud.google.com/apis/library/picker.googleapis.com) for it. The second is for choosing friends' sheets.
+3. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press Get started. Enter a name and your email, and choose External.
+4. Under [Clients](https://console.cloud.google.com/auth/clients), create one of type "Desktop app" and download its JSON file.
+5. Save that file as `secrets/google-client.json`, then build. Git ignores everything in that folder except its README. To try it without building, put it beside `character-sheets.exe` instead.
+6. Under [Audience](https://console.cloud.google.com/auth/audience), add yourself as a test user.
+
+That is enough to use it. In this "Testing" state only listed test users can sign in, and Google signs them out after 7 days.
+
+### Publish it, so anyone can sign in and stay signed in
+
+1. Put the three pages in `../site` online at an address you own, after filling in the contact line in `privacy.html`.
+2. Under [Branding](https://console.cloud.google.com/auth/branding), enter the links to them and the address's domain.
+3. Under Audience, press "Publish app".
+
+The app only asks for `drive.file`, which Google classes as non-sensitive, so its review for sensitive access shouldn't apply. Until Google has verified the branding, the sign-in page doesn't show the app's name and logo.
+
+## Build
+
+Double-click `build.cmd` in the main folder, or run it in a terminal. It builds the app, packs the addon, and puts both in `dist`:
+
+- `character-sheets.exe`: the app, with the addon and the Google connection built in.
+- `CharacterSheets`: the addon folder, for installing by hand.
+- `CharacterSheets-addon.zip`: the same folder, for sending to someone.
+
+Every build first checks versions. The app, the addon and the sheets each have their own, and only what changed since the last build gets a new one:
+
+- App and addon: 0.9.0 becomes 0.9.1, or 0.10.0 when `CHANGELOG.md` lists something "New" for it under "Next".
+- Sheets: 5 becomes 6 when their tabs, columns or looks change. Existing sheets are then laid out again.
+
+After the build, the notes under "Next" move to the new version. `versions.json` remembers what was built, so keep it. A new addon alone doesn't raise the app's version, although the app comes with it: the app's settings show both.
+
+If the way the addon saves its data changes, raise `ns.schema` in `Core.lua`, add a step to `ns.upgrades`, and raise `SCHEMA` in `core/src/model.rs`.
+
+It needs [Rust](https://rustup.rs) and the Visual Studio C++ build tools, which the Rust installer offers to add.
+
+Run the tests with `cargo test` in this folder.

@@ -1,0 +1,336 @@
+//! Keeps anything secret or personal out of this project's public history. Git runs
+//! it by itself: `staged` before a commit, `message` for its text, `history` before
+//! a push and a release.
+//!
+//! It looks for keys, sign-ins, email addresses, personal folders and real character
+//! ids. On a computer that has the app it also looks for the names it finds there:
+//! characters, friends, WoW accounts, and the person's own user name. It never
+//! prints what it found, only where.
+//!
+//! More private words can go in `secrets/private-names.txt`, and names that are fine
+//! after all in `secrets/allowed-names.txt`, one per line. Both stay on this computer.
+use regex::bytes::Regex;
+use sheets_core::updates::REPO;
+use sheets_core::{locate, luadata, model::Data};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+type Result<T> = std::result::Result<T, String>;
+
+const PATTERNS: &[(&str, &str)] = &[
+    ("a Google client secret", r"GOCSPX-[\w-]{10,}"),
+    ("a Google client id", r"\d{6,}-[a-z0-9]{16,}\.apps\.googleusercontent\.com"),
+    ("a Google key", r"AIza[\w-]{30,}"),
+    ("a Google sign-in", r"\b(?:ya29\.|1//0)[\w-]{20,}"),
+    ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY"),
+    ("a GitHub key", r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,})"),
+    ("an Amazon key", r"\bAKIA[A-Z0-9]{16}\b"),
+    ("a personal folder", r"(?i)[a-z]:(?:\\+|/)users(?:\\+|/)[\w.-]+|/(?:home|Users)/[\w.-]+/"),
+];
+const EMAIL: &str = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}";
+/// Made-up ones in the tests use numbers no real server gives out any more.
+const CHARACTER: &str = r"Player-\d+-([0-9A-Fa-f]{8})\b|/character/(?:\d+/){1,2}(\d+)|\b(?:us|eu|kr|tw)-\d+-(\d{4,})\b";
+const SMALLEST_REAL: u64 = 10_000;
+
+struct Rules {
+    patterns: Vec<(&'static str, Regex)>,
+    email: Regex,
+    character: Regex,
+    names: Option<Regex>,
+    values: Vec<Vec<u8>>,
+}
+
+fn fine_email(address: &str) -> bool {
+    let address = address.to_lowercase();
+    ["@users.noreply.github.com", "@example.com", "@example.org"].iter().any(|end| address.ends_with(end)) || address.starts_with("noreply@") || address.starts_with("git@")
+}
+
+impl Rules {
+    fn new(names: &BTreeSet<String>, values: Vec<Vec<u8>>) -> Result<Rules> {
+        let regex = |text: &str| Regex::new(text).map_err(|e| e.to_string());
+        let words: Vec<String> = names.iter().map(|n| regex::escape(n)).collect();
+        // Not `\b`: names can start or end with a sign such as #.
+        let names = format!(r"(?i)(?:^|[^\pL\pN_])(?:{})(?:$|[^\pL\pN_])", words.join("|"));
+        Ok(Rules {
+            patterns: PATTERNS.iter().map(|(name, text)| Ok((*name, regex(text)?))).collect::<Result<_>>()?,
+            email: regex(EMAIL)?,
+            character: regex(CHARACTER)?,
+            names: if words.is_empty() { None } else { Some(regex(&names)?) },
+            values,
+        })
+    }
+
+    fn line(&self, line: &[u8], license: bool) -> Vec<&'static str> {
+        let mut found: Vec<_> = self.patterns.iter().filter(|(_, r)| r.is_match(line)).map(|(name, _)| *name).collect();
+        // The makers of the fonts state theirs in the font and its license.
+        if !license && self.email.find_iter(line).any(|m| !fine_email(&String::from_utf8_lossy(m.as_bytes()))) {
+            found.push("an email address");
+        }
+        let real = |c: regex::bytes::Captures| {
+            let (hex, decimal) = (c.get(1), c.get(2).or(c.get(3)));
+            let number = |m: regex::bytes::Match, base| u64::from_str_radix(&String::from_utf8_lossy(m.as_bytes()), base).unwrap_or(u64::MAX);
+            hex.map(|m| number(m, 16)).or(decimal.map(|m| number(m, 10))).is_some_and(|n| n >= SMALLEST_REAL)
+        };
+        if self.character.captures_iter(line).any(real) {
+            found.push("a real character's id");
+        }
+        if self.names.as_ref().is_some_and(|r| r.is_match(line)) {
+            found.push("a name from this computer");
+        }
+        if self.values.iter().any(|v| line.windows(v.len()).any(|w| w == &v[..])) {
+            found.push("a value from the secrets folder");
+        }
+        found
+    }
+
+    /// What is wrong with a file, and on which lines.
+    fn file(&self, path: &str, content: &[u8]) -> Vec<String> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let folder = |f: &str| path.starts_with(f);
+        let mut problems = Vec::new();
+        if (folder("secrets/") && path != "secrets/README.md")
+            || folder("dist/") || folder("replaced-") || path.contains("/target/")
+            || name == "google-client.json" || name.starts_with("client_secret") || name.starts_with(".env")
+            || [".pem", ".key", ".pfx", ".exe"].iter().any(|end| name.ends_with(end))
+        {
+            problems.push(format!("{path}: this file isn't for sharing"));
+        }
+        let license = name.to_uppercase().contains("LICENSE") || [".ttf", ".woff2"].iter().any(|end| name.ends_with(end));
+        let mut add = |place: String, found: Vec<&str>| problems.extend(found.iter().map(|what| format!("{place}: {what}")));
+        add(format!("{path} (its name)"), self.line(path.as_bytes(), false));
+        if content.contains(&0) {
+            // A picture or font: only the readable parts.
+            for text in content.split(|b| !(32..127).contains(b)).filter(|t| t.len() >= 10) {
+                add(path.into(), self.line(text, license));
+            }
+        } else {
+            for (at, line) in content.split(|b| *b == b'\n').enumerate() {
+                add(format!("{path}:{}", at + 1), self.line(line, license));
+            }
+        }
+        problems
+    }
+}
+
+fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = Command::new("git").arg("-C").arg(root).args(args).output().map_err(|e| format!("Couldn't run git: {e}"))?;
+    if output.status.success() { Ok(output.stdout) } else { Err(String::from_utf8_lossy(&output.stderr).into_owned()) }
+}
+
+fn lines(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes).split(['\n', '\0']).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
+fn staged(root: &Path, rules: &Rules) -> Result<Vec<String>> {
+    let mut problems = Vec::new();
+    for path in lines(&git(root, &["diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", "-z"])?) {
+        problems.extend(rules.file(&path, &git(root, &["cat-file", "blob", &format!(":{path}")])?));
+    }
+    for who in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+        problems.extend(person(rules, &String::from_utf8_lossy(&git(root, &["var", who])?), "this commit"));
+    }
+    Ok(problems)
+}
+
+/// The name and address on a commit are public too.
+fn person(rules: &Rules, who: &str, place: &str) -> Vec<String> {
+    rules.line(who.as_bytes(), false).iter().map(|what| format!("{place}, its author: {what}. Set another with: git config user.email")).collect()
+}
+
+/// Every version of every file in what would be public, and every message.
+fn history(root: &Path, rules: &Rules) -> Result<Vec<String>> {
+    let mut problems = Vec::new();
+    let mut blobs: BTreeMap<String, String> = BTreeMap::new();
+    for commit in lines(&git(root, &["rev-list", "HEAD"])?) {
+        let short = &commit[..commit.len().min(8)];
+        problems.extend(person(rules, &String::from_utf8_lossy(&git(root, &["show", "-s", "--format=%an <%ae> %cn <%ce>", &commit])?), &format!("commit {short}")));
+        problems.extend(message(rules, &git(root, &["show", "-s", "--format=%B", &commit])?).iter().map(|p| format!("commit {short}, {p}")));
+        for entry in lines(&git(root, &["ls-tree", "-r", "-z", &commit])?) {
+            let Some((about, path)) = entry.split_once('\t') else { continue };
+            let blob = about.rsplit(' ').next().unwrap_or_default();
+            blobs.entry(format!("{blob} {path}")).or_insert(short.to_string());
+        }
+    }
+    for (entry, commit) in blobs {
+        let (blob, path) = entry.split_once(' ').unwrap_or_default();
+        let found = rules.file(path, &git(root, &["cat-file", "blob", blob])?);
+        problems.extend(found.into_iter().map(|p| format!("commit {commit}, {p}")));
+    }
+    Ok(problems)
+}
+
+fn message(rules: &Rules, text: &[u8]) -> Vec<String> {
+    text.split(|b| *b == b'\n').filter(|l| !l.starts_with(b"#")).flat_map(|l| rules.line(l, false)).map(|what| format!("its message: {what}")).collect()
+}
+
+/// Whole names, and the parts of them that are long enough to mean something.
+fn add_name(names: &mut BTreeSet<String>, name: &str) {
+    // "Account 1" and "WoW account 1" are the app's own words for one, wherever they were saved.
+    let label = name.trim().to_lowercase();
+    if label.trim_start_matches("wow ").strip_prefix("account").is_some_and(|n| n.trim().chars().all(|c| c.is_ascii_digit())) {
+        return;
+    }
+    for name in std::iter::once(name).chain(name.split(|c: char| c.is_whitespace() || c == '#')) {
+        if name.trim().chars().count() >= 4 {
+            names.insert(name.trim().to_lowercase());
+        }
+    }
+}
+
+/// The names in the app's settings and in the addon's saved data.
+fn names_here(app: &Path, names: &mut BTreeSet<String>) {
+    let settings: serde_json::Value = std::fs::read(app.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    for account in settings["accounts"].as_array().into_iter().flatten() {
+        for name in [&account["id"], &account["name"]].into_iter().filter_map(|v| v.as_str()) {
+            add_name(names, name);
+        }
+    }
+    for friend in settings["friends"].as_array().into_iter().flatten() {
+        add_name(names, friend["name"].as_str().unwrap_or_default());
+    }
+    let Some(game) = settings["game"].as_str().map(PathBuf::from).or_else(locate::find_game) else { return };
+    for file in locate::saved_files(&game) {
+        let Ok(bytes) = std::fs::read(&file.path) else { continue };
+        for character in Data::from_lua(&bytes).map(|d| d.characters).unwrap_or_default() {
+            add_name(names, &character.full_name());
+        }
+        // Everyone shared with in the game, and what they are called there.
+        for saved in luadata::parse(&bytes).unwrap_or_default().values() {
+            for (_, friend) in saved.get("friends").entries() {
+                let characters = friend.get("characters").entries().map(|(_, c)| c);
+                for name in characters.chain([friend]).flat_map(|v| ["added", "name", "surname", "label"].map(|key| v.get(key).str())).flatten() {
+                    add_name(names, &name);
+                }
+            }
+        }
+    }
+}
+
+fn rules(root: &Path) -> Result<Rules> {
+    let mut names = BTreeSet::new();
+    let list = |file: &str| -> Vec<String> {
+        let text = std::fs::read_to_string(root.join("secrets").join(file)).unwrap_or_default();
+        text.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect()
+    };
+    if let Some(folder) = std::env::var_os("APPDATA") {
+        names_here(&Path::new(&folder).join("app.charactersheets.companion"), &mut names);
+    }
+    for name in ["USERNAME", "COMPUTERNAME"].iter().filter_map(|key| std::env::var(key).ok()) {
+        add_name(&mut names, &name);
+    }
+    names.extend(list("private-names.txt"));
+    for fine in list("allowed-names.txt").iter().map(String::as_str).chain(REPO.split('/')) {
+        names.remove(&fine.to_lowercase());
+    }
+    let client: serde_json::Value = std::fs::read(root.join("secrets/google-client.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let values = ["client_id", "client_secret"].iter().filter_map(|key| client["installed"][key].as_str()).map(|v| v.as_bytes().to_vec()).collect();
+    Rules::new(&names, values)
+}
+
+fn run(args: &[&str]) -> Result<Vec<String>> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let rules = rules(&root)?;
+    match args {
+        ["staged"] => staged(&root, &rules),
+        ["history"] => history(&root, &rules),
+        ["message", file] => Ok(message(&rules, &std::fs::read(file).map_err(|e| e.to_string())?)),
+        _ => Err("Use: privacy staged, privacy history, or privacy message FILE".into()),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match run(&args.iter().map(String::as_str).collect::<Vec<_>>()) {
+        Ok(problems) if problems.is_empty() => {}
+        Ok(problems) => {
+            eprintln!("Stopped, because this would make something secret or personal public:");
+            for problem in problems.iter().take(40) {
+                eprintln!("  {problem}");
+            }
+            if problems.len() > 40 {
+                eprintln!("  and {} more", problems.len() - 40);
+            }
+            eprintln!("If a name is fine to share, add it to secrets/allowed-names.txt.");
+            std::process::exit(1);
+        }
+        Err(problem) => {
+            eprintln!("The privacy check couldn't run, so nothing was let through: {problem}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(text: &str) -> Vec<String> {
+        let names = ["Zorblax Quillfeather", "Beep"].iter().fold(BTreeSet::new(), |mut all, n| {
+            add_name(&mut all, n);
+            all
+        });
+        Rules::new(&names, vec![b"value-from-secrets".to_vec()]).unwrap().file("notes.txt", text.as_bytes())
+    }
+
+    /// Put together here, so this file passes its own check.
+    #[test]
+    fn stops_what_is_secret_or_personal() {
+        let at = "@";
+        for bad in [
+            format!("GOCSPX{}", "-abcdefghijklmnop"),
+            format!("123456789012-abcdefghijklmnopqrst.apps.{}", "googleusercontent.com"),
+            format!("-----BEGIN RSA {}-----", "PRIVATE KEY"),
+            format!("ghp{}", "_abcdefghijklmnopqrstuvwxyz0123456789"),
+            format!("write to someone{at}mail.example.net"),
+            format!("C:\\{}\\someone\\file", "Users"),
+            format!("\"C:\\\\{}\\\\someone\"", "Users"),
+            format!("/{}/someone/file", "home"),
+            format!("Player-12-{}", "00ABCDEF"),
+            format!("/character/12/3/{}-main-raw.png", 1234567),
+            "hello zorblax!".into(),
+            "x=\"QUILLFEATHER\"".into(),
+            "value-from-secrets".into(),
+        ] {
+            assert_eq!(found(&bad).len(), 1, "{bad}");
+        }
+        assert!(!found(&format!("\0\0picture\0made by zorblax q\0")).is_empty(), "inside a picture");
+    }
+
+    #[test]
+    fn lets_everything_else_through() {
+        for fine in ["beeping zorblaxian", "someone@example.com", "1+noreply@users.noreply.github.com", "Player-2-00000114", "/character/2/20/276", "a@b", "@media (x)"] {
+            assert!(found(fine).is_empty(), "{fine}");
+        }
+        let rules = Rules::new(&BTreeSet::new(), vec![]).unwrap();
+        assert!(rules.file("secrets/README.md", b"").is_empty());
+        for path in ["secrets/other.txt", "dist/a.zip", "companion/google-client.json", "x/character-sheets.exe"] {
+            assert_eq!(rules.file(path, b"").len(), 1, "{path}");
+        }
+    }
+
+    #[test]
+    fn finds_the_names_on_this_computer() {
+        let app = std::env::temp_dir().join(format!("privacy-{}", std::process::id()));
+        let game = app.join("game");
+        let saved = game.join("WTF/Account/LOGINNAME/SavedVariables");
+        std::fs::create_dir_all(&saved).unwrap();
+        std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/CharacterSheets.lua"), saved.join("CharacterSheets.lua")).unwrap();
+        let settings = serde_json::json!({"game": game, "accounts": [{"id": "LOGINNAME", "name": "WoW account 1"}], "friends": [{"name": "Friendly"}]});
+        std::fs::write(app.join("settings.json"), settings.to_string()).unwrap();
+        let mut names = BTreeSet::new();
+        names_here(&app, &mut names);
+        for name in ["loginname", "friendly", "mira vale", "mira", "vale"] {
+            assert!(names.contains(name), "{name}: {names:?}");
+        }
+        // The app's own word for an account is no one's name. A real one still counts.
+        assert!(!names.iter().any(|n| n.contains("account")), "{names:?}");
+        for label in ["Account 1", "wow account 12", "Account"] {
+            add_name(&mut names, label);
+        }
+        assert!(!names.iter().any(|n| n.contains("account")), "{names:?}");
+        add_name(&mut names, "Account Zorb");
+        assert!(names.contains("account zorb") && names.contains("zorb"));
+        std::fs::remove_dir_all(app).unwrap();
+    }
+}

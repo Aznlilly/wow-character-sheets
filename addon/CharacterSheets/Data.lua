@@ -1,0 +1,389 @@
+-- Data: puts this account together with everyone else's characters, and searches
+-- them. Other WoW accounts and friends come from sharing in the game, and from the
+-- companion app for those who use it. Nothing here draws.
+local _, ns = ...
+
+ns.SLOTS = {
+	{ 1, "Head" }, { 2, "Neck" }, { 3, "Shoulder" }, { 15, "Back" }, { 5, "Chest" }, { 4, "Shirt" }, { 19, "Tabard" },
+	{ 9, "Wrist" }, { 10, "Hands" }, { 6, "Waist" }, { 7, "Legs" }, { 8, "Feet" }, { 11, "Ring 1" }, { 12, "Ring 2" },
+	{ 13, "Trinket 1" }, { 14, "Trinket 2" }, { 16, "Main hand" }, { 17, "Off hand" }, { 18, "Ranged" },
+}
+
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes" }
+
+function ns.FullName(char)
+	return char.surname and (char.name .. " " .. char.surname) or char.name or "?"
+end
+
+-- The app also writes the account that is logged in now, which tells its name.
+-- Only their pictures are used: this game's own record is newer.
+local function IsThisAccount(source)
+	for guid in pairs(source.characters) do
+		if ns.db.characters[guid] then
+			return true
+		end
+	end
+	return false
+end
+
+-- When anything about a character was last recorded, on the computer it came from.
+function ns.LastSeen(char)
+	local last = char.at or 0
+	for _, at in pairs(char.scanned or {}) do
+		last = math.max(last, at)
+	end
+	return last
+end
+
+function ns.Ago(at)
+	local minutes = math.floor((GetServerTime() - at) / 60)
+	if minutes < 1 then
+		return "just now"
+	elseif minutes < 60 then
+		return minutes .. (minutes == 1 and " minute ago" or " minutes ago")
+	elseif minutes < 1440 then
+		local hours = math.floor(minutes / 60)
+		return hours .. (hours == 1 and " hour ago" or " hours ago")
+	end
+	return date("%d %b %Y", at)
+end
+
+-- everything: also what the settings hide.
+local function Sources(everything)
+	local settings = everything and {} or ns.db.settings
+	local mine = { mine = true, this = true, person = "Me", key = "me", characters = ns.db.characters, items = ns.db.items, recipes = ns.db.recipes }
+	local sources = { mine }
+	for _, source in ipairs(ns.shared and ns.shared.sources or {}) do
+		if source.mine and IsThisAccount(source) then
+			mine.account, mine.figures = source.account, source.characters
+		elseif source.mine and not settings.hideAccounts or not source.mine and not settings.hideFriends then
+			sources[#sources + 1] = source
+		end
+	end
+	for order, source in ipairs(sources) do
+		source.order = order
+	end
+	local own = false
+	for _, friend in ipairs(ns.db.friends) do
+		if ns.IsOwn(friend) then
+			-- An account the app knows as well is one and the same.
+			local app, name = ns.AppAccount(friend), ns.OtherAccountName(friend)
+			own = true
+			if not settings.hideAccounts then
+				sources[#sources + 1] = {
+					mine = true, person = "Me", key = app and app.key or "g" .. friend.mySecret, account = name or "Other account", unnamed = name == nil,
+					order = app and app.order or #sources + 1, friend = friend, characters = friend.characters, items = ns.db.items, recipes = friend.recipes,
+				}
+			end
+		elseif not settings.hideFriends then
+			sources[#sources + 1] = { person = ns.FriendName(friend), friend = friend, characters = friend.characters, items = ns.db.items, recipes = friend.recipes }
+		end
+	end
+	mine.account = mine.account or settings.accountName or ns.db.settings.accountName
+	if own and not mine.account then
+		mine.account, mine.unnamed = "This account", true
+	end
+	return sources
+end
+
+-- One entry per character. A friend can share one character in several sheets
+-- with different parts, and in the game as well. Each part remembers the source
+-- it came from, and the most recent copy wins.
+function ns.Entries(everything)
+	local entries, byKey = {}, {}
+	for _, source in ipairs(Sources(everything)) do
+		for id, char in pairs(source.characters) do
+			if char.name then
+				local key = source.mine and id or (source.person .. "\n" .. ns.FullName(char))
+				local entry = byKey[key]
+				if not entry then
+					entry = { key = key, char = char, mine = source.mine, person = source.person, order = source.mine and source.order or 1000, parts = {}, unrecorded = {} }
+					byKey[key] = entry
+					entries[#entries + 1] = entry
+				end
+				if not entry.account then
+					entry.account, entry.unnamed = source.account or char.account, source.unnamed
+				end
+				entry.accountKey = entry.accountKey or source.key
+				-- What this game recorded itself is always the newest.
+				local at = source.this and math.huge or char.at or 0
+				if entry.gold == nil or (char.money and at > entry.goldAt) then
+					entry.gold, entry.goldAt = char.money, at
+				end
+				if at > (entry.newest or 0) then
+					entry.newest, entry.char = at, char
+					entry.at = not source.this and at or nil
+				end
+				entry.friend = entry.friend or source.friend
+				local figure = char.figure or (source.figures and source.figures[id] and source.figures[id].figure)
+				if figure and (not entry.figure or at > entry.figureAt) then
+					entry.figure, entry.figureAt = figure, at
+				end
+				for _, part in ipairs(PARTS) do
+					if char[part] and (not entry.parts[part] or at > entry.parts[part].at) then
+						entry.parts[part] = { source = source, data = char[part], at = at }
+					end
+					if source.mine or (char.unrecorded and char.unrecorded[part]) then
+						entry.unrecorded[part] = true
+					end
+				end
+			end
+		end
+	end
+	table.sort(entries, function(a, b)
+		if a.order ~= b.order then
+			return a.order < b.order
+		elseif a.person ~= b.person then
+			return a.person < b.person
+		elseif (a.account or "") ~= (b.account or "") then
+			return (a.account or "") < (b.account or "")
+		elseif (a.char.level or 0) ~= (b.char.level or 0) then
+			return (a.char.level or 0) > (b.char.level or 0)
+		elseif ns.FullName(a.char) ~= ns.FullName(b.char) then
+			return ns.FullName(a.char) < ns.FullName(b.char)
+		end
+		return a.key < b.key
+	end)
+	return entries
+end
+
+-- All of the owner's own characters, whatever the window shows.
+function ns.MyEntries()
+	local mine = {}
+	for _, entry in ipairs(ns.Entries(true)) do
+		if entry.mine then
+			mine[#mine + 1] = entry
+		end
+	end
+	return mine
+end
+
+-- "shown", "unrecorded" or "private". What is shown can still be empty.
+function ns.State(entry, part)
+	return entry.parts[part] and "shown" or entry.unrecorded[part] and "unrecorded" or "private"
+end
+
+-- Entries come sorted, so a group is a run with one person and account.
+function ns.Groups(entries)
+	local groups = {}
+	for _, entry in ipairs(entries) do
+		local group = groups[#groups]
+		if not group or group.person ~= entry.person or group.mine ~= entry.mine or group.account ~= entry.account then
+			group = { person = entry.person, mine = entry.mine, account = entry.account, entries = {} }
+			groups[#groups + 1] = group
+		end
+		group.entries[#group.entries + 1] = entry
+		if entry.gold then
+			group.gold = (group.gold or 0) + entry.gold
+		else
+			group.partial = true
+		end
+	end
+	return groups
+end
+
+function ns.GroupName(group)
+	if group.mine then
+		return group.account or "My characters"
+	end
+	return group.account and (group.person .. ": " .. group.account) or group.person
+end
+
+function ns.ItemName(source, stack)
+	local item = source.items[stack.id]
+	return stack.name or (item and item.name) or ("Item " .. stack.id)
+end
+
+-- Calls visit(stack, place) for everything in one part of a character.
+function ns.EachStack(entry, part, visit)
+	local found = entry.parts[part]
+	if not found then
+		return
+	end
+	if part == "gear" then
+		for _, slot in ipairs(ns.SLOTS) do
+			if found.data[slot[1]] then
+				visit(found.data[slot[1]], slot[2])
+			end
+		end
+	elseif part == "mail" then
+		for _, message in ipairs(found.data.messages or {}) do
+			for _, stack in ipairs(message.items or {}) do
+				visit(stack, message)
+			end
+		end
+	else
+		local ids = {}
+		for id in pairs(found.data) do
+			ids[#ids + 1] = id
+		end
+		table.sort(ids)
+		for _, id in ipairs(ids) do
+			local bag = found.data[id]
+			for slot = 1, bag.size do
+				if bag.slots[slot] then
+					visit(bag.slots[slot], id)
+				end
+			end
+		end
+	end
+end
+
+-- Anyone can learn these next to their two primary professions. The names are for
+-- friends' characters, which come without ids.
+local SECONDARY = { [185] = true, [129] = true, [356] = true, Cooking = true, ["First Aid"] = true, Fishing = true }
+
+-- Sorts primary professions before secondary ones. Each needs an id and a name.
+function ns.ProfessionBefore(a, b)
+	local late, later = SECONDARY[a.id] or SECONDARY[a.name] or false, SECONDARY[b.id] or SECONDARY[b.name] or false
+	if late ~= later then
+		return later
+	end
+	return a.name < b.name
+end
+
+-- Professions with their recipes. The skill list and the profession window can
+-- use different ids for one profession, so they are matched by name as well.
+function ns.Professions(entry)
+	local list, byName = {}, {}
+	for id, profession in pairs(entry.parts.professions and entry.parts.professions.data or {}) do
+		local row = { id = id, name = profession.name or "?", icon = profession.icon, rank = profession.rank, maxRank = profession.maxRank, recipes = {} }
+		list[#list + 1] = row
+		byName[row.name] = row
+	end
+	local recipes = entry.parts.recipes
+	for id, known in pairs(recipes and recipes.data or {}) do
+		if not known.unlearned then
+			local name = known.name or "?"
+			local row = byName[name]
+			if not row then
+				row = { id = id, name = name, recipes = {} }
+				list[#list + 1] = row
+				byName[name] = row
+			end
+			for recipeID in pairs(known.known) do
+				local recipe = recipes.source.recipes[recipeID]
+				if recipe then
+					row.recipes[#row.recipes + 1] = recipe
+				end
+			end
+			table.sort(row.recipes, function(a, b) return a.name < b.name end)
+		end
+	end
+	table.sort(list, ns.ProfessionBefore)
+	return list
+end
+
+local function Words(text)
+	local words = {}
+	for word in (text or ""):lower():gmatch("%S+") do
+		words[#words + 1] = word
+	end
+	return words
+end
+
+local function Matches(words, text)
+	text = text:lower()
+	for _, word in ipairs(words) do
+		if not text:find(word, 1, true) then
+			return false
+		end
+	end
+	return true
+end
+
+function ns.InFilter(entry, filter)
+	return (filter.person == nil or (filter.person == entry.person and filter.mine == entry.mine))
+		and (filter.account == nil or filter.account == entry.account)
+		and (filter.character == nil or filter.character == entry.key)
+end
+
+local PLACES = { gear = "Wearing", bags = "Bags", bank = "Bank", mail = "Mail" }
+
+-- filter: person, account (needs person), character (an entry's key) and kind
+-- ("gear", "bags", "bank", "mail", "items", "recipes", "characters" or nil).
+-- Friends' items have no real item ids, so results are grouped by name.
+function ns.Search(text, filter)
+	local words, kind = Words(text), filter.kind
+	local characters, items, recipes = {}, {}, {}
+	local itemsByName, recipesByName = {}, {}
+
+	local function add(list, byName, name, entry, source, stack, recipe)
+		local row = byName[name]
+		if not row then
+			row = { name = name, total = 0, owners = {} }
+			byName[name] = row
+			list[#list + 1] = row
+		end
+		-- Your own copy has a real link, so its tooltip is the better one.
+		if not row.source or (not row.source.mine and source.mine) then
+			row.source, row.stack, row.recipe = source, stack, recipe
+		end
+		local owner = row.owners[#row.owners]
+		if not owner or owner.entry ~= entry then
+			owner = { entry = entry, places = {} }
+			row.owners[#row.owners + 1] = owner
+		end
+		return row, owner
+	end
+
+	for _, entry in ipairs(ns.Entries()) do
+		if ns.InFilter(entry, filter) then
+			if kind == nil or kind == "characters" then
+				local char = entry.char
+				local known = {}
+				for _, profession in ipairs(ns.Professions(entry)) do
+					known[#known + 1] = profession.name
+				end
+				local about = { ns.FullName(char), char.class or "", char.race or "", char.guild or "", entry.person, entry.account or "", table.concat(known, " ") }
+				if Matches(words, table.concat(about, " ")) then
+					characters[#characters + 1] = { entry = entry, professions = known }
+				end
+			end
+			for part, place in pairs(PLACES) do
+				if kind == nil or kind == "items" or kind == part then
+					ns.EachStack(entry, part, function(stack)
+						local source = entry.parts[part].source
+						local name = ns.ItemName(source, stack)
+						if Matches(words, name) then
+							local row, owner = add(items, itemsByName, name, entry, source, stack)
+							row.total = row.total + stack.count
+							owner.places[place] = (owner.places[place] or 0) + stack.count
+						end
+					end)
+				end
+			end
+			if kind == nil or kind == "recipes" then
+				for _, profession in ipairs(ns.Professions(entry)) do
+					for _, recipe in ipairs(profession.recipes) do
+						if Matches(words, recipe.name .. " " .. profession.name) then
+							local row = add(recipes, recipesByName, recipe.name .. "\n" .. profession.name, entry, entry.parts.recipes.source,
+								recipe.itemID and { id = recipe.itemID, count = 1 }, recipe)
+							row.name, row.profession = recipe.name, profession.name
+						end
+					end
+				end
+			end
+		end
+	end
+	local function byName(a, b)
+		if a.name ~= b.name then
+			return a.name < b.name
+		end
+		return (a.profession or "") < (b.profession or "")
+	end
+	table.sort(items, byName)
+	table.sort(recipes, byName)
+	return { characters = characters, items = items, recipes = recipes }
+end
+
+-- "Bags 20, Bank 5"
+function ns.PlacesText(places)
+	local parts = {}
+	for _, place in ipairs({ "Wearing", "Bags", "Bank", "Mail" }) do
+		if places[place] then
+			parts[#parts + 1] = place == "Wearing" and "Wearing" or (place .. " " .. places[place])
+		end
+	end
+	return table.concat(parts, ", ")
+end

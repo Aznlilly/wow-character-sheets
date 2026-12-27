@@ -1,0 +1,217 @@
+//! Finds the game, installs the addon and reads its saved files.
+use crate::addon::{is_newer, toc_version, Addon, TOC};
+use crate::model::Data;
+use serde::Serialize;
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+const FLAVOR: &str = "_forever_";
+const SAVED_FILE: &str = "CharacterSheets.lua";
+
+/// Holds one picture for each character. Not part of the addon itself.
+const FIGURES: &str = "Figures";
+
+/// Accepts any folder a person might reasonably pick (the main WoW folder, the
+/// Forever folder, or something inside it) and returns the Forever folder.
+pub fn forever_folder(picked: &Path) -> Option<PathBuf> {
+    if picked.join(FLAVOR).is_dir() {
+        return Some(picked.join(FLAVOR));
+    }
+    if let Some(inside) = picked.ancestors().find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(FLAVOR))) {
+        return Some(inside.to_path_buf());
+    }
+    // A sibling version, such as "_retail_".
+    let sibling = picked.parent()?.join(FLAVOR);
+    sibling.is_dir().then_some(sibling)
+}
+
+pub fn find_game() -> Option<PathBuf> {
+    candidates().iter().find_map(|p| forever_folder(p))
+}
+
+#[cfg(windows)]
+fn candidates() -> Vec<PathBuf> {
+    use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+    let mut found = Vec::new();
+    for key in [
+        r"SOFTWARE\WOW6432Node\Blizzard Entertainment\World of Warcraft",
+        r"SOFTWARE\Blizzard Entertainment\World of Warcraft",
+    ] {
+        if let Ok(key) = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(key) {
+            if let Ok(path) = key.get_value::<String, _>("InstallPath") {
+                found.push(PathBuf::from(path));
+            }
+        }
+    }
+    for drive in 'C'..='Z' {
+        for folder in [
+            r"Program Files (x86)\World of Warcraft",
+            r"Program Files\World of Warcraft",
+            r"World of Warcraft",
+            r"Games\World of Warcraft",
+        ] {
+            found.push(PathBuf::from(format!(r"{drive}:\{folder}")));
+        }
+    }
+    found
+}
+
+#[cfg(not(windows))]
+fn candidates() -> Vec<PathBuf> {
+    vec![PathBuf::from("/Applications/World of Warcraft")]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AddonState {
+    Missing,
+    Outdated,
+    Installed,
+    /// Newer than what this app has, so the app leaves it alone.
+    Newer,
+}
+
+fn addon_folder(game: &Path) -> PathBuf {
+    game.join("Interface").join("AddOns").join("CharacterSheets")
+}
+
+/// The version of the addon in the game's folder.
+pub fn addon_version(game: &Path) -> Option<String> {
+    toc_version(&fs::read_to_string(addon_folder(game).join(TOC)).ok()?)
+}
+
+pub fn addon_state(game: &Path, addon: &Addon) -> AddonState {
+    let folder = addon_folder(game);
+    if !folder.join(TOC).exists() {
+        return AddonState::Missing;
+    }
+    let same = addon
+        .files
+        .iter()
+        .all(|(name, content)| fs::read(folder.join(name)).is_ok_and(|on_disk| on_disk == *content));
+    if same {
+        AddonState::Installed
+    } else if addon_version(game).is_some_and(|v| is_newer(&v, &addon.version)) {
+        AddonState::Newer
+    } else {
+        AddonState::Outdated
+    }
+}
+
+pub fn install_addon(game: &Path, addon: &Addon) -> Result<(), String> {
+    if addon_state(game, addon) == AddonState::Newer {
+        return Err("The game has a newer addon than this app. Update the app instead.".into());
+    }
+    let folder = addon_folder(game);
+    let write = || -> std::io::Result<()> {
+        // The version comes last: an update that stopped halfway is done again.
+        let (toc, others): (Vec<_>, Vec<_>) = addon.files.iter().partition(|(name, _)| *name == TOC);
+        for (name, content) in others.into_iter().chain(toc) {
+            let path = folder.join(name);
+            fs::create_dir_all(path.parent().unwrap_or(&folder))?;
+            fs::write(path, content)?;
+        }
+        Ok(())
+    };
+    write().map_err(|e| format!("Couldn't copy the addon to {}: {e}", folder.display()))
+}
+
+/// Whether a program from the game's folder is running. When that can't be told,
+/// the answer is yes.
+#[cfg(windows)]
+pub fn game_running(game: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(list) = std::process::Command::new("tasklist").args(["/FO", "CSV", "/NH"]).creation_flags(NO_WINDOW).output() else {
+        return true;
+    };
+    let running = String::from_utf8_lossy(&list.stdout).to_lowercase();
+    let files = fs::read_dir(game).into_iter().flatten().flatten();
+    let mut programs = files.map(|f| f.file_name().to_string_lossy().to_lowercase()).filter(|name| name.ends_with(".exe"));
+    !list.status.success() || programs.any(|name| running.contains(&format!("\"{name}\"")))
+}
+
+/// For trying the app out where there is no game.
+#[cfg(not(windows))]
+pub fn game_running(game: &Path) -> bool {
+    game.join("running").exists()
+}
+
+/// Puts the file from `handoff` into the addon's folder. The game reads it at
+/// login and on /reload. Does nothing while the addon isn't installed.
+pub fn write_shared(game: &Path, text: &str) -> std::io::Result<()> {
+    let folder = addon_folder(game);
+    if !folder.join(TOC).exists() {
+        return Ok(());
+    }
+    let temporary = folder.join("Shared.tmp");
+    fs::write(&temporary, text)?;
+    fs::rename(temporary, folder.join("Shared.lua"))
+}
+
+/// Whole-body pictures the app made for the game, by file name without ending.
+pub fn figures(game: &Path) -> BTreeSet<String> {
+    let files = fs::read_dir(addon_folder(game).join(FIGURES)).into_iter().flatten().flatten();
+    files.filter_map(|f| f.file_name().to_str()?.strip_suffix(".tga").map(String::from)).collect()
+}
+
+/// The game finds a new picture the next time it starts.
+pub fn write_figure(game: &Path, name: &str, tga: &[u8]) -> std::io::Result<()> {
+    let folder = addon_folder(game);
+    if !folder.join(TOC).exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(folder.join(FIGURES))?;
+    let temporary = folder.join(FIGURES).join(format!("{name}.tmp"));
+    fs::write(&temporary, tga)?;
+    fs::rename(temporary, folder.join(FIGURES).join(format!("{name}.tga")))
+}
+
+pub fn remove_figure(game: &Path, name: &str) -> std::io::Result<()> {
+    fs::remove_file(addon_folder(game).join(FIGURES).join(format!("{name}.tga")))
+}
+
+/// The addon's saved file in one WoW account's folder.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedFile {
+    /// The folder's name, which can be the person's login name. Never publish it.
+    pub account: String,
+    pub path: PathBuf,
+    pub modified: Option<SystemTime>,
+    pub size: u64,
+}
+
+/// The saved file of every WoW account on this computer. Comparing two results
+/// tells whether the game has written new data in between.
+pub fn saved_files(game: &Path) -> Vec<SavedFile> {
+    let Ok(accounts) = fs::read_dir(game.join("WTF").join("Account")) else {
+        return Vec::new();
+    };
+    let mut files: Vec<SavedFile> = accounts
+        .flatten()
+        .filter_map(|folder| {
+            let path = folder.path().join("SavedVariables").join(SAVED_FILE);
+            let meta = fs::metadata(&path).ok().filter(|m| m.is_file())?;
+            Some(SavedFile {
+                account: folder.file_name().to_string_lossy().into_owned(),
+                path,
+                modified: meta.modified().ok(),
+                size: meta.len(),
+            })
+        })
+        .collect();
+    files.sort_by(|a, b| a.account.cmp(&b.account));
+    files
+}
+
+pub fn load(file: &SavedFile) -> Result<Data, String> {
+    let explain = |e: String| format!("Couldn't read {}: {e}", file.path.display());
+    let source = fs::read(&file.path).map_err(|e| explain(e.to_string()))?;
+    let mut data = Data::from_lua(&source).map_err(explain)?;
+    for character in &mut data.characters {
+        character.account = file.account.clone();
+    }
+    Ok(data)
+}

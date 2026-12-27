@@ -1,0 +1,729 @@
+//! Google sign-in and writing to Google Sheets.
+//!
+//! The only permission asked for is `drive.file`: files this app creates. It
+//! can't see anything else in the person's Drive.
+use crate::friends::{valid_id, Sheet};
+use crate::share::{Cell, Tab, EMPTY, FOR_THE_APP, NOT_RECORDED, NOT_SHARED, TAB_IDS};
+use crate::visual::{Canvas, Content, BACK, BAR, BAR_REST, CANVAS_IDS, FIGURE};
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use reqwest::blocking::{Client, Response};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::time::{Duration, Instant};
+
+const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
+/// Shown whenever Google no longer accepts the saved sign-in.
+pub const SIGNED_OUT: &str = "Your Google sign-in has expired. Sign in again.";
+pub const SHEET_GONE: &str = "This sheet no longer exists in Google Drive. Publish again to create a new one.";
+
+/// The identity of this app at Google, from the file Google Cloud downloads.
+#[derive(Debug, Clone, Deserialize)]
+pub struct OauthClient {
+    pub client_id: String,
+    /// Google issues one for desktop apps and its server asks for it, though it
+    /// isn't treated as confidential. PKCE is what protects the sign-in.
+    #[serde(default)]
+    pub client_secret: Option<String>,
+}
+
+impl OauthClient {
+    pub fn from_json(text: &str) -> Result<OauthClient, String> {
+        #[derive(Deserialize)]
+        struct File {
+            installed: Option<OauthClient>,
+        }
+        let file: File = serde_json::from_str(text).map_err(|_| "That isn't a Google client file.".to_string())?;
+        file.installed
+            .ok_or_else(|| "That client isn't a desktop one. In Google Cloud, choose the type \"Desktop app\".".into())
+    }
+}
+
+pub struct Endpoints {
+    pub auth: String,
+    pub token: String,
+    pub revoke: String,
+    pub sheets: String,
+}
+
+impl Default for Endpoints {
+    fn default() -> Self {
+        Endpoints {
+            auth: "https://accounts.google.com/o/oauth2/v2/auth".into(),
+            token: "https://oauth2.googleapis.com/token".into(),
+            revoke: "https://oauth2.googleapis.com/revoke".into(),
+            sheets: "https://sheets.googleapis.com/v4/spreadsheets".into(),
+        }
+    }
+}
+
+/// Where the long-lived sign-in is kept: Windows Credential Manager.
+pub trait TokenStore: Send + Sync {
+    fn load(&self) -> Option<String>;
+    fn save(&self, token: &str) -> Result<(), String>;
+    fn clear(&self);
+}
+
+pub struct SystemStore;
+
+impl SystemStore {
+    fn entry() -> Result<keyring::Entry, String> {
+        keyring::Entry::new("Character Sheets", "google").map_err(|e| e.to_string())
+    }
+}
+
+impl TokenStore for SystemStore {
+    fn load(&self) -> Option<String> {
+        Self::entry().ok()?.get_password().ok()
+    }
+    fn save(&self, token: &str) -> Result<(), String> {
+        Self::entry()?
+            .set_password(token)
+            .map_err(|e| format!("Couldn't save the Google sign-in on this computer: {e}"))
+    }
+    fn clear(&self) {
+        if let Ok(entry) = Self::entry() {
+            let _ = entry.delete_credential();
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct TokenReply {
+    access_token: String,
+    expires_in: u64,
+    refresh_token: Option<String>,
+    #[serde(default)]
+    scope: String,
+}
+
+pub struct Google {
+    http: Client,
+    endpoints: Endpoints,
+    store: Box<dyn TokenStore>,
+    access: Option<(String, Instant)>,
+}
+
+fn random(bytes: usize) -> Result<String, String> {
+    let mut buffer = vec![0u8; bytes];
+    getrandom::fill(&mut buffer).map_err(|e| e.to_string())?;
+    Ok(URL_SAFE_NO_PAD.encode(buffer))
+}
+
+fn offline(e: reqwest::Error) -> String {
+    format!("Couldn't reach Google: {}", e.without_url())
+}
+
+/// Turns a failed reply into Google's own explanation.
+fn accept(reply: Response) -> Result<Value, String> {
+    let status = reply.status();
+    let body: Value = reply.json().unwrap_or(Value::Null);
+    if status.is_success() {
+        return Ok(body);
+    }
+    let reason = body["error"]["message"]
+        .as_str()
+        .or(body["error_description"].as_str())
+        .or(body["error"].as_str())
+        .unwrap_or("no reason given");
+    Err(format!("Google refused the request ({}): {reason}", status.as_u16()))
+}
+
+impl Google {
+    pub fn new(endpoints: Endpoints, store: Box<dyn TokenStore>) -> Google {
+        let http = Client::builder().timeout(Duration::from_secs(60)).build().expect("HTTP client");
+        Google { http, endpoints, store, access: None }
+    }
+
+    pub fn signed_in(&self) -> bool {
+        self.store.load().is_some()
+    }
+
+    fn remember(&mut self, reply: &TokenReply) {
+        let lifetime = Duration::from_secs(reply.expires_in.saturating_sub(60));
+        self.access = Some((reply.access_token.clone(), Instant::now() + lifetime));
+    }
+
+    /// Finishes a sign-in with the code the browser brought back.
+    pub fn complete(&mut self, client: &OauthClient, grant: &Grant) -> Result<(), String> {
+        let reply = self.exchange(client, grant)?;
+        self.keep(&reply)
+    }
+
+    /// Finishes choosing a friend's sheets. `own` are sheets this app made: if
+    /// the new sign-in can't open those, it's a different Google account, and
+    /// keeping it would break the person's own updates.
+    pub fn complete_pick(&mut self, client: &OauthClient, grant: &Grant, own: &[String]) -> Result<(), String> {
+        let reply = self.exchange(client, grant)?;
+        if self.signed_in() && !own.iter().any(|id| self.can_open(&reply.access_token, id)) {
+            let current = self.access_token(client).ok();
+            if current.is_some_and(|token| own.iter().any(|id| self.can_open(&token, id))) {
+                return Err("You chose that sheet with a different Google account than the one you're signed in with. Try again with the same account.".into());
+            }
+        }
+        self.keep(&reply)
+    }
+
+    fn can_open(&self, token: &str, id: &str) -> bool {
+        let url = format!("{}/{id}?fields=spreadsheetId", self.endpoints.sheets);
+        self.http.get(url).bearer_auth(token).send().is_ok_and(|r| r.status().is_success())
+    }
+
+    fn keep(&mut self, reply: &TokenReply) -> Result<(), String> {
+        let refresh = reply.refresh_token.as_ref().ok_or("Google didn't return a lasting sign-in. Try again.")?;
+        self.store.save(refresh)?;
+        self.remember(reply);
+        Ok(())
+    }
+
+    fn exchange(&self, client: &OauthClient, grant: &Grant) -> Result<TokenReply, String> {
+        let mut form = vec![
+            ("grant_type", "authorization_code"),
+            ("code", &grant.code),
+            ("code_verifier", &grant.verifier),
+            ("redirect_uri", &grant.redirect),
+            ("client_id", &client.client_id),
+        ];
+        if let Some(secret) = &client.client_secret {
+            form.push(("client_secret", secret));
+        }
+        let body = accept(self.http.post(&self.endpoints.token).form(&form).send().map_err(offline)?)?;
+        let reply: TokenReply = serde_json::from_value(body).map_err(|e| e.to_string())?;
+        if !reply.scope.split(' ').any(|s| s == SCOPE) {
+            return Err("Google signed you in without permission to create sheets. Try again and allow it.".into());
+        }
+        Ok(reply)
+    }
+
+    /// Reads a sheet that a friend's copy of this app published.
+    pub fn read(&mut self, client: &OauthClient, id: &str) -> Result<Sheet, String> {
+        const MOST_ROWS: usize = 50_000;
+        let token = self.access_token(client)?;
+        let get = |url: url::Url| -> Result<Value, String> {
+            let reply = self.http.get(url).bearer_auth(&token).send().map_err(offline)?;
+            if matches!(reply.status().as_u16(), 403 | 404) {
+                return Err("This sheet isn't shared with you any more, or needs to be added again.".into());
+            }
+            accept(reply)
+        };
+        let base = format!("{}/{id}", self.endpoints.sheets);
+        let address = |path: &str, query: &[(&str, &str)]| {
+            url::Url::parse_with_params(&format!("{base}{path}"), query).map_err(|e| e.to_string())
+        };
+        let about = get(address("", &[("fields", "properties.title,sheets.properties(sheetId,title)")])?)?;
+        let mut sheet = Sheet { title: about["properties"]["title"].as_str().unwrap_or("Friend").to_string(), ..Default::default() };
+        // Tabs are recognized by id, so a friend can rename them.
+        let tabs: Vec<(i64, String)> = about["sheets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| Some((s["properties"]["sheetId"].as_i64()?, s["properties"]["title"].as_str()?.to_string())))
+            .filter(|(tab, _)| TAB_IDS.contains(tab))
+            .collect();
+        if tabs.is_empty() {
+            return Ok(sheet);
+        }
+        let ranges: Vec<String> =
+            tabs.iter().map(|(_, title)| format!("'{}'!A1:Z{MOST_ROWS}", title.replace('\'', "''"))).collect();
+        let mut query = vec![("valueRenderOption", "UNFORMATTED_VALUE")];
+        query.extend(ranges.iter().map(|r| ("ranges", r.as_str())));
+        let mut cells = get(address("/values:batchGet", &query)?)?;
+        for ((tab, _), range) in tabs.iter().zip(cells["valueRanges"].as_array_mut().into_iter().flatten()) {
+            sheet.tabs.insert(*tab, serde_json::from_value(range["values"].take()).unwrap_or_default());
+        }
+        Ok(sheet)
+    }
+
+    pub fn sign_out(&mut self) {
+        if let Some(token) = self.store.load() {
+            let _ = self.http.post(&self.endpoints.revoke).form(&[("token", token)]).send();
+        }
+        self.store.clear();
+        self.access = None;
+    }
+
+    fn access_token(&mut self, client: &OauthClient) -> Result<String, String> {
+        if let Some((token, until)) = &self.access {
+            if Instant::now() < *until {
+                return Ok(token.clone());
+            }
+        }
+        let refresh = self.store.load().ok_or("Sign in to Google first.")?;
+        let mut form = vec![
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh.as_str()),
+            ("client_id", &client.client_id),
+        ];
+        if let Some(secret) = &client.client_secret {
+            form.push(("client_secret", secret));
+        }
+        let reply = self.http.post(&self.endpoints.token).form(&form).send().map_err(offline)?;
+        if reply.status().as_u16() == 400 {
+            let body: Value = reply.json().unwrap_or(Value::Null);
+            if body["error"] == "invalid_grant" {
+                self.store.clear();
+                return Err(SIGNED_OUT.into());
+            }
+            return Err(format!("Google refused the sign-in: {}", body["error_description"].as_str().unwrap_or("no reason given")));
+        }
+        let reply: TokenReply = serde_json::from_value(accept(reply)?).map_err(|e| e.to_string())?;
+        self.remember(&reply);
+        Ok(reply.access_token)
+    }
+
+    /// Creates the sheet if needed, then replaces its contents in one step, so
+    /// a reader never sees half an update. Returns the sheet's id.
+    pub fn publish(
+        &mut self,
+        client: &OauthClient,
+        sheet_id: Option<&str>,
+        title: &str,
+        tabs: &[Tab],
+        canvases: &[Canvas],
+        created: &mut dyn FnMut(&str),
+    ) -> Result<String, String> {
+        let token = self.access_token(client)?;
+        let (id, existing, pictures_allowed, between) = match sheet_id {
+            Some(id) => {
+                let url = format!("{}/{id}?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets.properties.sheetId", self.endpoints.sheets);
+                let reply = self.http.get(url).bearer_auth(&token).send().map_err(offline)?;
+                if reply.status().as_u16() == 404 {
+                    return Err(SHEET_GONE.into());
+                }
+                let about = accept(reply)?;
+                (id.to_string(), sheet_ids(&about), pictures_allowed(&about), separator(&about))
+            }
+            None => {
+                let all = canvases.iter().map(|c| (c.id, c.title)).chain(tabs.iter().map(|t| (t.id, t.title)));
+                let sheets: Vec<Value> = all.map(|(id, title)| json!({"properties": {"sheetId": id, "title": title}})).collect();
+                let body = json!({"properties": {"title": title}, "sheets": sheets});
+                let request = self.http.post(&self.endpoints.sheets).bearer_auth(&token).json(&body);
+                let reply = accept(request.send().map_err(offline)?)?;
+                let id = reply["spreadsheetId"].as_str().ok_or("Google didn't return the new sheet.")?.to_string();
+                // Record it now, so a failure below can't lead to a second sheet.
+                created(&id);
+                (id, sheet_ids(&reply), pictures_allowed(&reply), separator(&reply))
+            }
+        };
+        let body = json!({"requests": requests(&existing, tabs, canvases, between)});
+        let url = format!("{}/{id}:batchUpdate", self.endpoints.sheets);
+        accept(self.http.post(&url).bearer_auth(&token).json(&body).send().map_err(offline)?)?;
+        if !canvases.is_empty() && !pictures_allowed {
+            // Saves everyone who opens the sheet from having to allow its pictures.
+            // On its own, because the sheet is fine without it.
+            let body = json!({"requests": [{"updateSpreadsheetProperties": {
+                "properties": {"importFunctionsExternalUrlAccessAllowed": true},
+                "fields": "importFunctionsExternalUrlAccessAllowed",
+            }}]});
+            let _ = self.http.post(&url).bearer_auth(&token).json(&body).send();
+        }
+        Ok(id)
+    }
+}
+
+fn sheet_ids(spreadsheet: &Value) -> BTreeSet<i64> {
+    let sheets = spreadsheet["sheets"].as_array().into_iter().flatten();
+    // Google leaves the id out when it is 0.
+    sheets.map(|s| s["properties"]["sheetId"].as_i64().unwrap_or(0)).collect()
+}
+
+fn pictures_allowed(spreadsheet: &Value) -> bool {
+    spreadsheet["properties"]["importFunctionsExternalUrlAccessAllowed"].as_bool().unwrap_or(false)
+}
+
+/// What goes between the parts of a formula. Google takes a semicolon in every
+/// language, and a comma where that isn't the decimal sign, as in English.
+fn separator(spreadsheet: &Value) -> char {
+    let locale = spreadsheet["properties"]["locale"].as_str().unwrap_or("en_US");
+    if locale.starts_with("en") && locale != "en_ZA" { ',' } else { ';' }
+}
+
+fn rgb(hex: u32) -> Value {
+    let part = |shift: u32| ((hex >> shift) & 0xFF) as f64 / 255.0;
+    json!({"rgbColor": {"red": part(16), "green": part(8), "blue": part(0)}})
+}
+
+/// The game's quality colors, darkened to stay readable on white.
+fn quality_color(quality: Option<i64>) -> u32 {
+    match quality {
+        Some(0) => 0x7A7A7A,
+        Some(2) => 0x14801F,
+        Some(3) => 0x0060C0,
+        Some(4) => 0x8B2FC9,
+        Some(5) => 0xC25F00,
+        _ => 0x222222,
+    }
+}
+
+/// Class colors, darkened the same way.
+fn class_color(class: &str) -> u32 {
+    match class {
+        "Warrior" => 0x8A5A2B,
+        "Paladin" => 0xB8447E,
+        "Hunter" => 0x4F7A1F,
+        "Rogue" => 0x8A7400,
+        "Shaman" => 0x0058C4,
+        "Mage" => 0x0A7C9E,
+        "Warlock" => 0x5B52C4,
+        "Druid" => 0xC25A00,
+        _ => 0x222222,
+    }
+}
+
+/// What differs from cell to cell. What all of them share is set at once, which
+/// keeps an update small.
+fn cell(c: &Cell, column: &str) -> Value {
+    // Always plain values, never formulas, so an item or guild name can't run
+    // anything in the sheet.
+    match c {
+        Cell::Text(s) if s.is_empty() => json!({}),
+        Cell::Text(s) => {
+            let color = match s.as_str() {
+                _ if column == "Class" => class_color(s),
+                NOT_SHARED | NOT_RECORDED | EMPTY if column != "Character" => 0x9AA0A6,
+                _ => return json!({"userEnteredValue": {"stringValue": s}}),
+            };
+            json!({"userEnteredValue": {"stringValue": s}, "userEnteredFormat": {"textFormat": {"foregroundColorStyle": rgb(color)}}})
+        }
+        Cell::Number(n) => {
+            let pattern = if column == "Gold" { "#,##0.00\"g\"" } else { "#,##0" };
+            json!({
+                "userEnteredValue": {"numberValue": n},
+                "userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": pattern}},
+            })
+        }
+        Cell::Item(s, quality) => json!({
+            "userEnteredValue": {"stringValue": s},
+            "userEnteredFormat": {"textFormat": {"bold": true, "foregroundColorStyle": rgb(quality_color(*quality))}},
+        }),
+    }
+}
+
+/// Columns that hold more text than fits, by how wide they are instead.
+fn fixed_width(column: &str) -> Option<i64> {
+    match column {
+        "Details" => Some(420),
+        "Materials" => Some(320),
+        "Who can make it" => Some(260),
+        _ => None,
+    }
+}
+
+/// One of the tabs with pictures. Every cell is written, so nothing old stays.
+fn draw(existing: &BTreeSet<i64>, at: usize, canvas: &Canvas, between: char, out: &mut Vec<Value>) {
+    let grid = json!({"rowCount": canvas.rows.len(), "columnCount": canvas.columns.len(), "hideGridlines": true});
+    let look = json!({"sheetId": canvas.id, "index": at, "title": canvas.title, "gridProperties": grid, "tabColorStyle": rgb(0xE0B040)});
+    if existing.contains(&canvas.id) {
+        // Merged cells would be in the way of a smaller grid.
+        out.push(json!({"unmergeCells": {"range": {"sheetId": canvas.id}}}));
+        out.push(json!({"updateSheetProperties": {
+            "properties": look,
+            "fields": "tabColorStyle,gridProperties(rowCount,columnCount,hideGridlines)",
+        }}));
+    } else {
+        out.push(json!({"addSheet": {"properties": look}}));
+    }
+    let mut cells = vec![vec![json!({"userEnteredFormat": {"backgroundColorStyle": rgb(BACK)}}); canvas.columns.len()]; canvas.rows.len()];
+    let mut merged = Vec::new();
+    for spot in &canvas.spots {
+        let last = spot.row + spot.rows - 1;
+        for (at, row) in cells.iter_mut().enumerate().take(last + 1).skip(spot.row) {
+            for cell in &mut row[spot.column..spot.column + spot.columns] {
+                let format = &mut cell["userEnteredFormat"];
+                if let Some(fill) = spot.fill {
+                    format["backgroundColorStyle"] = rgb(fill);
+                }
+                if let Some(color) = spot.underline.filter(|_| at == last) {
+                    format["borders"] = json!({"bottom": {"style": "SOLID_MEDIUM", "colorStyle": rgb(color)}});
+                }
+            }
+        }
+        let cell = &mut cells[spot.row][spot.column];
+        match &spot.content {
+            Content::Fill => continue,
+            // Plain values, so a name can't run anything in the sheet.
+            Content::Text(text) => cell["userEnteredValue"] = json!({"stringValue": text}),
+            Content::Bar(filled) => {
+                cell["userEnteredValue"] = json!({"stringValue": "■".repeat(BAR)});
+                let run = |start: usize, color: u32| json!({"startIndex": start, "format": {"foregroundColorStyle": rgb(color)}});
+                cell["textFormatRuns"] = match *filled {
+                    0 => json!([run(0, BAR_REST)]),
+                    BAR.. => json!([run(0, spot.color)]),
+                    some => json!([run(0, spot.color), run(some, BAR_REST)]),
+                };
+            }
+            // The only formulas in a sheet. Their addresses are made of numbers
+            // the app checked.
+            Content::Picture(address) => cell["userEnteredValue"] = json!({"formulaValue": format!("=IFERROR(IMAGE(\"{address}\"))")}),
+            Content::Figure(address) => {
+                // Way 4 is a size of our own. The cell shows the middle of it.
+                let [width, height] = FIGURE;
+                let formula = format!("=IFERROR(IMAGE(\"{address}\"{between}4{between}{height}{between}{width}))");
+                cell["userEnteredValue"] = json!({"formulaValue": formula});
+            }
+        }
+        let format = &mut cell["userEnteredFormat"];
+        format["horizontalAlignment"] = json!(["LEFT", "CENTER", "RIGHT"][spot.across]);
+        format["verticalAlignment"] = json!(["TOP", "MIDDLE", "BOTTOM"][spot.down]);
+        format["wrapStrategy"] = json!("CLIP");
+        format["padding"] = json!({"top": 0, "right": 0, "bottom": 0, "left": 0});
+        format["textFormat"] = json!({
+            "foregroundColorStyle": rgb(spot.color),
+            "fontFamily": if spot.display { "Marcellus" } else { "Figtree" },
+            "fontSize": spot.size,
+            "bold": spot.bold,
+        });
+        if let Some(note) = &spot.note {
+            cell["note"] = json!(note);
+        }
+        if spot.rows * spot.columns > 1 {
+            merged.push(json!({"mergeCells": {"mergeType": "MERGE_ALL", "range": {
+                "sheetId": canvas.id,
+                "startRowIndex": spot.row, "endRowIndex": spot.row + spot.rows,
+                "startColumnIndex": spot.column, "endColumnIndex": spot.column + spot.columns,
+            }}}));
+        }
+    }
+    let rows: Vec<Value> = cells.into_iter().map(|values| json!({"values": values})).collect();
+    out.push(json!({"updateCells": {
+        "range": {"sheetId": canvas.id},
+        "rows": rows,
+        "fields": "userEnteredValue,userEnteredFormat,textFormatRuns,note",
+    }}));
+    out.extend(merged);
+    for (dimension, sizes) in [("COLUMNS", &canvas.columns), ("ROWS", &canvas.rows)] {
+        // Neighbors of one size go together, which keeps the update short.
+        let mut start = 0;
+        for same in sizes.chunk_by(|a, b| a == b) {
+            out.push(json!({"updateDimensionProperties": {
+                "range": {"sheetId": canvas.id, "dimension": dimension, "startIndex": start, "endIndex": start + same.len()},
+                "properties": {"pixelSize": same[0]},
+                "fields": "pixelSize",
+            }}));
+            start += same.len();
+        }
+    }
+}
+
+pub fn requests(existing: &BTreeSet<i64>, tabs: &[Tab], canvases: &[Canvas], between: char) -> Vec<Value> {
+    let mut out = Vec::new();
+    for (at, canvas) in canvases.iter().enumerate() {
+        draw(existing, at, canvas, between, &mut out);
+    }
+    for tab in tabs {
+        let columns = tab.header.len();
+        let range = |start: usize, end: usize| json!({"sheetId": tab.id, "dimension": "COLUMNS", "startIndex": start, "endIndex": end});
+        let grid = json!({
+            "rowCount": tab.rows.len().max(1) + 1,
+            "columnCount": columns,
+            "frozenRowCount": 1,
+            "frozenColumnCount": 1,
+            "hideGridlines": true,
+        });
+        let look = json!({"sheetId": tab.id, "title": tab.title, "gridProperties": grid, "tabColorStyle": rgb(0x9AA0A6)});
+        if existing.contains(&tab.id) {
+            out.push(json!({"updateSheetProperties": {
+                "properties": look,
+                "fields": "tabColorStyle,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount,hideGridlines)",
+            }}));
+        } else {
+            out.push(json!({"addSheet": {"properties": look}}));
+        }
+        let header: Vec<Value> = tab
+            .header
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let number = tab.rows.iter().any(|r| matches!(r[i], Cell::Number(_)));
+                json!({
+                    "userEnteredValue": {"stringValue": h},
+                    "userEnteredFormat": {
+                        "backgroundColorStyle": rgb(0x24272B),
+                        "horizontalAlignment": if number { "RIGHT" } else { "LEFT" },
+                        "verticalAlignment": "MIDDLE",
+                        "textFormat": {"bold": true, "foregroundColorStyle": rgb(0xFFFFFF)},
+                    },
+                })
+            })
+            .collect();
+        let mut rows = vec![json!({"values": header})];
+        rows.extend(tab.rows.iter().map(|r| {
+            json!({"values": r.iter().zip(&tab.header).map(|(c, column)| cell(c, column)).collect::<Vec<_>>()})
+        }));
+        // Covers the whole tab, so cells not listed here are cleared.
+        out.push(json!({"updateCells": {
+            "range": {"sheetId": tab.id},
+            "rows": rows,
+            "fields": "userEnteredValue,userEnteredFormat",
+        }}));
+        // A line under every row instead of stripes, so sorting keeps it neat.
+        out.push(json!({"repeatCell": {
+            "range": {"sheetId": tab.id, "startRowIndex": 1},
+            "cell": {"userEnteredFormat": {
+                "verticalAlignment": "MIDDLE",
+                "wrapStrategy": "CLIP",
+                "borders": {"bottom": {"style": "SOLID", "colorStyle": rgb(0xE6E8EB)}},
+            }},
+            "fields": "userEnteredFormat(verticalAlignment,wrapStrategy,borders)",
+        }}));
+        out.push(json!({"repeatCell": {
+            "range": {"sheetId": tab.id, "startRowIndex": 1, "startColumnIndex": 0, "endColumnIndex": 1},
+            "cell": {"userEnteredFormat": {"textFormat": {"bold": true}}},
+            "fields": "userEnteredFormat.textFormat.bold",
+        }}));
+        out.push(json!({"setBasicFilter": {"filter": {"range": {"sheetId": tab.id}}}}));
+        for (start, height) in [(0, 34), (1, 27)] {
+            out.push(json!({"updateDimensionProperties": {
+                "range": {"sheetId": tab.id, "dimension": "ROWS", "startIndex": start, "endIndex": if start == 0 { 1 } else { tab.rows.len().max(1) + 1 }},
+                "properties": {"pixelSize": height},
+                "fields": "pixelSize",
+            }}));
+        }
+        // A column that was hidden before can hold something else by now.
+        out.push(json!({"updateDimensionProperties": {
+            "range": range(0, columns),
+            "properties": {"hiddenByUser": false},
+            "fields": "hiddenByUser",
+        }}));
+        out.push(json!({"autoResizeDimensions": {"dimensions": range(0, columns)}}));
+        for (i, column) in tab.header.iter().enumerate() {
+            let (properties, fields) = if FOR_THE_APP.contains(column) {
+                (json!({"hiddenByUser": true}), "hiddenByUser")
+            } else if let Some(width) = fixed_width(column) {
+                (json!({"pixelSize": width}), "pixelSize")
+            } else {
+                continue;
+            };
+            out.push(json!({"updateDimensionProperties": {"range": range(i, i + 1), "properties": properties, "fields": fields}}));
+        }
+    }
+    // Turning a section off has to take its data out of the sheet as well.
+    let wanted = |id: i64| tabs.iter().any(|t| t.id == id) || canvases.iter().any(|c| c.id == id);
+    for id in TAB_IDS.into_iter().chain(CANVAS_IDS) {
+        if existing.contains(&id) && !wanted(id) {
+            out.push(json!({"deleteSheet": {"sheetId": id}}));
+        }
+    }
+    out
+}
+
+/// A sign-in in progress: open `url` in the browser, then `wait` for the answer.
+pub struct SignIn {
+    pub url: String,
+    listener: TcpListener,
+    state: String,
+    verifier: String,
+    redirect: String,
+}
+
+pub struct Grant {
+    /// The files the person chose, when they were asked to.
+    pub picked: Vec<String>,
+    code: String,
+    verifier: String,
+    redirect: String,
+}
+
+impl SignIn {
+    /// A sign-in where the person also chooses friends' sheets in Google's own
+    /// file window. That is what lets this app open exactly those files. With
+    /// `only`, the window shows just that file.
+    pub fn start_pick(endpoints: &Endpoints, client: &OauthClient, only: Option<&str>) -> Result<SignIn, String> {
+        let mut sign_in = SignIn::start(endpoints, client)?;
+        let mut url = url::Url::parse(&sign_in.url).map_err(|e| e.to_string())?;
+        url.query_pairs_mut()
+            .append_pair("trigger_onepick", "true")
+            .append_pair("allow_multiple", "true")
+            .append_pair("mimetypes", "application/vnd.google-apps.spreadsheet");
+        if let Some(id) = only {
+            url.query_pairs_mut().append_pair("file_ids", id);
+        }
+        sign_in.url = url.into();
+        Ok(sign_in)
+    }
+
+    pub fn start(endpoints: &Endpoints, client: &OauthClient) -> Result<SignIn, String> {
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Couldn't start the sign-in: {e}"))?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let redirect = format!("http://127.0.0.1:{port}");
+        let (state, verifier) = (random(24)?, random(48)?);
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(&verifier));
+        let url = url::Url::parse_with_params(
+            &endpoints.auth,
+            [
+                ("response_type", "code"),
+                ("client_id", client.client_id.as_str()),
+                ("redirect_uri", redirect.as_str()),
+                ("scope", SCOPE),
+                ("code_challenge", challenge.as_str()),
+                ("code_challenge_method", "S256"),
+                ("state", state.as_str()),
+                ("access_type", "offline"),
+                ("prompt", "consent"),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(SignIn { url: url.into(), listener, state, verifier, redirect })
+    }
+
+    pub fn wait(self) -> Result<Grant, String> {
+        self.listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let deadline = Instant::now() + SIGN_IN_TIMEOUT;
+        while Instant::now() < deadline {
+            let Ok((mut stream, _)) = self.listener.accept() else {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut line = String::new();
+            if BufReader::new(&stream).read_line(&mut line).is_err() {
+                continue;
+            }
+            let path = line.split(' ').nth(1).unwrap_or("/");
+            let Ok(url) = url::Url::parse(&self.redirect).and_then(|base| base.join(path)) else {
+                continue;
+            };
+            let param = |name: &str| url.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
+            // Ignore anything that isn't Google answering this sign-in, such as
+            // the browser asking for an icon.
+            if param("state").as_deref() != Some(&self.state) {
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                continue;
+            }
+            let code = param("code");
+            let message = if code.is_some() {
+                "You're signed in. You can close this tab and go back to Character Sheets."
+            } else {
+                "Sign-in was cancelled. You can close this tab."
+            };
+            let page = format!(
+                "<!doctype html><meta charset=utf-8><title>Character Sheets</title>\
+                 <body style=\"font:18px system-ui;background:#0f1420;color:#e8e3d3;display:grid;place-items:center;height:90vh\"><p>{message}</p>"
+            );
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
+            );
+            return match code {
+                Some(code) => Ok(Grant {
+                    picked: param("picked_file_ids")
+                        .unwrap_or_default()
+                        .split(',')
+                        .filter(|id| valid_id(id))
+                        .map(String::from)
+                        .collect(),
+                    code, verifier: self.verifier,
+                    redirect: self.redirect,
+                }),
+                None => Err("Sign-in was cancelled.".into()),
+            };
+        }
+        Err("Sign-in timed out. Try again.".into())
+    }
+}

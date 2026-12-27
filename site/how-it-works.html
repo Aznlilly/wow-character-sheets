@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Character Sheets works</title>
+<meta name="description" content="How you and your friends share characters in WoW Forever, how you choose what each friend sees, and where your data goes.">
+<link rel="canonical" href="https://wow-character-sheets.pixelhumble.com/how-it-works.html">
+<meta property="og:title" content="How Character Sheets works">
+<meta property="og:description" content="How you and your friends share characters in WoW Forever, how you choose what each friend sees, and where your data goes.">
+<meta property="og:url" content="https://wow-character-sheets.pixelhumble.com/how-it-works.html">
+<meta property="og:image" content="https://wow-character-sheets.pixelhumble.com/pictures/share.jpg">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="pictures/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top"><div class="wrap">
+<a class="brand" href="./"><img src="pictures/icon.png" alt="" width="30" height="30">Character Sheets</a>
+<nav aria-label="Pages"><a href="how-it-works.html" aria-current=page>How it works</a><a href="try-it.html">Try it</a><a href="https://github.com/Aznlilly/wow-character-sheets">GitHub</a></nav>
+</div></header>
+<main>
+<div class="page wrap">
+<h1>How it works</h1>
+<p class="lead">You and your friends each use Character Sheets. The addon takes notes while you play, and passes on what you chose to share.</p>
+<ol class="steps">
+<li><h3>You both install it</h3><p>Open the app and press "Install addon", then start the game, or restart it if it was open. A friend who doesn't want the app can use the addon on its own.</p></li>
+<li><h3>Add each other in the game</h3><p>Click the gold card on the minimap and choose Sharing. Type the first and last name of a character your friend plays, and they add one of yours. You only do this once: it pairs the two of you, not the two characters.</p></li>
+<li><h3>Choose what they see</h3><p>Pick the characters, then the parts: gear, bags, bank, mail, professions, recipes, gold. "Copy to…" gives the same choices to other friends. When you start a new character, one list asks who may have it.</p></li>
+<li><h3>Play</h3><p>While you're both online, your addons keep each other up to date. The first exchange can take a minute or so per friend, and after that only changes are sent. It waits during fights.</p></li>
+<li><h3>Look and search</h3><p>Your friends' characters stand next to yours in the game, and in the app after you log out. Search for an item or a recipe to see who has it or can make it.</p></li>
+</ol>
+
+<section class="part"><h2>Two ways to share</h2>
+<div class="table"><table>
+<thead><tr><td></td><th scope="col">In the game</th><th scope="col">With a Google Sheet</th></tr></thead>
+<tbody>
+<tr><th scope="row">When it updates</th><td>While you're both online, by itself</td><td>After you log out, also when your friend is offline</td></tr>
+<tr><th scope="row">What you need</th><td>The addon, on both sides</td><td>The app and a Google account. Friends without the app can read it in a browser</td></tr>
+<tr><th scope="row">Choosing what they see</th><td>For each friend</td><td>For each sheet</td></tr>
+</tbody></table></div>
+<p>You can use both with the same friend. The newest data is shown.</p></section>
+
+<section class="part"><h2>What gets recorded</h2>
+<p>What you wear and carry, your gold and your professions are noted by themselves. The game only shows a bank, a mailbox or a recipe list while it's open, so open each of those once per character. Friends can tell apart what's empty, what you haven't recorded, and what you don't share.</p></section>
+
+<section class="part"><h2>Addon, app, or both</h2>
+<div class="table"><table>
+<thead><tr><td></td><th scope="col">Addon on its own</th><th scope="col">With the app</th></tr></thead>
+<tbody>
+<tr><th scope="row">Sharing with friends</th><td>Directly, while both of you are online</td><td>Also through Google Sheets, at any time</td></tr>
+<tr><th scope="row">Look and search</th><td>In the game</td><td>In the game and on your desktop, also when the game is closed</td></tr>
+<tr><th scope="row">Several WoW accounts</th><td>They swap notes while both are online</td><td>Always together, with nothing to do</td></tr>
+<tr><th scope="row">Character pictures</th><td>The one you're playing, live in 3D</td><td>Everyone from level 10, from Blizzard's armory</td></tr>
+<tr><th scope="row">Updates</th><td>You download them</td><td>By themselves</td></tr>
+</tbody></table></div></section>
+
+<section class="part"><h2>Where your data goes</h2>
+<p>There is no server behind this and no account to make. The addon's notes stay on your computer. They only leave it when you make a Google Sheet, which goes straight to your own Drive, or when you share with a friend in the game. The app can only see the Google files it made and the ones you pick. <a href="privacy.html">Read the privacy policy</a>.</p></section>
+
+<section class="part"><h2>How updates work</h2>
+<p>A few times a day the app asks this project's page on GitHub for new versions. It downloads them from there over an encrypted connection, checks each file against the checksum GitHub lists for it, and never goes back to an older version. A new app has to start correctly before it replaces the old one, then you press Restart. A new addon goes in while the game is closed. You can turn all of this off in Settings.</p></section>
+
+<section class="part"><h2>Questions</h2><div>
+<details><summary>Is it finished?</summary><p>It's an early version. Sharing has been tried with simulated players, but not yet confirmed between real players. If something doesn't arrive, please <a href="https://github.com/Aznlilly/wow-character-sheets/issues">report it</a>.</p></details>
+<details><summary>Can I stop sharing with someone?</summary><p>Yes. Turn off a part or a character, or remove the friend. When you turn something off, their addon is told to drop it the next time you're both online.</p></details>
+<details><summary>Windows says it protected my PC</summary><p>Windows shows this for apps without a paid certificate that few people have downloaded yet. If you got the app from this site, choose "More info", then "Run anyway". All of the code is <a href="https://github.com/Aznlilly/wow-character-sheets">public</a>, and you can build it yourself.</p></details>
+<details><summary>Is an addon like this allowed?</summary><p>It only uses what the game offers to addons, and only reads. It doesn't play for you, press anything, or change what happens in the game.</p></details>
+<details><summary>Why is a character's bank empty?</summary><p>Open the bank once with that character. The app tells apart what's empty and what hasn't been recorded yet.</p></details>
+<details><summary>Why does a picture show old gear?</summary><p>The pictures come from Blizzard's armory, which can take some hours to catch up after you log out.</p></details>
+<details><summary>How do I remove it?</summary><p>Delete the app, and the CharacterSheets folder in the game's Interface\AddOns folder. Sheets stay in your Google Drive until you delete them there.</p></details>
+</div></section>
+<section class="part"><h2>Ready?</h2><div class="buttons"><a class="btn main" href="https://github.com/Aznlilly/wow-character-sheets/releases/latest/download/character-sheets.exe">Download for Windows</a><a class="btn" href="try-it.html">Try it in your browser</a></div></section>
+</div>
+</main>
+<footer class="bottom"><div class="wrap">
+<p>A free fan project. Not affiliated with or endorsed by Blizzard Entertainment or Google. The characters on this site are made up.</p>
+<a href="privacy.html">Privacy</a><a href="terms.html">Terms</a><a href="https://github.com/Aznlilly/wow-character-sheets/issues">Report a problem</a>
+</div></footer>
+</body>
+</html>

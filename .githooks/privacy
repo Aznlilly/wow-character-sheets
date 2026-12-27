@@ -1,0 +1,14 @@
+#!/bin/sh
+# Runs companion/core/src/bin/privacy.rs. Without Rust it uses the last build.
+root=$(git rev-parse --show-toplevel)
+target="$root/companion/target"
+[ "$1" = message ] && set -- message "$(cd "$(dirname "$2")" && pwd -P)/$(basename "$2")"
+case "$(uname -s)" in MINGW* | MSYS*) [ "$1" = message ] && set -- message "$(cygpath -w "$2")" ;; esac
+if command -v cargo >/dev/null 2>&1; then
+    cd "$root/companion" && exec cargo run --release --locked --quiet --package sheets-core --bin privacy --target-dir "$target" -- "$@"
+fi
+for program in "$target/release/privacy.exe" "$target/release/privacy"; do
+    [ -x "$program" ] && exec "$program" "$@"
+done
+echo "The privacy check isn't built yet, so nothing was let through. Run build.cmd first." >&2
+exit 1

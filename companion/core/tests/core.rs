@@ -1,0 +1,993 @@
+use sheets_core::google::{requests, Endpoints, Google, OauthClient, SignIn, TokenStore, SHEET_GONE, SIGNED_OUT};
+use sheets_core::luadata::{parse, Value};
+use sheets_core::model::{sort_professions, Data, Profession, Line, Stack};
+use sheets_core::addon::{is_newer, Addon};
+use sheets_core::figure::{self, Figure};
+use sheets_core::share::{Cell, Scope, Share, Tab};
+use sheets_core::updates::{self, Updates, REPO};
+use sheets_core::visual::{canvases, Canvas, Content};
+use sheets_core::{friends, handoff, locate, model::Character, share};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+
+const SAMPLE: &[u8] = include_bytes!("data/CharacterSheets.lua");
+
+fn tabs(data: &Data, share: &Share) -> Vec<Tab> {
+    let names = [("LOGIN#1", "Main"), ("LOGIN#2", "Bank alts")].map(|(id, name)| (id.to_string(), name.to_string()));
+    sheets_core::share::tabs(data, share, &names.into())
+}
+
+fn drawn(data: &Data, share: &Share) -> Vec<Canvas> {
+    let names = [("LOGIN#1", "Main"), ("LOGIN#2", "Bank alts")].map(|(id, name)| (id.to_string(), name.to_string()));
+    canvases(data, share, &names.into())
+}
+
+fn sample() -> Data {
+    Data::from_lua(SAMPLE).unwrap()
+}
+
+fn everything() -> Share {
+    Share {
+        scope: Scope::All, gear: true, bags: true, bank: true, mail: true,
+        professions: true, recipes: true, gold: true, ..Default::default()
+    }
+}
+
+#[test]
+fn reads_the_layouts_the_game_writes() {
+    let file = parse(b"\nA = {\n\"one\", -- [1]\nnil, -- [2]\n[\"k\\\"ey\"] = -1.5,\n[7] = true,\n}\nB = \"T\\195\\169 \\\\ \\n\"\nC = 1e+10\nD = nil\n").unwrap();
+    let a = &file["A"];
+    assert_eq!(a.numbered().next().unwrap().1.str().unwrap(), "one");
+    assert_eq!(a.get("k\"ey"), &Value::Num(-1.5));
+    assert_eq!(a.numbered().last().unwrap(), (7, &Value::Bool(true)));
+    assert_eq!(file["B"].str().unwrap(), "Té \\ \n");
+    assert_eq!(file["C"].int(), Some(10_000_000_000));
+}
+
+#[test]
+fn a_half_written_file_is_an_error_not_a_crash() {
+    for end in (0..SAMPLE.len() - 4).step_by(997) {
+        assert!(Data::from_lua(&SAMPLE[..end]).is_err());
+    }
+    assert!(parse("A = ".to_string().into_bytes().as_slice()).is_err());
+    assert!(parse(format!("A = {}", "{".repeat(100_000)).as_bytes()).is_err());
+}
+
+#[test]
+fn characters_with_one_first_name_stay_apart() {
+    let data = sample();
+    assert_eq!(data.characters.len(), 4);
+    assert_eq!(data.characters[0].full_name(), "Bram Oakhollow");
+    assert_eq!(data.characters.iter().filter(|c| c.name == "Mira").count(), 2);
+}
+
+#[test]
+fn merging_keeps_the_newest_copy() {
+    let mut old = sample();
+    old.characters.iter_mut().for_each(|c| {
+        c.level = 1;
+        c.scanned.values_mut().for_each(|t| *t -= 10);
+    });
+    old.merge(sample());
+    assert_eq!(old.characters.len(), 4);
+    assert_eq!(old.characters[0].level, 60);
+}
+
+fn all_text(data: &Data, share: &Share) -> String {
+    format!("{:?} {:?}", tabs(data, share), drawn(data, share))
+}
+
+#[test]
+fn a_share_holds_only_what_was_chosen() {
+    let data = sample();
+    let mira: &Character = data.characters.iter().find(|c| c.surname.as_deref() == Some("Vale")).unwrap();
+    let share = Share { characters: vec![mira.guid.clone()], recipes: true, ..Default::default() };
+    let out = tabs(&data, &share);
+    assert_eq!(out.iter().map(|t| t.title).collect::<Vec<_>>(), ["Characters", "Recipes", "What's shared"]);
+    let text = all_text(&data, &share);
+    assert!(text.contains("Mira Vale") && text.contains("Azure Silk Vest"));
+    for hidden in ["Bram", "Heavy Iron", "Hood"] {
+        assert!(!text.contains(hidden), "{hidden} leaked");
+    }
+    assert!(!out[0].header.contains(&"Gold"));
+    let only_mail = Share { scope: Scope::All, mail: true, ..Default::default() };
+    let items = &tabs(&data, &only_mail)[1];
+    assert_eq!(items.rows.len(), 1);
+    assert_eq!(items.rows[0][3], Cell::Text("Mail".into()));
+    assert!(!all_text(&data, &only_mail).contains("HYPERLINK"), "mail subjects are never shared");
+}
+
+#[test]
+fn a_sheet_can_hold_whole_accounts() {
+    let mut data = sample();
+    for (i, c) in data.characters.iter_mut().enumerate() {
+        c.account = format!("LOGIN#{}", 1 + i % 2);
+    }
+    let on_second: Vec<String> = data.characters.iter().filter(|c| c.account == "LOGIN#2").map(|c| c.full_name()).collect();
+    let share = Share { scope: Scope::Accounts, accounts: vec!["LOGIN#2".into()], account_names: true, ..Default::default() };
+    let characters = &tabs(&data, &share)[0];
+    let listed: Vec<String> = characters.rows.iter().map(|r| if let Cell::Text(n) = &r[0] { n.clone() } else { panic!() }).collect();
+    assert_eq!(listed, on_second);
+    assert!(!all_text(&data, &share).contains("Bank alts"), "one account's name would hint at others");
+    assert!(!all_text(&data, &Share { account_names: true, ..everything() }).contains("LOGIN"), "login names are never shared");
+    for nobody in [Share { scope: Scope::Accounts, ..Default::default() }, Share::default()] {
+        assert!(tabs(&data, &nobody)[0].rows.is_empty());
+    }
+}
+
+#[test]
+fn sheets_saved_by_the_first_version_keep_their_choice() {
+    for (old, scope) in [("true", Scope::All), ("false", Scope::Characters)] {
+        let mut share: Share = serde_json::from_str(&format!(r#"{{"id":"a","allCharacters":{old},"characters":["x"]}}"#)).unwrap();
+        share.upgrade();
+        assert_eq!(share.scope, scope);
+        assert!(!serde_json::to_string(&share).unwrap().contains("allCharacters"));
+    }
+}
+
+#[test]
+fn full_share_uses_special_names_and_totals_stacks() {
+    let data = sample();
+    let out = tabs(&data, &everything());
+    assert_eq!(out.len(), 7);
+    assert!(format!("{:?}", out[1]).contains("Robe of the Owl"));
+    for tab in &out {
+        assert!(tab.rows.iter().all(|r| r.len() == tab.header.len()), "{}", tab.title);
+    }
+    let counted: f64 = out[2].rows.iter().map(|r| if let Cell::Number(n) = r[1] { n } else { 0.0 }).sum();
+    let real: i64 = data.characters.iter().flat_map(|c| {
+        c.bags.iter().chain(&c.bank).flat_map(|b| b.slots.values()).chain(c.mail.iter().flat_map(|m| &m.items))
+    }).map(|s| s.count).sum();
+    assert_eq!(counted as i64, real);
+}
+
+#[test]
+fn turning_a_section_off_deletes_its_tab() {
+    let data = sample();
+    let all: BTreeSet<i64> = tabs(&data, &everything()).iter().map(|t| t.id).chain([0, 42]).collect();
+    let fewer = tabs(&data, &Share { gear: false, ..everything() });
+    let out = requests(&all, &fewer, &[], ',');
+    let deleted: Vec<_> = out.iter().filter(|r| r.get("deleteSheet").is_some()).collect();
+    assert_eq!(deleted.len(), 1, "a person's own tabs stay");
+    assert_eq!(deleted[0]["deleteSheet"]["sheetId"], 71002);
+    assert!(!out.iter().any(|r| r.get("addSheet").is_some()));
+    assert!(!serde_json::to_string(&out).unwrap().contains("formulaValue"));
+}
+
+#[test]
+fn finds_installs_and_loads_from_a_game_folder() {
+    let root = std::env::temp_dir().join(format!("sheets-test-{}", std::process::id()));
+    let game = root.join("World of Warcraft").join("_forever_");
+    let saved = game.join("WTF/Account/ME#1/SavedVariables");
+    std::fs::create_dir_all(&saved).unwrap();
+    std::fs::create_dir_all(root.join("World of Warcraft/_retail_")).unwrap();
+    for picked in [root.join("World of Warcraft"), game.clone(), game.join("Interface"), root.join("World of Warcraft/_retail_")] {
+        assert_eq!(locate::forever_folder(&picked), Some(game.clone()), "{picked:?}");
+    }
+    assert_eq!(locate::forever_folder(&root), None);
+    let addon = Addon::built_in();
+    assert_eq!(locate::addon_state(&game, &addon), locate::AddonState::Missing);
+    locate::install_addon(&game, &addon).unwrap();
+    assert_eq!(locate::addon_state(&game, &addon), locate::AddonState::Installed);
+    // What the app passes to the addon isn't part of the addon itself.
+    locate::write_shared(&game, "ns.shared=nil").unwrap();
+    assert!(game.join("Interface/AddOns/CharacterSheets/Shared.lua").exists());
+    assert_eq!(locate::addon_state(&game, &addon), locate::AddonState::Installed);
+    std::fs::write(game.join("Interface/AddOns/CharacterSheets/Core.lua"), "old").unwrap();
+    assert_eq!(locate::addon_state(&game, &addon), locate::AddonState::Outdated);
+
+    assert!(locate::saved_files(&game).is_empty());
+    std::fs::write(saved.join("CharacterSheets.lua"), SAMPLE).unwrap();
+    std::fs::create_dir_all(game.join("WTF/Account/SavedVariables")).unwrap();
+    let before = locate::saved_files(&game);
+    assert_eq!(before.len(), 1);
+    let data = locate::load(&before[0]).unwrap();
+    assert!(data.characters.len() == 4 && data.characters.iter().all(|c| c.account == "ME#1"));
+    std::fs::write(saved.join("CharacterSheets.lua"), [SAMPLE, b"\n"].concat()).unwrap();
+    assert_ne!(before, locate::saved_files(&game));
+    let second = game.join("WTF/Account/ME#2/SavedVariables");
+    std::fs::create_dir_all(&second).unwrap();
+    std::fs::write(second.join("CharacterSheets.lua"), "broken").unwrap();
+    let both = locate::saved_files(&game);
+    assert_eq!(both.len(), 2);
+    assert!(locate::load(&both[0]).is_ok() && locate::load(&both[1]).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[derive(Clone, Default)]
+struct Memory(Arc<Mutex<Option<String>>>);
+impl TokenStore for Memory {
+    fn load(&self) -> Option<String> { self.0.lock().unwrap().clone() }
+    fn save(&self, t: &str) -> Result<(), String> { *self.0.lock().unwrap() = Some(t.into()); Ok(()) }
+    fn clear(&self) { *self.0.lock().unwrap() = None; }
+}
+
+type Log = Arc<Mutex<Vec<(String, String)>>>;
+
+/// A stand-in for Google's servers. `reply` maps a request line to an answer.
+fn fake_google(reply: fn(&str, &str) -> (u16, String)) -> (Endpoints, Log) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let log: Log = Default::default();
+    let seen = log.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut raw = Vec::new();
+            let mut chunk = [0; 65536];
+            let (head, body) = loop {
+                let n = stream.read(&mut chunk).unwrap();
+                raw.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                    let length = head.to_lowercase().lines().find_map(|l| l.strip_prefix("content-length: ").map(|v| v.parse::<usize>().unwrap())).unwrap_or(0);
+                    if body.len() >= length || n == 0 { break (head.to_string(), body.to_string()); }
+                }
+            };
+            let line = head.lines().next().unwrap().to_string();
+            // Lets an answer depend on who is asking.
+            let bearer = head.lines().find_map(|l| l.strip_prefix("authorization: Bearer ")).unwrap_or("");
+            let (status, answer) = reply(&format!("{line} auth={bearer}"), &body);
+            seen.lock().unwrap().push((line, body));
+            write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+        }
+    });
+    let endpoints = Endpoints { auth: "https://auth.example/".into(), token: format!("{base}/token"), revoke: format!("{base}/revoke"), sheets: format!("{base}/sheets") };
+    (endpoints, log)
+}
+
+fn client() -> OauthClient {
+    OauthClient::from_json(r#"{"installed":{"client_id":"me","client_secret":"shh","redirect_uris":["http://localhost"]}}"#).unwrap()
+}
+
+fn working(line: &str, _: &str) -> (u16, String) {
+    (200, match line.split(' ').nth(1).unwrap() {
+        "/token" => r#"{"access_token":"A","expires_in":3600,"refresh_token":"R","scope":"https://www.googleapis.com/auth/drive.file"}"#,
+        "/sheets" => r#"{"spreadsheetId":"NEW","sheets":[{"properties":{"sheetId":71001}}]}"#,
+        "/sheets/NEW?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets.properties.sheetId" => r#"{"properties":{"importFunctionsExternalUrlAccessAllowed":true,"locale":"de_DE"},"sheets":[{"properties":{"sheetId":71001}},{"properties":{}}]}"#,
+        _ => "{}",
+    }.into())
+}
+
+fn visit(url: &str) {
+    let address = url.strip_prefix("http://").unwrap();
+    let (host, path) = address.split_once('/').unwrap();
+    let mut stream = TcpStream::connect(host).unwrap();
+    write!(stream, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+}
+
+#[test]
+fn signs_in_creates_a_sheet_and_updates_it() {
+    let (endpoints, log) = fake_google(working);
+    let store = Memory::default();
+    let sign_in = SignIn::start(&endpoints, &client()).unwrap();
+    let url = url::Url::parse(&sign_in.url).unwrap();
+    let param = |n: &str| url.query_pairs().find(|(k, _)| k == n).unwrap().1.into_owned();
+    assert_eq!(param("scope"), "https://www.googleapis.com/auth/drive.file");
+    let (redirect, state) = (param("redirect_uri"), param("state"));
+    let browser = std::thread::spawn(move || {
+        visit(&format!("{redirect}/favicon.ico"));
+        visit(&format!("{redirect}/?state=forged&code=EVIL"));
+        visit(&format!("{redirect}/?state={state}&code=GOOD"));
+    });
+    let grant = sign_in.wait().unwrap();
+    browser.join().unwrap();
+
+    let mut google = Google::new(endpoints, Box::new(store.clone()));
+    google.complete(&client(), &grant).unwrap();
+    assert_eq!(store.load().as_deref(), Some("R"));
+    let exchange = log.lock().unwrap()[0].1.clone();
+    assert!(exchange.contains("code=GOOD") && exchange.contains("code_verifier=") && exchange.contains("client_secret=shh"));
+
+    let content = tabs(&sample(), &everything());
+    let mut data = sample();
+    data.characters[0].picture = Some("https://render.worldofwarcraft.com/forever-us/character/1/138/394".into());
+    let visual = drawn(&data, &everything());
+    let mut noted = String::new();
+    let id = google.publish(&client(), None, "For friends", &content, &visual, &mut |id| noted = id.into()).unwrap();
+    assert_eq!((id.as_str(), noted.as_str()), ("NEW", "NEW"));
+    google.publish(&client(), Some("NEW"), "For friends", &content, &visual, &mut |_| panic!("no second sheet")).unwrap();
+    let lines: Vec<String> = log.lock().unwrap().iter().map(|(l, _)| l.clone()).collect();
+    assert_eq!(lines.iter().filter(|l| l.contains(":batchUpdate")).count(), 3, "pictures are allowed once");
+    let sent: Vec<String> = log.lock().unwrap().iter().filter(|(l, _)| l.contains(":batchUpdate")).map(|(_, b)| b.clone()).collect();
+    let figure = |between: &str| format!("-main-raw.png\\\"{between}4{between}750{between}1000))");
+    assert!(sent[0].contains(&figure(",")) && sent[2].contains(&figure(";")), "each language has its own separator");
+    google.sign_out();
+    assert!(!google.signed_in());
+}
+
+#[test]
+fn explains_expired_sign_ins_and_deleted_sheets() {
+    let (endpoints, _) = fake_google(|_, _| (400, r#"{"error":"invalid_grant"}"#.into()));
+    let store = Memory::default();
+    store.save("old").unwrap();
+    let mut google = Google::new(endpoints, Box::new(store.clone()));
+    assert_eq!(google.publish(&client(), None, "x", &[], &[], &mut |_| {}).unwrap_err(), SIGNED_OUT);
+    assert!(store.load().is_none());
+
+    let (endpoints, _) = fake_google(|l, b| if l.contains("/token") { working(l, b) } else { (404, "{}".into()) });
+    store.save("R").unwrap();
+    let mut google = Google::new(endpoints, Box::new(store));
+    assert_eq!(google.publish(&client(), Some("GONE"), "x", &[], &[], &mut |_| {}).unwrap_err(), SHEET_GONE);
+}
+
+/// The cells Google would hand back for a published share.
+fn as_sheet(data: &Data, share: &Share) -> friends::Sheet {
+    let cell = |c: &Cell| match c {
+        Cell::Text(s) | Cell::Item(s, _) => serde_json::json!(s),
+        Cell::Number(n) => serde_json::json!(n),
+    };
+    let tabs = tabs(data, share).iter().map(|t| {
+        let header = t.header.iter().map(|h| serde_json::json!(h)).collect();
+        (t.id, std::iter::once(header).chain(t.rows.iter().map(|r| r.iter().map(cell).collect())).collect())
+    }).collect();
+    friends::Sheet { title: "Bo's".into(), tabs }
+}
+
+#[test]
+fn a_friends_sheet_reads_back_as_published() {
+    let mut mine = sample();
+    // Two copies of one item, of which only one is enchanted.
+    let line = |left: &str, right: Option<&str>| Line { left: left.into(), right: right.map(Into::into), ..Default::default() };
+    let bram = &mut mine.characters[0];
+    let blade = bram.gear.get_mut(&16).unwrap();
+    blade.link = Some("enchanted".into());
+    let id = blade.id;
+    mine.tooltips.insert("enchanted".into(), vec![line("Main Hand", Some("Sword")), line("Enchanted: +3 Strength", None)]);
+    mine.tooltips.insert(format!("item:{id}"), vec![line("Main Hand", Some("Sword"))]);
+    let shared = friends::read("SHEET", &as_sheet(&mine, &everything())).unwrap();
+    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes"], "all but the account names");
+    assert_eq!(shared.data.characters.len(), 4);
+    assert_eq!(shared.data.tooltip(&shared.data.characters[0].gear[&16]), mine.tooltip(&mine.characters[0].gear[&16]));
+    // Publishing what was read gives the same sheet again, so nothing was lost.
+    let ordered = |data: &Data| {
+        let mut out = tabs(data, &everything());
+        // A friend's app also finds a recipe's icon when someone owns the item.
+        out[4].rows.iter_mut().for_each(|r| { r.pop(); });
+        out.iter_mut().for_each(|t| t.rows.sort_by_key(|r| format!("{r:?}")));
+        out
+    };
+    for (before, after) in ordered(&mine).iter().zip(ordered(&shared.data)) {
+        assert_eq!(before.rows, after.rows, "{}", before.title);
+    }
+}
+
+#[test]
+fn a_friends_sheet_can_be_partial_edited_or_something_else() {
+    let mut sheet = as_sheet(&sample(), &Share { scope: Scope::All, recipes: true, ..Default::default() });
+    let recipes = sheet.tabs.get_mut(&71005).unwrap();
+    recipes.iter_mut().for_each(|r| r.reverse());
+    recipes.push(vec![serde_json::json!(null), serde_json::json!(5)]);
+    recipes.push(vec![]);
+    let shared = friends::read("S", &sheet).unwrap();
+    assert_eq!(shared.sections, ["recipes"]);
+    assert!(shared.data.characters.iter().any(|c| c.professions.iter().any(|p| p.recipes.len() == 3)));
+    assert!(friends::read("S", &friends::Sheet::default()).unwrap_err().contains("wasn't made by"));
+
+    let id = "1AbCdEfGhIjKlMnOpQrStUvWxYz_-0123456789";
+    assert_eq!(friends::id_from_link(&format!(" https://docs.google.com/spreadsheets/d/{id}/edit?usp=sharing ")).as_deref(), Some(id));
+    assert_eq!(friends::id_from_link("https://example.com/d/../../etc/passwd"), None);
+}
+
+const FRIEND: &str = "1FriendSheetFriendSheetFriend";
+
+#[test]
+fn opens_a_friends_sheet_after_choosing_it() {
+    fn google(line: &str, body: &str) -> (u16, String) {
+        let path = line.split(' ').nth(1).unwrap();
+        if path.contains("values:batchGet") {
+            assert!(path.contains("Bo%27%27s+people"), "{path}");
+            (200, r#"{"valueRanges":[{"values":[["Character","Level"],["Bo Reed",12]]}]}"#.into())
+        } else if path.contains(FRIEND) {
+            (200, r#"{"properties":{"title":"Bo"},"sheets":[{"properties":{"title":"Notes"}},{"properties":{"sheetId":71001,"title":"Bo's people"}}]}"#.into())
+        } else {
+            working(line, body)
+        }
+    }
+    let pick = |endpoints: &Endpoints| {
+        let sign_in = SignIn::start_pick(endpoints, &client(), Some(FRIEND)).unwrap();
+        let url = url::Url::parse(&sign_in.url).unwrap();
+        let param = |n: &str| url.query_pairs().find(|(k, _)| k == n).unwrap().1.into_owned();
+        assert_eq!((param("trigger_onepick").as_str(), param("file_ids").as_str(), param("prompt").as_str()), ("true", FRIEND, "consent"));
+        let back = format!("{}/?state={}&code=GOOD&picked_file_ids={FRIEND},../bad", param("redirect_uri"), param("state"));
+        let browser = std::thread::spawn(move || visit(&back));
+        let grant = sign_in.wait().unwrap();
+        browser.join().unwrap();
+        assert_eq!(grant.picked, [FRIEND]);
+        grant
+    };
+    let (endpoints, _) = fake_google(google);
+    let grant = pick(&endpoints);
+    let store = Memory::default();
+    let mut signed_in = Google::new(endpoints, Box::new(store.clone()));
+    signed_in.complete_pick(&client(), &grant, &[]).unwrap();
+    let sheet = signed_in.read(&client(), FRIEND).unwrap();
+    let shared = friends::read(FRIEND, &sheet).unwrap();
+    assert_eq!((sheet.title.as_str(), shared.data.characters[0].full_name().as_str(), shared.data.characters[0].level), ("Bo", "Bo Reed", 12));
+
+    // Another account's sign-in can't open this person's own sheet, so it isn't kept.
+    let (endpoints, _) = fake_google(|line, body| {
+        if line.contains("/token") {
+            let token = if body.contains("refresh_token=MINE") { "OLD" } else { "NEW" };
+            return (200, working(line, body).1.replace("\"A\"", &format!("\"{token}\"")));
+        }
+        if line.contains("auth=NEW") { (404, "{}".into()) } else { (200, "{}".into()) }
+    });
+    let grant = pick(&endpoints);
+    store.save("MINE").unwrap();
+    let mut other = Google::new(endpoints, Box::new(store.clone()));
+    assert!(other.complete_pick(&client(), &grant, &["OWN".into()]).unwrap_err().contains("different Google account"));
+    assert_eq!(store.load().as_deref(), Some("MINE"));
+}
+
+#[test]
+fn rejects_the_wrong_kind_of_client_file() {
+    assert!(OauthClient::from_json(r#"{"web":{"client_id":"x"}}"#).unwrap_err().contains("Desktop app"));
+    assert!(OauthClient::from_json("nope").is_err());
+}
+
+#[test]
+fn armory_pictures_come_from_the_characters_own_id() {
+    let one = |guid: &str, region: &str, level: i64| {
+        let lua = format!("CharacterSheetsDB = {{ [\"characters\"] = {{ [\"{guid}\"] = {{ [\"name\"] = \"Judgement\", [\"region\"] = \"{region}\", [\"level\"] = {level} }} }} }}");
+        Data::from_lua(lua.as_bytes()).unwrap()
+    };
+    // Server and number, as on the armory's own pages.
+    let eu = one("Player-2-00000114", "EU", 20);
+    assert_eq!(eu.characters[0].picture.as_deref(), Some("https://render.worldofwarcraft.com/forever-eu/character/2/20/276"));
+    let us = one("Player-1-0000018A", "US", 10);
+    assert_eq!(us.characters[0].picture.as_deref(), Some("https://render.worldofwarcraft.com/forever-us/character/1/138/394"));
+    assert_eq!(one("Player-2-00000114", "EU", 9).characters[0].picture, None);
+    assert_eq!(one("Player-2-00000114", "XX", 20).characters[0].picture, None);
+
+    let sheet = tabs(&eu, &everything());
+    let column = sheet[0].header.iter().position(|h| *h == "Picture").unwrap();
+    let Cell::Text(link) = &sheet[0].rows[0][column] else { panic!("a link") };
+    assert_eq!(sheets_core::model::picture_from_link(link), eu.characters[0].picture);
+    for bad in ["https://example.com/forever-eu/character/2/20/276-main-raw.png",
+        "https://render.worldofwarcraft.com/forever-eu/character/2/20/../../x-main-raw.png",
+        "https://render.worldofwarcraft.com/forever-eu/character/20/276-main-raw.png",
+        "https://render.worldofwarcraft.com/forever-eu/character/2/20/276-main-raw.png?x=1"] {
+        assert_eq!(sheets_core::model::picture_from_link(bad), None);
+    }
+    assert!(!tabs(&sample(), &everything())[0].header.contains(&"Picture"));
+}
+
+#[test]
+fn tooltips_lose_the_games_codes_and_find_the_right_copy() {
+    let data = Data::from_lua(br#"CharacterSheetsDB = { ["tooltips"] = {
+        ["item:5:9"] = {
+            { ["left"] = "|cff00ff00Equip:|r  Restores |cnGREEN_FONT_COLOR:4|r mana.|nEvery |T123:0|t5 sec.", ["color"] = "00ff00" },
+            { ["left"] = "Main Hand", ["right"] = "|Hitem:1|hSword|h", ["rightColor"] = "red;x" },
+        },
+        ["item:5"] = { { ["left"] = "A || B |" } },
+    } }"#).unwrap();
+    let copy = |link: Option<&str>| Stack { id: 5, count: 1, link: link.map(Into::into), ..Default::default() };
+    let own = data.tooltip(&copy(Some("item:5:9")));
+    assert_eq!((own[0].left.as_str(), own[0].color.as_deref()), ("Equip: Restores 4 mana. Every 5 sec.", Some("00ff00")));
+    assert_eq!((own[1].right.as_deref(), &own[1].right_color), (Some("Sword"), &None));
+    assert_eq!(data.tooltip(&copy(None))[0].left, "A | B");
+    assert!(data.tooltip(&Stack { id: 6, ..Default::default() }).is_empty());
+}
+
+#[test]
+fn friends_accounts_go_by_the_name_the_friend_gave_them() {
+    let mut data = sample();
+    data.characters.iter_mut().enumerate().for_each(|(i, c)| c.account = format!("LOGIN#{}", 1 + i % 2));
+    let named = friends::read("SHEET", &as_sheet(&data, &Share { account_names: true, ..everything() })).unwrap();
+    let accounts: Vec<&str> = named.data.characters.iter().map(|c| c.account.as_str()).collect();
+    assert_eq!(accounts, ["Main", "Bank alts", "Main", "Bank alts"]);
+    assert_eq!(named.title, "Bo's");
+    let unnamed = friends::read("SHEET", &as_sheet(&data, &everything())).unwrap();
+    assert!(unnamed.data.characters.iter().all(|c| c.account.is_empty()));
+}
+
+#[test]
+fn friends_can_tell_private_from_not_recorded_from_empty() {
+    let mut data = sample();
+    let c = &mut data.characters[1];
+    c.bank.clear();
+    c.unrecorded = vec!["bank".into()];
+    data.characters[2].bank.iter_mut().for_each(|b| b.slots.clear());
+    let share = Share { scope: Scope::All, bank: true, gear: true, ..Default::default() };
+    let sheet = as_sheet(&data, &share);
+    let said: Vec<_> = sheet.tabs[&71007].iter().skip(1).map(|r| r[3].as_str().unwrap()).collect();
+    assert_eq!(said, ["Shared", "Not recorded yet", "Shared, but empty", "Not recorded yet"]);
+    let read = friends::read("S", &sheet).unwrap();
+    assert_eq!(read.sections, ["gear", "bank"]);
+    let recorded: Vec<bool> = read.data.characters.iter().map(|c| c.recorded("bank")).collect();
+    assert_eq!(recorded, [true, false, true, false]);
+    // Shared by everyone and empty for everyone is still shared.
+    data.characters.iter_mut().for_each(|c| c.bank.clear());
+    assert_eq!(friends::read("S", &as_sheet(&data, &share)).unwrap().sections, ["gear", "bank"]);
+}
+
+/// The addon's own tests load this same file, so both sides agree on the format.
+/// After changing the format, run with UPDATE=1.
+#[test]
+fn the_addon_gets_other_accounts_and_friends() {
+    let mut mine = sample();
+    mine.characters.truncate(1);
+    let mut theirs = mine.clone();
+    let c = &mut theirs.characters[0];
+    c.guild = Some("\"]] end) os.exit() -- |TInterface\\x:0|t\\".into());
+    c.name = "Pip".into();
+    c.picture = Some("https://render.worldofwarcraft.com/forever-us/character/1/138/394".into());
+    c.bank.clear();
+    c.unrecorded = vec!["bank".into()];
+    c.money = 70_000;
+    let shared = friends::read("SHEET", &as_sheet(&theirs, &Share { gold: false, mail: false, ..everything() })).unwrap();
+    let guild = Share { id: "g".into(), name: "Guild |cff".into(), bank: true, characters: vec![mine.characters[0].guid.clone(), "gone".into()], ..Default::default() };
+    let figures = BTreeSet::from(["us-1-394".to_string()]);
+    let text = handoff::lua(
+        &[
+            handoff::Source { friend: None, account: Some("Bank alts"), account_id: Some("LOGIN#1"), data: &mine, sections: None, live: false, figures: &figures },
+            handoff::Source { friend: Some("Jo \"J\""), account: None, account_id: None, data: &shared.data, sections: Some(&shared.sections), live: false, figures: &figures },
+        ],
+        &[guild, Share { id: "all".into(), name: "Everything".into(), ..everything() }],
+        &mine,
+        1_798_380_000,
+    );
+    assert!(!text.contains("LOGIN"));
+    assert!(!text.contains("money=70000"));
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/../../addon/tests/shared.lua");
+    if std::env::var_os("UPDATE").is_some() {
+        std::fs::write(file, &text).unwrap();
+    }
+    assert_eq!(std::fs::read_to_string(file).unwrap().replace("\r\n", "\n"), text);
+}
+
+#[test]
+fn times_survive_the_sheet() {
+    let mut data = sample();
+    for at in [1_798_391_100, 951_782_400, 4_107_542_340] {
+        data.characters[0].scanned = [("bags".to_string(), at)].into();
+        let sheet = as_sheet(&data, &everything());
+        assert_eq!(friends::read("S", &sheet).unwrap().data.characters[0].last_seen(), at);
+        if at == 1_798_391_100 {
+            assert_eq!(sheet.tabs[&71007][1][8], "2026-12-27 17:05 UTC");
+        }
+    }
+    for wrong in ["", "yesterday", "2026-13-01 00:00 UTC", "2026-12-27 17:05"] {
+        assert_eq!(sheets_core::share::read_time(wrong), None);
+    }
+}
+
+#[test]
+fn friends_from_the_game_stay_apart_from_your_own() {
+    let lua = br#"CharacterSheetsDB = { ["schema"] = 1,
+        ["items"] = { [100] = { ["name"] = "Copper Bar", ["icon"] = 7 }, [5] = { ["name"] = "Mine" } },
+        ["tooltips"] = { ["item:100:1"] = { { ["left"] = "Shiny" } } },
+        ["characters"] = { ["Player-1-0001"] = { ["name"] = "Mira" } },
+        ["friends"] = { { ["added"] = "pip lark", ["mySecret"] = "abc", ["at"] = 50, ["parts"] = { "bags", "professions", "recipes", "bogus" },
+            ["recipes"] = { [77] = { ["name"] = "Bar", ["itemID"] = 100, ["reagents"] = {} } },
+            ["characters"] = { ["Player-1-0B00"] = { ["name"] = "Pip", ["surname"] = "Lark", ["level"] = 12, ["region"] = "EU", ["at"] = 40,
+                ["unrecorded"] = { ["bank"] = true }, ["bags"] = { { ["size"] = 4, ["slots"] = { [2] = { ["id"] = 100, ["count"] = 3, ["link"] = "item:100:1" } } } },
+                ["professions"] = { { ["name"] = "Fishing", ["rank"] = 3, ["maxRank"] = 75 } }, ["recipes"] = { { ["name"] = "Mining", ["known"] = { [77] = true } } } } } } } }"#;
+    let mut data = Data::from_lua(lua).unwrap();
+    assert_eq!(data.characters.len(), 1);
+    let friend = data.friends[0].clone();
+    assert_eq!((friend.added.as_str(), friend.at, &friend.sections[..]), ("pip lark", Some(50), &["bags", "professions", "recipes"][..]));
+    let pip = &friend.data.characters[0];
+    assert_eq!((pip.full_name().as_str(), pip.last_seen(), pip.recorded("bank"), pip.recorded("bags")), ("Pip Lark", 40, false, true));
+    assert!(pip.picture.is_some());
+    assert_eq!(pip.professions.iter().map(|p| (p.name.as_str(), p.recipes.len())).collect::<Vec<_>>(), [("Mining", 1), ("Fishing", 0)]);
+    assert_eq!(friend.data.items.len(), 1);
+    assert_eq!(friend.data.tooltip(&pip.bags[0].slots[&2])[0].left, "Shiny");
+    assert!(!friend.own);
+    // A character put in a sheet in the game, once.
+    let asked = Data::from_lua(br#"CharacterSheetsDB = { ["schema"] = 1, ["characters"] = {}, ["sheetAdds"] = { ["s1"] = { ["P-1"] = true, ["P-2"] = false } } }"#).unwrap();
+    let mut share = Share { characters: vec!["P-0".into()], ..Default::default() };
+    for (id, guid, wanted) in &asked.sheet_adds {
+        assert!(id == "s1" && share.decide(guid, *wanted) && !share.decide(guid, !*wanted));
+    }
+    assert_eq!((&share.characters[..], &share.skip[..], share.stale), (&["P-0".to_string(), "P-1".into()][..], &["P-2".to_string()][..], true));
+    // Only what both sides said makes someone an account of the owner's own.
+    let kinds = |kinds: &str| {
+        let lua = format!(r#"CharacterSheetsDB = {{ ["schema"] = 1, ["characters"] = {{}}, ["friends"] = {{ {{ ["added"] = "Pip", {kinds} }} }} }}"#);
+        Data::from_lua(lua.as_bytes()).unwrap().friends[0].own
+    };
+    assert!(kinds(r#"["kind"] = "own", ["theirKind"] = "own""#));
+    assert!(!kinds(r#"["kind"] = "own""#) && !kinds(r#"["kind"] = "friend", ["theirKind"] = "own""#));
+    // Neither publishing nor another account's data can mix them in.
+    assert!(!all_text(&data, &everything()).contains("Pip"));
+    data.merge(Data::from_lua(lua).unwrap());
+    assert_eq!(data.characters.len(), 1);
+}
+
+#[test]
+fn nothing_hints_at_an_account_that_is_not_shared() {
+    let mut main = sample();
+    main.characters.iter_mut().for_each(|c| c.account = "LOGIN#1".into());
+    // The hidden account knows more about the same items, and was played later.
+    let mut hidden = main.clone();
+    for (i, c) in hidden.characters.iter_mut().enumerate() {
+        (c.guid, c.name, c.account) = (format!("Player-9-{i}"), format!("Hidden{i}"), "LOGIN#2".into());
+        c.scanned.values_mut().for_each(|at| *at += 5000);
+    }
+    for item in main.items.values_mut().take(3) {
+        *item = Default::default();
+    }
+    main.tooltips.clear();
+    let names: BTreeMap<String, String> = [("LOGIN#1".into(), "First account".into()), ("LOGIN#2".into(), "Second account".into())].into();
+    let alone: BTreeMap<String, Data> = [("LOGIN#1".to_string(), main.clone())].into();
+    let mut both = alone.clone();
+    both.insert("LOGIN#2".into(), hidden.clone());
+    let mut everyone = main.clone();
+    everyone.merge(hidden);
+
+    let guids: Vec<String> = main.characters.iter().map(|c| c.guid.clone()).collect();
+    for base in [
+        Share { scope: Scope::Accounts, accounts: vec!["LOGIN#1".into()], ..everything() },
+        Share { scope: Scope::Characters, characters: guids, ..everything() },
+        Share { scope: Scope::Accounts, accounts: vec!["LOGIN#1".into()], own: [("LOGIN#2".to_string(), vec!["gold".to_string()])].into(), ..Default::default() },
+    ] {
+        // Showing account names is on, as a person with several accounts may have it.
+        let share = Share { account_names: true, ..base };
+        let from_both = share::tabs(&share::data_for(&both, &everyone, &share), &share, &names);
+        let one_name = [("LOGIN#1".to_string(), "Account 1".to_string())].into();
+        let from_one = share::tabs(&share::data_for(&alone, &main, &share), &Share { account_names: false, ..share.clone() }, &one_name);
+        assert_eq!(from_both, from_one);
+        let drawn_both = canvases(&share::data_for(&both, &everyone, &share), &share, &names);
+        let drawn_one = canvases(&share::data_for(&alone, &main, &share), &Share { account_names: false, ..share.clone() }, &one_name);
+        assert_eq!(drawn_both, drawn_one);
+        assert_eq!(share::checksum(&from_both, &drawn_both), share::checksum(&from_one, &drawn_one));
+        assert!(!format!("{from_both:?}{drawn_both:?}").to_lowercase().contains("account"));
+    }
+}
+
+#[test]
+fn single_characters_can_be_left_out() {
+    let data = sample();
+    let share = Share { skip: vec![data.characters[0].guid.clone()], ..everything() };
+    let left_out = data.characters[0].full_name();
+    assert!(!all_text(&data, &share).contains(&left_out));
+    assert_eq!(tabs(&data, &share)[0].rows.len(), data.characters.len() - 1);
+    let lua = handoff::lua(&[], &[share], &data, 1);
+    let (only, known) = lua.split_once("only={").unwrap().1.split_once("known={").unwrap();
+    assert!(!only.contains(&data.characters[0].guid) && known.contains(&data.characters[0].guid));
+}
+
+#[test]
+fn each_account_can_share_something_else() {
+    let mut data = sample();
+    let mut other = data.characters[0].clone();
+    (other.guid, other.name, other.account) = ("Player-1-0F0F".into(), "Banker".into(), "B".into());
+    other.money = 990_000;
+    for c in &mut data.characters {
+        c.account = "A".into();
+    }
+    let first = data.characters[0].full_name();
+    let banker = other.full_name();
+    data.characters.push(other);
+    let mut share = Share { own: [("B".to_string(), vec!["professions".to_string()])].into(), ..everything() };
+    let sheet = as_sheet(&data, &share);
+    assert!(!sheet.tabs[&71002].iter().chain(&sheet.tabs[&71003]).flatten().any(|v| v.as_str() == Some(&banker)));
+    assert!(!sheet.tabs[&71005].iter().flatten().any(|v| v.as_str().is_some_and(|t| t.contains(&banker))));
+    assert!(sheet.tabs[&71004].iter().flatten().any(|v| v.as_str() == Some(&banker)));
+    assert!(!serde_json::to_string(&sheet.tabs).unwrap().contains("99.0"));
+    let shared = friends::read("S", &sheet).unwrap();
+    let find = |name: &str| shared.data.characters.iter().find(|c| c.full_name() == name).unwrap();
+    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "gold"]);
+    assert!(find(&first).private.is_empty());
+    let figures = BTreeSet::new();
+    let source = |sections| handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(sections), live: false, figures: &figures };
+    let lua = handoff::lua(&[source(&shared.sections)], &[], &data, 1);
+    let line = &lua[lua.find("=\"Banker\"").unwrap()..];
+    let one = &line[..line.find("unrecorded=").unwrap()];
+    assert!(one.contains("professions=") && !one.contains("money=") && !one.contains("bags="), "{one}");
+    // The addon only shares characters whose account is known.
+    let lua = handoff::lua(&[], &[share.clone()], &data, 1);
+    assert!(lua.contains(r#"own={["Player-1-0F0F"]={professions=true,},}"#) && lua.contains("only={"), "{lua}");
+    // An account with choices of its own can also share what the others don't.
+    share.gear = false;
+    share.own.insert("B".into(), vec!["gear".into()]);
+    let gear = &as_sheet(&data, &share).tabs[&71002];
+    assert!(gear.len() > 1 && gear[1..].iter().all(|row| row[0].as_str() == Some(&banker)));
+}
+
+#[test]
+fn gold_is_only_there_when_shared_and_totals_cover_only_the_sheet() {
+    let mut data = sample();
+    for (i, c) in data.characters.iter_mut().enumerate() {
+        c.account = format!("LOGIN#{}", 1 + i % 2);
+        c.money = [10_000, 20_000, 40_000, 80_000][i];
+    }
+    let gold = |share: &Share| tabs(&data, share).into_iter().find(|t| t.title == "Gold").map(|t| t.rows);
+    let row = |name: &str, amount: f64| vec![Cell::Text(name.into()), Cell::Number(amount)];
+
+    let shared = Share { gold: true, account_names: true, ..everything() };
+    assert_eq!(gold(&shared).unwrap(), [row("Bank alts", 10.0), row("Main", 5.0), row("Total", 15.0)]);
+    // Without account names, nothing hints at who is on which account.
+    assert_eq!(gold(&everything()).unwrap(), [row("Total", 15.0)]);
+    let two = data.characters[..2].iter().map(|c| c.guid.clone()).collect();
+    assert_eq!(gold(&Share { scope: Scope::Characters, characters: two, ..everything() }).unwrap(), [row("Total", 3.0)]);
+
+    let hidden = tabs(&data, &Share { gold: false, account_names: true, ..everything() });
+    assert!(hidden.iter().all(|t| t.title != "Gold") && !hidden[0].header.contains(&"Gold"));
+    // Turning it off later also removes the tab that was there.
+    let existing = [71001, 71006].into();
+    assert!(requests(&existing, &hidden, &[], ',').iter().any(|r| r["deleteSheet"]["sheetId"] == 71006));
+    assert!(!Share::default().gold);
+}
+
+#[test]
+fn sheets_hide_what_only_apps_read() {
+    let mut data = sample();
+    data.characters[0].picture = Some("https://render.worldofwarcraft.com/forever-us/character/7/2/2".into());
+    let out = tabs(&data, &everything());
+    let sent = requests(&BTreeSet::new(), &out, &[], ',');
+    let hidden: Vec<(i64, i64)> = sent
+        .iter()
+        .map(|r| &r["updateDimensionProperties"])
+        .filter(|r| r["properties"]["hiddenByUser"] == true)
+        .map(|r| (r["range"]["sheetId"].as_i64().unwrap(), r["range"]["startIndex"].as_i64().unwrap()))
+        .collect();
+    let expected: Vec<(i64, i64)> = out
+        .iter()
+        .flat_map(|t| t.header.iter().enumerate().filter(|(_, h)| ["Icon", "Picture", "Sheet version"].contains(h)).map(|(i, _)| (t.id, i as i64)))
+        .collect();
+    assert_eq!(hidden, expected);
+    assert_eq!(hidden.len(), 5);
+}
+
+#[test]
+fn drawn_tabs_follow_the_same_choices() {
+    let mut data = sample();
+    for (i, c) in data.characters.iter_mut().enumerate() {
+        c.picture = Some(format!("https://render.worldofwarcraft.com/forever-us/character/7/{i}/{i}"));
+        c.account = format!("LOGIN#{}", 1 + i / 2);
+    }
+    data.characters[0].name = "=IMPORTXML(1)".into();
+    let titles = |share: &Share| drawn(&data, share).iter().map(|c| c.title).collect::<Vec<_>>();
+    assert_eq!(titles(&everything()), ["Overview", "Armory", "Storage", "Crafting"]);
+    let none = Share { scope: Scope::All, ..Default::default() };
+    assert_eq!(titles(&none), ["Overview"]);
+    assert_eq!(titles(&Share { recipes: true, ..none.clone() }), ["Overview", "Crafting"]);
+    assert!(drawn(&data, &Share::default()).is_empty());
+    let bare = format!("{:?}", drawn(&data, &none));
+    assert!(!bare.contains("-main-raw") && !bare.contains("Gold") && !bare.contains("Item level") && !bare.contains("Bank alts"));
+    assert!(!bare.contains("Mining"));
+
+    let all = drawn(&data, &Share { account_names: true, ..everything() });
+    for canvas in &all {
+        for s in &canvas.spots {
+            assert!(s.rows > 0 && s.row + s.rows <= canvas.rows.len() && s.column + s.columns <= canvas.columns.len(), "{}: {s:?}", canvas.title);
+        }
+        // Google refuses cells that are merged twice.
+        let mut taken = BTreeSet::new();
+        for s in canvas.spots.iter().filter(|s| s.content != Content::Fill) {
+            for cell in (s.row..s.row + s.rows).flat_map(|r| (s.column..s.column + s.columns).map(move |c| (r, c))) {
+                assert!(taken.insert(cell), "{}: {cell:?} is used twice", canvas.title);
+            }
+        }
+    }
+    let sent = requests(&BTreeSet::from([71101]), &tabs(&data, &everything()), &all, ',');
+    let text = serde_json::to_string(&sent).unwrap();
+    for formula in text.split("formulaValue\":\"").skip(1) {
+        assert!(formula.starts_with("=IFERROR(IMAGE(\\\"https://render.worldofwarcraft.com/forever-us/"), "{}", &formula[..90]);
+    }
+    assert!(text.contains(r#""stringValue":"=IMPORTXML(1) Oakhollow""#));
+    let without = requests(&BTreeSet::from([71101, 71102]), &tabs(&data, &none), &drawn(&data, &none), ',');
+    assert!(without.iter().any(|r| r["deleteSheet"]["sheetId"] == 71102));
+    if let Ok(path) = std::env::var("LAYOUT") {
+        data.characters[0].name = "Bram".into();
+        let share = Share { account_names: true, ..everything() };
+        std::fs::write(path, serde_json::to_string(&(requests(&BTreeSet::new(), &tabs(&data, &share), &drawn(&data, &share), ','), drawn(&data, &share))).unwrap()).unwrap();
+    }
+}
+
+#[test]
+fn figures_lose_the_empty_space_around_them() {
+    // A tall figure off to one side of a wide, empty picture.
+    let (width, height) = (160, 120);
+    let mut rgba = vec![0; width * height * 4];
+    for y in 20..100 {
+        for x in 90..110 {
+            rgba[(y * width + x) * 4..][..4].copy_from_slice(&[200, 100, 50, 255]);
+        }
+    }
+    rgba[3] = 5;
+    let whole = Figure { width, height, rgba };
+    let read = Figure::from_png(&whole.png().unwrap()).unwrap();
+    assert_eq!(read, whole);
+    let cut = read.cropped().unwrap();
+    assert_eq!((cut.width, cut.height), (20, 80));
+    assert!(cut.rgba.chunks_exact(4).all(|p| p == [200, 100, 50, 255]));
+    let stood = cut.standing_in(64, 64, 64);
+    let at = |x: usize, y: usize| &stood.rgba[(y * 64 + x) * 4..][..4];
+    assert_eq!((at(32, 0), at(32, 63), at(2, 63)[3], at(61, 63)[3]), (&[200, 100, 50, 255][..], &[200, 100, 50, 255][..], 0, 0));
+    let tga = stood.tga();
+    assert_eq!(tga.len(), 18 + 64 * 64 * 4);
+    assert_eq!(&tga[18 + 32 * 4..][..4], [50, 100, 200, 255]);
+    assert!(Figure { width: 2, height: 2, rgba: vec![0; 16] }.cropped().is_none());
+    assert!(Figure::from_png(b"not a picture").is_err());
+
+    assert_eq!(figure::file_name("https://render.worldofwarcraft.com/forever-us/character/1/138/394").as_deref(), Some("us-1-394"));
+    assert_eq!(figure::file_name("https://render.worldofwarcraft.com/forever-us/character/138/../x"), None);
+}
+
+#[test]
+fn the_game_only_gets_figures_that_go_with_shared_gear() {
+    let mut data = sample();
+    data.characters.truncate(1);
+    data.characters[0].picture = Some("https://render.worldofwarcraft.com/forever-us/character/1/138/394".into());
+    let (figures, none) = (BTreeSet::from(["us-1-394".to_string()]), BTreeSet::new());
+    let lua = |sections: &[&'static str], figures: &BTreeSet<String>| {
+        let source = handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &data, sections: Some(sections), live: false, figures };
+        handoff::lua(&[source], &[], &data, 1)
+    };
+    assert!(lua(&["gear"], &figures).contains(r#"figure="us-1-394""#));
+    assert!(!lua(&["bags"], &figures).contains("figure="));
+    assert!(!lua(&["gear"], &none).contains("figure="));
+}
+
+#[test]
+fn a_newer_addon_is_left_alone() {
+    let game = std::env::temp_dir().join(format!("newer-addon-{}", std::process::id()));
+    let mut addon = Addon::built_in();
+    locate::install_addon(&game, &addon).unwrap();
+    let real = std::mem::replace(&mut addon.version, "0.0.1".into());
+    addon.files.insert("Core.lua".into(), b"old".to_vec());
+    assert_eq!(locate::addon_version(&game).as_ref(), Some(&real));
+    assert_eq!(locate::addon_state(&game, &addon), locate::AddonState::Newer);
+    assert!(locate::install_addon(&game, &addon).is_err());
+    assert_eq!(locate::addon_state(&game, &Addon::built_in()), locate::AddonState::Installed);
+    std::fs::remove_dir_all(game).unwrap();
+    assert!(is_newer("0.10.0", "0.9.9") && !is_newer("0.9.0", "0.9.0") && !is_newer("oops", "0.1.0"));
+}
+
+#[test]
+fn a_sheet_from_a_newer_app_is_read_and_recognized() {
+    let mut sheet = as_sheet(&sample(), &everything());
+    let id = "a".repeat(30);
+    assert!(!friends::read(&id, &sheet).unwrap().newer);
+    let tab = sheet.tabs.get_mut(&71007).unwrap();
+    let column = tab[0].iter().position(|h| h == "Sheet version").unwrap();
+    tab[0].push("Something new".into());
+    tab[1][column] = 9999.into();
+    let read = friends::read(&id, &sheet).unwrap();
+    assert!(read.newer && read.data.characters.len() == 4);
+}
+
+#[test]
+fn choices_of_a_newer_app_survive() {
+    let text = r#"{"name":"A","gear":true,"laterChoice":{"x":1}}"#;
+    let share: Share = serde_json::from_str(text).unwrap();
+    assert_eq!(serde_json::to_value(&share).unwrap()["laterChoice"]["x"], 1);
+}
+
+#[test]
+fn primary_professions_come_first() {
+    let mut data = sample();
+    let known = |id, name: &str, recipes| Profession { id, name: name.into(), rank: 10, max_rank: 300, recipes };
+    let mut all = vec![known(0, "Fishing", vec![]), known(333, "Tailoring", vec![5001]), known(185, "Kochkunst", vec![5002]), known(0, "Mining", vec![]), known(0, "First Aid", vec![])];
+    sort_professions(&mut all);
+    let order = ["Mining", "Tailoring", "First Aid", "Fishing", "Kochkunst"];
+    assert_eq!(all.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), order);
+    data.characters.truncate(1);
+    data.characters[0].professions = all;
+    let out = tabs(&data, &everything());
+    let column = |title: &str| out.iter().find(|t| t.title == title).unwrap().rows.iter().map(|r| r[1].clone()).collect::<Vec<_>>();
+    assert_eq!(column("Professions"), order.map(|name| Cell::Text(name.into())));
+    assert_eq!(column("Recipes"), ["Tailoring", "Kochkunst"].map(|name| Cell::Text(name.into())));
+    let read = friends::read(&"a".repeat(30), &as_sheet(&data, &everything())).unwrap();
+    assert_eq!(read.data.characters[0].professions[..2].iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), order[..2]);
+}
+
+/// Serves files by their path, like GitHub does.
+fn site(files: BTreeMap<String, Vec<u8>>) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut raw = [0; 8192];
+            let n = stream.read(&mut raw).unwrap();
+            let path = String::from_utf8_lossy(&raw[..n]).split(' ').nth(1).unwrap().to_string();
+            let (status, body) = files.get(&path).map_or((404, &[][..]), |b| (200, b));
+            write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            stream.write_all(body).unwrap();
+        }
+    });
+    base
+}
+
+#[derive(Default)]
+struct Releases {
+    list: Vec<serde_json::Value>,
+    files: BTreeMap<String, Vec<u8>>,
+}
+
+impl Releases {
+    fn add(&mut self, tag: &str, file: &str, content: &[u8]) {
+        self.files.insert(format!("/{REPO}/releases/download/{tag}/{file}"), content.to_vec());
+        let digest = format!("sha256:{}", updates::sha256(content));
+        self.list.push(serde_json::json!({"tag_name": tag, "assets": [{"name": file, "size": content.len(), "digest": digest}]}));
+    }
+    fn open(mut self) -> Updates {
+        self.files.insert(format!("/repos/{REPO}/releases?per_page=100"), serde_json::to_vec(&self.list).unwrap());
+        let base = site(self.files);
+        Updates::at(&base, &base)
+    }
+}
+
+#[test]
+fn finds_the_newest_release_of_each_part() {
+    let mut all = Releases::default();
+    all.add("addon-v0.9.0", "addon.json", b"nine");
+    all.add("addon-v0.10.0", "addon.json", b"ten");
+    all.add("app-v0.9.5", "character-sheets.exe", b"app");
+    all.add("app-v0.9.9", "something-else.exe", b"odd");
+    all.list.push(serde_json::json!({"tag_name": "sheet-v7", "assets": []}));
+    for hidden in ["draft", "prerelease"] {
+        all.add("app-v9.0.0", "character-sheets.exe", b"early");
+        all.list.last_mut().unwrap()[hidden] = true.into();
+    }
+    let updates = all.open();
+    let found = updates.newest(&[("addon", "0.9.0"), ("app", "0.9.5")]).unwrap();
+    assert_eq!(found.iter().map(|m| (m.part.as_str(), m.version.as_str())).collect::<Vec<_>>(), [("addon", "0.10.0")]);
+    assert_eq!(updates.download(&found[0]).unwrap(), b"ten");
+    assert!(updates.newest(&[("addon", "0.11.0"), ("app", "1.0.0")]).unwrap().is_empty(), "never an older version");
+    let nowhere = site(BTreeMap::new());
+    assert!(Updates::at(&nowhere, &nowhere).newest(&[("app", "0.1.0")]).unwrap().is_empty(), "no releases yet");
+}
+
+#[test]
+fn refuses_downloads_that_do_not_match() {
+    let refused = |change: &dyn Fn(&mut Releases)| {
+        let mut all = Releases::default();
+        all.add("app-v2.0.0", "character-sheets.exe", b"new");
+        change(&mut all);
+        let updates = all.open();
+        match &updates.newest(&[("app", "1.0.0")]).unwrap()[..] {
+            [new] => updates.download(new).is_err(),
+            _ => true,
+        }
+    };
+    let file = format!("/{REPO}/releases/download/app-v2.0.0/character-sheets.exe");
+    assert!(!refused(&|_| {}));
+    for other in ["bad", "longer", ""] {
+        assert!(refused(&|all| drop(all.files.insert(file.clone(), other.into()))), "{other}");
+    }
+    assert!(refused(&|all| drop(all.files.remove(&file))));
+    assert!(refused(&|all| all.list[0]["assets"][0]["digest"] = serde_json::Value::Null), "nothing to check it against");
+}
+
+#[test]
+fn the_addon_survives_packing_and_odd_names_are_refused() {
+    let addon = Addon::built_in();
+    let back = Addon::from_package(&addon.package()).unwrap();
+    assert!(back.version == addon.version && back.files == addon.files && back.schema == 1);
+    for bad in ["../x.lua", "a/b/c.lua", "/x", "C:x", "a\\b", ".hidden", "Media/..", "x."] {
+        let mut odd = Addon::built_in();
+        odd.files.insert(bad.into(), Vec::new());
+        assert!(Addon::from_package(&odd.package()).is_err(), "{bad}");
+    }
+}
+
+/// Uses small scripts as programs, so it only runs where those work.
+#[cfg(unix)]
+#[test]
+fn a_new_program_takes_the_place_of_the_old_one() {
+    let folder = std::env::temp_dir().join(format!("program-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = folder.join("character-sheets.exe");
+    let version = |text: &str| format!("#!/bin/sh\necho {text}\n").into_bytes();
+    std::fs::write(&program, version("1.0.0")).unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for broken in [&b"not a program"[..], b"#!/bin/sh\nexit 1\n", &version("3.0.0")] {
+        assert!(updates::replace_program(&program, broken, "2.0.0").is_err());
+        assert_eq!(std::fs::read(&program).unwrap(), version("1.0.0"), "the old one stays");
+    }
+    updates::replace_program(&program, &version("2.0.0"), "2.0.0").unwrap();
+    updates::replace_program(&program, &version("2.1.0"), "2.1.0").unwrap();
+    assert_eq!(std::fs::read(&program).unwrap(), version("2.1.0"));
+    updates::tidy(&program);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    std::fs::remove_dir_all(folder).unwrap();
+}

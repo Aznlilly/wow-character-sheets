@@ -1,0 +1,242 @@
+//! Writes other WoW accounts and friends as a Lua file the addon loads, so they
+//! show up in the game too. Friends' sheets are other people's text, so every
+//! string is escaped and nothing from them can become code.
+use crate::figure;
+use crate::model::{Character, Container, Data, Stack, PARTS};
+use crate::share::{Scope, Share};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+/// Characters that came from one place: a WoW account or a friend's sheet.
+pub struct Source<'a> {
+    /// What the person calls this friend. None for their own accounts.
+    pub friend: Option<&'a str>,
+    /// The name the person gave the account. Never its folder name.
+    pub account: Option<&'a str>,
+    /// The account's folder name, to tell accounts apart. Only a checksum is written.
+    pub account_id: Option<&'a str>,
+    pub data: &'a Data,
+    /// What a friend shares. None means everything.
+    pub sections: Option<&'a [&'static str]>,
+    /// Sent by the friend's addon to another of the person's accounts.
+    pub live: bool,
+    /// Whole-body pictures that are in the addon's folder, by file name.
+    pub figures: &'a BTreeSet<String>,
+}
+
+/// A Lua string. Vertical bars are doubled, because the game would otherwise
+/// read colors, links and pictures out of them.
+fn quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            '|' => out.push_str("||"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// A table that leaves out what isn't there.
+#[derive(Default)]
+struct Table(String);
+
+impl Table {
+    fn raw(&mut self, key: &str, value: &str) -> &mut Self {
+        let _ = write!(self.0, "{key}={value},");
+        self
+    }
+    fn text(&mut self, key: &str, value: Option<&str>) -> &mut Self {
+        match value.filter(|v| !v.is_empty()) {
+            Some(v) => self.raw(key, &quoted(v)),
+            None => self,
+        }
+    }
+    fn number(&mut self, key: &str, value: Option<i64>) -> &mut Self {
+        match value {
+            Some(v) => self.raw(key, &v.to_string()),
+            None => self,
+        }
+    }
+    fn end(&self) -> String {
+        format!("{{{}}}", self.0)
+    }
+}
+
+fn list(values: impl Iterator<Item = String>) -> String {
+    format!("{{{}}}", values.map(|v| v + ",").collect::<String>())
+}
+
+fn numbered<'a, T: 'a>(values: impl Iterator<Item = (&'a i64, T)>, show: impl Fn(T) -> String) -> String {
+    list(values.map(|(id, v)| format!("[{id}]={}", show(v))))
+}
+
+fn stack(s: &Stack) -> String {
+    let mut t = Table::default();
+    t.number("id", Some(s.id)).number("count", Some(s.count)).text("link", s.link.as_deref()).text("name", s.name.as_deref());
+    t.end()
+}
+
+fn containers(bags: &[Container]) -> String {
+    list(bags.iter().map(|b| format!("{{size={},slots={}}}", b.size, numbered(b.slots.iter(), stack))))
+}
+
+fn character(c: &Character, source: &Source) -> String {
+    let shares = |part: &str| source.sections.is_none_or(|s| s.contains(&part)) && !c.private.iter().any(|p| p == part);
+    let has = |part: &str| shares(part) && c.recorded(part);
+    let mut t = Table::default();
+    t.text("name", Some(&c.name))
+        .text("surname", c.surname.as_deref())
+        .number("level", Some(c.level))
+        .text("race", c.race.as_deref())
+        .text("class", c.class.as_deref())
+        .text("classFile", c.class_file.as_deref())
+        .text("guild", c.guild.as_deref())
+        .text("faction", c.faction.as_deref())
+        .number("at", Some(c.last_seen()).filter(|at| *at > 0))
+        .number("money", shares("gold").then_some(c.money));
+    if source.friend.is_some() {
+        t.text("account", Some(&c.account));
+    }
+    // It shows what the character wears, so it goes with the gear.
+    if shares("gear") {
+        let figure = c.picture.as_deref().and_then(figure::file_name).filter(|f| source.figures.contains(f));
+        t.text("figure", figure.as_deref());
+    }
+    if has("gear") {
+        t.raw("gear", &numbered(c.gear.iter(), stack));
+    }
+    if has("bags") {
+        t.raw("bags", &containers(&c.bags));
+    }
+    if has("bank") {
+        t.raw("bank", &containers(&c.bank));
+    }
+    if has("mail") {
+        let messages = list(c.mail.iter().map(|m| {
+            let mut t = Table::default();
+            t.text("sender", m.sender.as_deref())
+                .text("subject", m.subject.as_deref())
+                .number("money", Some(m.money))
+                .raw("items", &list(m.items.iter().map(stack)));
+            t.end()
+        }));
+        t.raw("mail", &format!("{{total={},messages={messages}}}", c.mail_total));
+    }
+    if has("professions") {
+        let known = c.professions.iter().filter(|p| p.max_rank > 0).map(|p| {
+            let mut t = Table::default();
+            t.text("name", Some(&p.name)).number("rank", Some(p.rank)).number("maxRank", Some(p.max_rank));
+            t.end()
+        });
+        t.raw("professions", &list(known));
+    }
+    if has("recipes") {
+        let known = c.professions.iter().filter(|p| !p.recipes.is_empty()).map(|p| {
+            format!("{{name={},known={}}}", quoted(&p.name), list(p.recipes.iter().map(|id| format!("[{id}]=true"))))
+        });
+        t.raw("recipes", &list(known));
+    }
+    let waiting = PARTS.iter().filter(|p| shares(p) && !c.recorded(p));
+    t.raw("unrecorded", &list(waiting.map(|p| format!("{p}=true"))));
+    t.end()
+}
+
+fn write_source(out: &mut String, source: &Source) {
+    let data = source.data;
+    let mut head = Table::default();
+    match source.friend {
+        Some(name) => head.text("person", Some(name)),
+        None => head.raw("mine", "true").text("person", Some("Me")).text("account", source.account),
+    };
+    if let Some(id) = source.account_id {
+        head.text("key", Some(&account_key(id)));
+    }
+    if source.live {
+        head.raw("live", "true");
+    }
+    let _ = writeln!(out, "s={}", head.end());
+    // Each table gets its own function: Lua limits how much one can hold.
+    let mut part = |name: &str, table: String| {
+        let _ = writeln!(out, "s.{name}=(function() return {table} end)()");
+    };
+    part("characters", list(data.characters.iter().map(|c| format!("[{}]={}", quoted(&c.guid), character(c, source)))));
+    part("items", numbered(data.items.iter(), |i| {
+        let mut t = Table::default();
+        t.text("name", i.name.as_deref()).number("quality", i.quality).number("itemLevel", i.item_level).number("icon", i.icon);
+        t.end()
+    }));
+    part("recipes", numbered(data.recipes.iter(), |r| {
+        let mut t = Table::default();
+        t.text("name", Some(&r.name))
+            .number("itemID", r.item_id)
+            .number("icon", r.icon)
+            .raw("reagents", &list(r.reagents.iter().map(stack)));
+        t.end()
+    }));
+    // The game can show its own tooltips for real item ids, but friends' sheets have none.
+    if source.friend.is_some() {
+        let lines: BTreeMap<_, _> = data.tooltips.iter().collect();
+        part("tooltips", list(lines.into_iter().map(|(link, lines)| {
+            let lines = lines.iter().map(|l| {
+                let mut t = Table::default();
+                t.raw("left", &quoted(&l.left)).text("right", l.right.as_deref());
+                t.end()
+            });
+            format!("[{}]={}", quoted(link), list(lines))
+        })));
+    }
+    out.push_str("all[#all+1]=s\n");
+}
+
+/// Stays the same when an account is renamed, so choices made in the game keep
+/// pointing at the right one (FNV-1a).
+fn account_key(id: &str) -> String {
+    let sum = id.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |sum, b| (sum ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("a{sum:016x}")
+}
+
+/// The owner's sheets, so the same choices can be used for sharing in the game.
+fn sheet(share: &Share, mine: &Data) -> String {
+    let mut t = Table::default();
+    t.text("id", Some(&share.id)).text("name", Some(share.name.trim()));
+    let parts = || PARTS.iter().copied().chain(["gold"]);
+    for part in parts().filter(|p| share.usually(p)).chain(share.account_names.then_some("accountNames")) {
+        t.raw(part, "true");
+    }
+    // The addon can't tell which account a character it finds later is on. With
+    // different choices per account, only characters known here are shared.
+    if share.scope != Scope::All || !share.own.is_empty() || !share.skip.is_empty() {
+        let own = mine.characters.iter().filter(|c| share.includes(c) && share.own.contains_key(&c.account));
+        t.raw("own", &list(own.map(|c| {
+            let parts = parts().filter(|p| share.shares(c, p)).map(|p| format!("{p}=true"));
+            format!("[{}]={}", quoted(&c.guid), list(parts))
+        })));
+        let chosen = mine.characters.iter().filter(|c| share.includes(c));
+        t.raw("only", &list(chosen.map(|c| format!("[{}]=true", quoted(&c.guid)))));
+        // Nothing to ask in the game when new characters come in by themselves, or
+        // when the person already decided.
+        if share.scope != Scope::Characters {
+            t.raw("joins", "true");
+        }
+        let known = mine.characters.iter().filter(|c| share.skip.contains(&c.guid) || share.known.contains(&c.guid));
+        t.raw("known", &list(known.map(|c| format!("[{}]=true", quoted(&c.guid)))));
+    }
+    t.end()
+}
+
+/// `at` is when this was written, in seconds since 1970.
+pub fn lua(sources: &[Source], shares: &[Share], mine: &Data, at: i64) -> String {
+    let mut out = String::from("-- Written by the Character Sheets app. Changes made here are lost.\nlocal _, ns = ...\nlocal all, s = {}, nil\n");
+    for source in sources {
+        write_source(&mut out, source);
+    }
+    let _ = writeln!(out, "ns.shared={{at={at},sources=all,sheets={}}}", list(shares.iter().map(|s| sheet(s, mine))));
+    out
+}

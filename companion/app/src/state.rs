@@ -1,0 +1,1007 @@
+//! The app's settings and data, shared by the window and the background check.
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde::{Deserialize, Serialize};
+use sheets_core::addon::{is_newer, version_number, Addon};
+use sheets_core::figure::{self, Figure};
+use sheets_core::friends::{self, Shared, Sheet};
+use sheets_core::google::{Google, Grant, OauthClient, SystemStore, SHEET_GONE};
+use sheets_core::handoff;
+use sheets_core::locate::{self, AddonState, SavedFile};
+use sheets_core::model::{Data, LiveFriend, SCHEMA};
+use sheets_core::share::{checksum, data_for, tabs, Cell, Share, FOR_THE_APP, LAYOUT};
+use sheets_core::updates::{self, Updates};
+use sheets_core::visual::{canvases, Canvas};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const RETRY: Duration = Duration::from_secs(300);
+const BUILT_IN_CLIENT: &str = include_str!(concat!(env!("OUT_DIR"), "/google-client.json"));
+pub const NO_CLIENT: &str = "This copy of the app was built without its Google connection.";
+const CLIENT_FILE: &str = "google-client.json";
+const SETTINGS_FILE: &str = "settings.json";
+/// The addon that was downloaded last.
+const ADDON_FILE: &str = "addon.json";
+const LOOK_FOR_UPDATES: Duration = Duration::from_secs(6 * 3600);
+const LOOK_AGAIN: Duration = Duration::from_secs(3600);
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Settings {
+    game: Option<PathBuf>,
+    shares: Vec<Share>,
+    /// Every WoW account seen so far, in the order they appeared.
+    accounts: Vec<Account>,
+    friends: Vec<Friend>,
+    /// How often friends' sheets are read again. 0 is never, only when asked.
+    friend_minutes: Option<u64>,
+    /// Off by default: closing the window leaves the app in the tray.
+    quit_on_close: bool,
+    /// Off by default: the addon gets the other accounts and friends as well.
+    hide_in_game: bool,
+    /// Off by default: new versions of the app and the addon come by themselves.
+    manual_updates: bool,
+    /// The app version that was put in place last. When it still isn't the one
+    /// running, trying again would go on forever.
+    tried_update: Option<String>,
+    /// The version of the app that last used these settings.
+    app_version: Option<String>,
+    /// Settings of a newer app. Kept, so going back a version loses nothing.
+    #[serde(flatten)]
+    rest: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Account {
+    id: String,
+    /// Chosen by the person. The id can be a login name, so it isn't shown in sheets.
+    name: String,
+    used: bool,
+}
+
+const PREVIEW_ROWS: usize = 14;
+
+#[derive(Serialize)]
+pub struct Preview {
+    title: &'static str,
+    header: Vec<&'static str>,
+    rows: Vec<Vec<Cell>>,
+    total: usize,
+    /// For a tab with pictures, instead of rows.
+    canvas: Option<Canvas>,
+}
+
+#[derive(Default)]
+struct Inner {
+    settings: Settings,
+    /// Everyone from the accounts in use, put together from `by_account`.
+    data: Data,
+    by_account: BTreeMap<String, Data>,
+    data_error: Option<String>,
+    /// What was last read, and what the previous check saw. The file is only
+    /// read once it has stopped changing.
+    loaded: Option<Vec<SavedFile>>,
+    seen: Vec<SavedFile>,
+    share_errors: HashMap<String, String>,
+    retry_after: HashMap<String, Instant>,
+    shared: HashMap<String, Shared>,
+    friend_errors: HashMap<String, String>,
+    friends_checked: Option<Instant>,
+    /// When to write the addon's copy again. None while it's up to date.
+    hand_off_at: Option<Instant>,
+    /// Figures the armory didn't have, and when it was asked.
+    no_figure: HashMap<String, Instant>,
+}
+
+/// The armory takes hours to notice new gear, so asking more often is no use.
+const FIGURE_AGE: Duration = Duration::from_secs(6 * 3600);
+const NO_FIGURE: Duration = Duration::from_secs(3600);
+
+const FRIEND_MINUTES: u64 = 15;
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Friend {
+    /// The Google Sheet's id.
+    id: String,
+    name: String,
+    refreshed_at: Option<i64>,
+}
+
+impl Inner {
+    fn combine(&mut self) {
+        self.data = Data::default();
+        for account in self.settings.accounts.iter().filter(|a| a.used) {
+            if let Some(data) = self.by_account.get(&account.id) {
+                self.data.merge(data.clone());
+            }
+        }
+        self.hand_off_at = Some(Instant::now());
+    }
+
+    /// Everything the addon can't see for itself: it only knows one WoW account.
+    fn hand_off(&mut self) {
+        if !self.hand_off_at.is_some_and(|at| at <= Instant::now()) {
+            return;
+        }
+        let Some(game) = &self.settings.game else { return };
+        let live = self.live_friends();
+        let figures = locate::figures(game);
+        let figures = &figures;
+        let mut sources = Vec::new();
+        if !self.settings.hide_in_game {
+            for account in self.settings.accounts.iter().filter(|a| a.used) {
+                if let Some(data) = self.by_account.get(&account.id) {
+                    sources.push(handoff::Source { friend: None, account: Some(&account.name), account_id: Some(&account.id), data, sections: None, live: false, figures });
+                }
+            }
+            for friend in &self.settings.friends {
+                if let Some(shared) = self.shared.get(&friend.id) {
+                    sources.push(handoff::Source { friend: Some(&friend.name), account: None, account_id: None, data: &shared.data, sections: Some(&shared.sections), live: false, figures });
+                }
+            }
+            // The addon already has its own copy of the owner's other accounts.
+            for (_, friend, name) in live.iter().filter(|(_, f, _)| !f.own) {
+                sources.push(handoff::Source { friend: Some(name), account: None, account_id: None, data: &friend.data, sections: Some(&friend.sections), live: true, figures });
+            }
+        }
+        let written = locate::write_shared(game, &handoff::lua(&sources, &self.settings.shares, &self.data, now()));
+        // The game may be reading the file right now, so a failure is tried again.
+        self.hand_off_at = written.is_err().then(|| Instant::now() + Duration::from_secs(30));
+    }
+
+    /// Friends who share in the game, with the account they share with and their
+    /// name. Someone who also shares a sheet goes by the name given to that sheet.
+    fn live_friends(&self) -> Vec<(&str, &LiveFriend, String)> {
+        let used = self.settings.accounts.iter().filter(|a| a.used);
+        let all = used.filter_map(|a| Some((a.id.as_str(), self.by_account.get(&a.id)?))).flat_map(|(id, data)| data.friends.iter().map(move |f| (id, f)));
+        // The owner's other accounts are read from their own files.
+        let mine = |f: &LiveFriend| f.own && f.data.characters.iter().any(|c| self.by_account.values().any(|d| d.characters.iter().any(|m| m.guid == c.guid)));
+        let known = all.filter(|(_, f)| !f.data.characters.is_empty() && !mine(f));
+        known
+            .map(|(id, friend)| {
+                let has = |name: &str| {
+                    name.eq_ignore_ascii_case(&friend.added) || friend.data.characters.iter().any(|c| c.full_name().eq_ignore_ascii_case(name))
+                };
+                let sheet = self.settings.friends.iter().find(|f| {
+                    self.shared.get(&f.id).is_some_and(|s| s.data.characters.iter().any(|c| has(&c.full_name())))
+                });
+                let name = sheet.map(|f| f.name.clone()).or_else(|| friend.label.clone()).unwrap_or_else(|| if friend.own { "My other account".into() } else { friend.added.clone() });
+                (id, friend, name)
+            })
+            .collect()
+    }
+
+    /// Everyone whose gear can be seen, so whose figure can be too.
+    fn pictures(&self) -> BTreeSet<String> {
+        let mine = self.data.characters.iter();
+        let friends = self.shared.values().filter(|s| s.sections.contains(&"gear")).flat_map(|s| &s.data.characters);
+        let shown = friends.filter(|c| !c.private.iter().any(|p| p == "gear"));
+        mine.chain(shown).filter_map(|c| c.picture.clone()).collect()
+    }
+
+    fn saved_at(&self) -> Option<i64> {
+        self.seen.iter().filter_map(|f| seconds(f.modified?)).max()
+    }
+}
+
+pub struct App {
+    folder: PathBuf,
+    version: String,
+    /// This program's file. Asked early, because it is renamed during an update.
+    program: Option<PathBuf>,
+    /// The addon this app installs: its own, or a newer one that was downloaded.
+    addon: Mutex<Arc<Addon>>,
+    updates: Mutex<UpdateState>,
+    inner: Mutex<Inner>,
+    google: Mutex<Google>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    game: Option<PathBuf>,
+    addon: Option<AddonState>,
+    /// The version in the game's folder, if any.
+    addon_version: Option<String>,
+    versions: Versions,
+    updates: UpdateState,
+    auto_update: bool,
+    accounts: Vec<AccountView>,
+    /// When the game last saved new data.
+    saved_at: Option<i64>,
+    data: Data,
+    data_error: Option<String>,
+    google_ready: bool,
+    signed_in: bool,
+    shares: Vec<Share>,
+    share_errors: HashMap<String, String>,
+    friends: Vec<FriendView>,
+    live_friends: Vec<LiveView>,
+    friend_minutes: u64,
+    quit_on_close: bool,
+    hide_in_game: bool,
+}
+
+/// While working on the app, updates can come from a test server instead.
+fn update_source() -> Updates {
+    match std::env::var("CHARACTER_SHEETS_UPDATES") {
+        Ok(test) if cfg!(debug_assertions) => Updates::at(&test, &test),
+        _ => Updates::default(),
+    }
+}
+
+#[derive(Default, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UpdateState {
+    /// The new version of the app that starts next time.
+    app: Option<String>,
+    /// A new addon goes in once the game is closed.
+    waiting: bool,
+    checked_at: Option<i64>,
+    problem: Option<String>,
+    #[serde(skip)]
+    next: Option<Instant>,
+}
+
+#[derive(Serialize)]
+struct Versions {
+    app: String,
+    /// The one this app installs.
+    addon: String,
+    sheet: u32,
+}
+
+#[derive(Serialize)]
+struct FriendView {
+    #[serde(flatten)]
+    friend: Friend,
+    #[serde(flatten)]
+    shared: Shared,
+    error: Option<String>,
+}
+
+/// A friend who shares in the game, in the same shape as one with a sheet.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LiveView {
+    id: String,
+    name: String,
+    live: bool,
+    added: String,
+    refreshed_at: Option<i64>,
+    #[serde(flatten)]
+    shared: Shared,
+}
+
+#[derive(Serialize)]
+struct AccountView {
+    #[serde(flatten)]
+    account: Account,
+    characters: usize,
+}
+
+fn seconds(time: SystemTime) -> Option<i64> {
+    Some(time.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64)
+}
+
+fn now() -> i64 {
+    seconds(SystemTime::now()).unwrap_or(0)
+}
+
+/// Writes to a second file first, so a crash can't leave half a settings file.
+fn write_safely(path: &Path, text: &str) -> Result<(), String> {
+    let write = || -> std::io::Result<()> {
+        fs::create_dir_all(path.parent().unwrap_or(Path::new(".")))?;
+        let temporary = path.with_extension("tmp");
+        fs::write(&temporary, text)?;
+        fs::rename(temporary, path)
+    };
+    write().map_err(|e| format!("Couldn't save {}: {e}", path.display()))
+}
+
+fn friend_file(folder: &Path, id: &str) -> PathBuf {
+    folder.join("friends").join(format!("{id}.json"))
+}
+
+impl App {
+    pub fn load(folder: PathBuf, version: String) -> App {
+        let settings_file = folder.join(SETTINGS_FILE);
+        let mut settings = Settings::default();
+        if let Ok(text) = fs::read_to_string(&settings_file) {
+            match serde_json::from_str(&text) {
+                Ok(read) => settings = read,
+                // Keep the unreadable file: it holds the links to published sheets.
+                Err(_) => drop(fs::rename(&settings_file, settings_file.with_extension("broken.json"))),
+            }
+        }
+        let updated = settings.app_version.as_ref() != Some(&version);
+        if updated {
+            // In case the new version turns out to have a problem with them.
+            let before = settings.app_version.as_deref().filter(|v| version_number(v).is_some()).unwrap_or("first");
+            let _ = fs::copy(&settings_file, folder.join(format!("settings-before-{version}-from-{before}.json")));
+            settings.app_version = Some(version.clone());
+        }
+        settings.shares.iter_mut().for_each(Share::upgrade);
+        if !settings.game.as_ref().is_some_and(|g| g.is_dir()) {
+            settings.game = locate::find_game();
+        }
+        settings.friends.retain(|f| friends::valid_id(&f.id));
+        // Shows what was read last time until the first refresh.
+        let shared = settings
+            .friends
+            .iter()
+            .filter_map(|f| {
+                let text = fs::read_to_string(friend_file(&folder, &f.id)).ok()?;
+                let sheet: Sheet = serde_json::from_str(&text).ok()?;
+                Some((f.id.clone(), friends::read(&f.id, &sheet).ok()?))
+            })
+            .collect();
+        let mut addon = Addon::built_in();
+        let downloaded = fs::read_to_string(folder.join(ADDON_FILE)).ok().and_then(|text| Addon::from_package(&text).ok());
+        if let Some(newer) = downloaded.filter(|a| is_newer(&a.version, &addon.version) && a.schema <= SCHEMA) {
+            addon = newer;
+        }
+        let app = App {
+            folder,
+            version,
+            program: std::env::current_exe().ok(),
+            addon: Mutex::new(Arc::new(addon)),
+            updates: Mutex::default(),
+            inner: Mutex::new(Inner { settings, shared, ..Default::default() }),
+            google: Mutex::new(Google::new(Default::default(), Box::new(SystemStore))),
+        };
+        if updated {
+            let _ = app.save(&app.inner());
+        }
+        if let Some(program) = &app.program {
+            updates::tidy(program);
+        }
+        app
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn google(&self) -> MutexGuard<'_, Google> {
+        self.google.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn save(&self, inner: &Inner) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(&inner.settings).map_err(|e| e.to_string())?;
+        write_safely(&self.folder.join(SETTINGS_FILE), &text)
+    }
+
+    pub fn view(&self) -> View {
+        let google_ready = self.client().is_some();
+        // Reads the saved sign-in directly, so the window never waits for a
+        // publish that is in progress.
+        let signed_in = sheets_core::google::TokenStore::load(&SystemStore).is_some();
+        let (addon, updates) = (self.addon(), self.updates().clone());
+        let inner = self.inner();
+        View {
+            addon: inner.settings.game.as_deref().map(|game| locate::addon_state(game, &addon)),
+            addon_version: inner.settings.game.as_deref().and_then(locate::addon_version),
+            versions: Versions { app: self.version.clone(), addon: addon.version.clone(), sheet: LAYOUT },
+            updates,
+            auto_update: !inner.settings.manual_updates,
+            game: inner.settings.game.clone(),
+            accounts: inner
+                .settings
+                .accounts
+                .iter()
+                .map(|a| AccountView {
+                    account: a.clone(),
+                    characters: inner.by_account.get(&a.id).map_or(0, |d| d.characters.len()),
+                })
+                .collect(),
+            saved_at: inner.saved_at(),
+            data: inner.data.clone(),
+            data_error: inner.data_error.clone(),
+            google_ready,
+            signed_in,
+            shares: inner.settings.shares.clone(),
+            share_errors: inner.share_errors.clone(),
+            friends: inner
+                .settings
+                .friends
+                .iter()
+                .map(|f| FriendView {
+                    friend: f.clone(),
+                    shared: inner.shared.get(&f.id).cloned().unwrap_or_default(),
+                    error: inner.friend_errors.get(&f.id).cloned(),
+                })
+                .collect(),
+            live_friends: inner
+                .live_friends()
+                .into_iter()
+                .map(|(account, f, name)| LiveView {
+                    id: format!("game:{account}:{}", f.added),
+                    name,
+                    live: true,
+                    added: f.added.clone(),
+                    refreshed_at: f.at,
+                    shared: Shared { title: String::new(), data: f.data.clone(), sections: f.sections.clone(), newer: false },
+                })
+                .collect(),
+            friend_minutes: inner.settings.friend_minutes.unwrap_or(FRIEND_MINUTES),
+            quit_on_close: inner.settings.quit_on_close,
+            hide_in_game: inner.settings.hide_in_game,
+        }
+    }
+
+    pub fn game(&self) -> Option<PathBuf> {
+        self.inner().settings.game.clone()
+    }
+
+    pub fn set_game(&self, game: PathBuf) -> Result<(), String> {
+        let mut inner = self.inner();
+        inner.settings.game = Some(game);
+        inner.hand_off_at = Some(Instant::now());
+        self.save(&inner)
+    }
+
+    pub fn save_account(&self, id: &str, name: &str, used: bool) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Give the account a name.".into());
+        }
+        let mut inner = self.inner();
+        let account = inner.settings.accounts.iter_mut().find(|a| a.id == id).ok_or("That account is gone.")?;
+        account.name = name.to_string();
+        account.used = used;
+        // Sheets have to follow, also when the game has nothing new to say.
+        inner.settings.shares.iter_mut().for_each(|s| s.stale = true);
+        inner.combine();
+        self.save(&inner)
+    }
+
+    pub fn quit_on_close(&self) -> bool {
+        self.inner().settings.quit_on_close
+    }
+
+    pub fn set_quit_on_close(&self, on: bool) -> Result<(), String> {
+        let mut inner = self.inner();
+        inner.settings.quit_on_close = on;
+        self.save(&inner)
+    }
+
+    pub fn set_hide_in_game(&self, on: bool) -> Result<(), String> {
+        let mut inner = self.inner();
+        inner.settings.hide_in_game = on;
+        inner.hand_off_at = Some(Instant::now());
+        self.save(&inner)
+    }
+
+    fn addon(&self) -> Arc<Addon> {
+        self.addon.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn updates(&self) -> MutexGuard<'_, UpdateState> {
+        self.updates.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn set_auto_update(&self, on: bool) -> Result<(), String> {
+        let mut inner = self.inner();
+        inner.settings.manual_updates = !on;
+        self.save(&inner)
+    }
+
+    /// Whether to start the new version now, without anyone noticing.
+    pub fn may_restart(&self) -> bool {
+        self.updates().app.is_some() && !self.inner().settings.manual_updates
+    }
+
+    pub fn program(&self) -> Option<PathBuf> {
+        self.program.clone()
+    }
+
+    /// Runs every half minute. Returns true when the window should redraw.
+    pub fn update(&self) -> bool {
+        let before = serde_json::to_string(&*self.updates()).ok();
+        if self.inner().settings.manual_updates {
+            self.updates().waiting = false;
+        } else {
+            let due = self.updates().next.is_none_or(|at| at <= Instant::now());
+            if due {
+                let _ = self.look_for_updates();
+            }
+            self.put_addon_in_place();
+        }
+        before != serde_json::to_string(&*self.updates()).ok()
+    }
+
+    /// Downloads whatever is newer. The app is replaced on disk and starts next time.
+    pub fn look_for_updates(&self) -> Result<(), String> {
+        let result = self.download_updates(&update_source());
+        let mut state = self.updates();
+        state.next = Some(Instant::now() + if result.is_ok() { LOOK_FOR_UPDATES } else { LOOK_AGAIN });
+        state.problem = result.as_ref().err().cloned();
+        if result.is_ok() {
+            state.checked_at = Some(now());
+        }
+        result
+    }
+
+    fn download_updates(&self, updates: &Updates) -> Result<(), String> {
+        let app = self.updates().app.clone().unwrap_or_else(|| self.version.clone());
+        for new in updates.newest(&[("addon", &self.addon().version), ("app", &app)])? {
+            if new.part == "addon" {
+                let text = String::from_utf8(updates.download(&new)?).map_err(|e| e.to_string())?;
+                let addon = Addon::from_package(&text)?;
+                if addon.version != new.version {
+                    return Err("The new addon doesn't match its description, so it wasn't used.".into());
+                }
+                // It saves in a way this app can't read yet. The new app comes first.
+                if addon.schema > SCHEMA {
+                    continue;
+                }
+                write_safely(&self.folder.join(ADDON_FILE), &text)?;
+                *self.addon.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(addon);
+            } else if self.inner().settings.tried_update.as_ref() != Some(&new.version) {
+                let program = self.program.as_ref().ok_or("The app couldn't find its own file.")?;
+                updates::replace_program(program, &updates.download(&new)?, &new.version)?;
+                let mut inner = self.inner();
+                inner.settings.tried_update = Some(new.version.clone());
+                self.save(&inner)?;
+                drop(inner);
+                self.updates().app = Some(new.version);
+            }
+        }
+        Ok(())
+    }
+
+    /// Updates the addon in the game's folder. Not while the game runs: it could
+    /// load half of the old and half of the new files on /reload.
+    fn put_addon_in_place(&self) {
+        let addon = self.addon();
+        let Some(game) = self.game() else { return };
+        let older = locate::addon_version(&game).is_some_and(|installed| is_newer(&addon.version, &installed));
+        let waiting = older && locate::game_running(&game);
+        self.updates().waiting = waiting;
+        if older && !waiting {
+            if let Err(e) = self.install_addon() {
+                self.updates().problem = Some(e);
+            }
+        }
+    }
+
+    pub fn install_addon(&self) -> Result<(), String> {
+        let addon = self.addon();
+        let mut inner = self.inner();
+        locate::install_addon(inner.settings.game.as_deref().ok_or("Choose your WoW folder first.")?, &addon)?;
+        inner.hand_off_at = Some(Instant::now());
+        Ok(())
+    }
+
+    /// The Google client built into the app. A file beside the program replaces
+    /// it, for trying another client without a new build.
+    pub fn client(&self) -> Option<OauthClient> {
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| fs::read_to_string(exe.parent()?.join(CLIENT_FILE)).ok())
+            .and_then(|text| OauthClient::from_json(&text).ok());
+        beside.or_else(|| OauthClient::from_json(BUILT_IN_CLIENT).ok())
+    }
+
+    /// Saves the choices a person made. What the app itself tracks about a
+    /// published sheet is kept from the stored copy.
+    pub fn save_share(&self, mut share: Share) -> Result<String, String> {
+        if share.name.trim().is_empty() {
+            return Err("Give the sheet a name.".into());
+        }
+        let mut inner = self.inner();
+        if share.id.is_empty() {
+            share.id = format!("{:x}", SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
+        }
+        let id = share.id.clone();
+        match inner.settings.shares.iter_mut().find(|s| s.id == id) {
+            Some(stored) => {
+                share.sheet_id = stored.sheet_id.take();
+                share.published_at = stored.published_at;
+                share.published_sum = None;
+                share.title = stored.title.take();
+                share.layout = stored.layout;
+                share.rest = std::mem::take(&mut stored.rest);
+                *stored = share;
+            }
+            None => {
+                share.sheet_id = None;
+                share.published_at = None;
+                share.published_sum = None;
+                share.layout = None;
+                share.rest.clear();
+                inner.settings.shares.push(share);
+            }
+        }
+        inner.hand_off_at = Some(Instant::now());
+        self.save(&inner)?;
+        Ok(id)
+    }
+
+    pub fn remove_share(&self, id: &str) -> Result<(), String> {
+        let mut inner = self.inner();
+        inner.settings.shares.retain(|s| s.id != id);
+        inner.hand_off_at = Some(Instant::now());
+        inner.share_errors.remove(id);
+        self.save(&inner)
+    }
+
+    pub fn sheet_id(&self, id: &str) -> Option<String> {
+        self.inner().settings.shares.iter().find(|s| s.id == id)?.sheet_id.clone()
+    }
+
+    fn update_share(&self, id: &str, change: impl FnOnce(&mut Share)) {
+        let mut inner = self.inner();
+        if let Some(share) = inner.settings.shares.iter_mut().find(|s| s.id == id) {
+            change(share);
+        }
+        if let Err(e) = self.save(&inner) {
+            inner.share_errors.insert(id.to_string(), e);
+        }
+    }
+
+    pub fn publish(&self, id: &str) -> Result<(), String> {
+        self.publish_if(id, true)
+    }
+
+    /// Without `always`, a sheet that already holds the same is left alone.
+    fn publish_if(&self, id: &str, always: bool) -> Result<(), String> {
+        let result = self.try_publish(id, always);
+        let mut inner = self.inner();
+        match &result {
+            Ok(()) => {
+                inner.share_errors.remove(id);
+                inner.retry_after.remove(id);
+            }
+            Err(e) => {
+                inner.share_errors.insert(id.to_string(), e.clone());
+                inner.retry_after.insert(id.to_string(), Instant::now() + RETRY);
+            }
+        }
+        result
+    }
+
+    /// The start of every tab a sheet would have, straight from what gets published.
+    pub fn preview(&self, share: &Share) -> Vec<Preview> {
+        let inner = self.inner();
+        let names = inner.settings.accounts.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
+        let data = data_for(&inner.by_account, &inner.data, share);
+        let drawn = canvases(&data, share, &names).into_iter().map(|mut c| {
+            // Enough to fill the preview, and to scroll a little.
+            c.rows.truncate(PREVIEW_ROWS * 4);
+            c.spots.retain(|s| s.row + s.rows <= c.rows.len());
+            Preview { title: c.title, header: Vec::new(), rows: Vec::new(), total: 0, canvas: Some(c) }
+        });
+        drawn
+            .chain(tabs(&data, share, &names).into_iter().map(|mut t| {
+                let total = t.rows.len();
+                t.rows.truncate(PREVIEW_ROWS);
+                let seen: Vec<bool> = t.header.iter().map(|h| !FOR_THE_APP.contains(h)).collect();
+                for row in &mut t.rows {
+                    let mut seen = seen.iter();
+                    row.retain(|_| *seen.next().unwrap());
+                }
+                t.header.retain(|h| !FOR_THE_APP.contains(h));
+                Preview { title: t.title, header: t.header, rows: t.rows, total, canvas: None }
+            }))
+            .collect()
+    }
+
+    fn try_publish(&self, id: &str, always: bool) -> Result<(), String> {
+        let client = self.client().ok_or(NO_CLIENT)?;
+        // Taken before reading the share, so two updates can't create two sheets.
+        let mut google = self.google();
+        let started = now();
+        let (share, content) = {
+            let inner = self.inner();
+            let share = inner.settings.shares.iter().find(|s| s.id == id).ok_or("That sheet was removed.")?.clone();
+            if share.layout.is_some_and(|l| l > LAYOUT) {
+                return Err("A newer version of the app made this sheet. Use that version to update it.".into());
+            }
+            if inner.data.characters.is_empty() {
+                return Err("There is no character data to publish yet.".into());
+            }
+            let names = inner.settings.accounts.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
+            let data = data_for(&inner.by_account, &inner.data, &share);
+            let content = (tabs(&data, &share, &names), canvases(&data, &share, &names));
+            (share, content)
+        };
+        let sum = checksum(&content.0, &content.1);
+        if !always && share.published_sum.as_ref() == Some(&sum) {
+            self.update_share(id, |s| {
+                s.published_at = Some(started);
+                s.stale = false;
+            });
+            return Ok(());
+        }
+        // Cleared first, so a change made during the update marks it again.
+        self.update_share(id, |s| s.stale = false);
+        let mut created = |sheet: &str| self.update_share(id, |s| s.sheet_id = Some(sheet.to_string()));
+        let result = google.publish(&client, share.sheet_id.as_deref(), share.title.as_deref().unwrap_or(&share.name).trim(), &content.0, &content.1, &mut created);
+        match result {
+            Ok(_) => {
+                self.update_share(id, |s| {
+                    s.published_at = Some(started);
+                    s.published_sum = Some(sum);
+                    s.layout = Some(LAYOUT);
+                });
+                Ok(())
+            }
+            Err(e) => {
+                self.update_share(id, |s| s.stale = true);
+                if e == SHEET_GONE {
+                    // Automatic updates stop too: a new sheet has a new link, so
+                    // making one is the person's choice.
+                    self.update_share(id, |s| {
+                        s.sheet_id = None;
+                        s.layout = None;
+                        s.auto = false;
+                    });
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Adds the sheets a person chose in Google's file window.
+    /// `name` is what the person calls this friend. When empty, the sheet's name is used.
+    pub fn add_friends(&self, client: &OauthClient, grant: &Grant, name: &str) -> Result<(), String> {
+        let own: Vec<String> = self.inner().settings.shares.iter().filter_map(|s| s.sheet_id.clone()).collect();
+        self.google().complete_pick(client, grant, &own)?;
+        if grant.picked.is_empty() {
+            return Err("No sheet was chosen.".into());
+        }
+        let mut problems = Vec::new();
+        for id in &grant.picked {
+            if own.contains(id) {
+                problems.push("That's one of your own sheets. Its characters are already here.".to_string());
+            } else if let Err(e) = self.refresh_friend(client, id, true) {
+                problems.push(e);
+            } else if !name.is_empty() {
+                self.rename_friend(id, name)?;
+            }
+        }
+        if problems.is_empty() { Ok(()) } else { Err(problems.join(" ")) }
+    }
+
+    fn refresh_friend(&self, client: &OauthClient, id: &str, add: bool) -> Result<(), String> {
+        let result = self.google().read(client, id).and_then(|sheet| Ok((friends::read(id, &sheet)?, sheet)));
+        let mut inner = self.inner();
+        let known = inner.settings.friends.iter().position(|f| f.id == id);
+        let (shared, sheet) = match result {
+            Ok(read) => read,
+            Err(e) => {
+                // Keeps showing what was read before.
+                if known.is_some() {
+                    inner.friend_errors.insert(id.to_string(), e.clone());
+                }
+                return Err(e);
+            }
+        };
+        let at = match known {
+            Some(at) => at,
+            None if add => {
+                inner.settings.friends.push(Friend { id: id.to_string(), name: sheet.title.clone(), refreshed_at: None });
+                inner.settings.friends.len() - 1
+            }
+            // Removed while it was being read.
+            None => return Ok(()),
+        };
+        inner.settings.friends[at].refreshed_at = Some(now());
+        inner.friend_errors.remove(id);
+        inner.shared.insert(id.to_string(), shared);
+        inner.hand_off_at = Some(Instant::now());
+        write_safely(&friend_file(&self.folder, id), &serde_json::to_string(&sheet).map_err(|e| e.to_string())?)?;
+        self.save(&inner)
+    }
+
+    pub fn refresh_friends(&self) -> Result<(), String> {
+        let ids: Vec<String> = {
+            let mut inner = self.inner();
+            inner.friends_checked = Some(Instant::now());
+            inner.settings.friends.iter().map(|f| f.id.clone()).collect()
+        };
+        let client = self.client().ok_or(NO_CLIENT)?;
+        let failed = ids.iter().filter(|id| self.refresh_friend(&client, id, false).is_err()).count();
+        match failed {
+            0 => Ok(()),
+            1 => Err("Couldn't refresh one sheet. The reason is next to it.".into()),
+            n => Err(format!("Couldn't refresh {n} sheets. The reasons are next to them.")),
+        }
+    }
+
+    /// Returns true when friends' sheets were read again because it was time.
+    pub fn refresh_friends_when_due(&self) -> bool {
+        {
+            let inner = self.inner();
+            let every = Duration::from_secs(60 * inner.settings.friend_minutes.unwrap_or(FRIEND_MINUTES));
+            let waiting = inner.friends_checked.is_some_and(|at| at.elapsed() < every);
+            if inner.settings.friends.is_empty() || every.is_zero() || waiting {
+                return false;
+            }
+        }
+        if sheets_core::google::TokenStore::load(&SystemStore).is_none() {
+            return false;
+        }
+        let _ = self.refresh_friends();
+        true
+    }
+
+    pub fn rename_friend(&self, id: &str, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Give your friend a name.".into());
+        }
+        let mut inner = self.inner();
+        inner.settings.friends.iter_mut().filter(|f| f.id == id).for_each(|f| f.name = name.to_string());
+        inner.hand_off_at = Some(Instant::now());
+        self.save(&inner)
+    }
+
+    pub fn remove_friend(&self, id: &str) -> Result<(), String> {
+        let mut inner = self.inner();
+        if inner.settings.friends.iter().any(|f| f.id == id) {
+            let _ = fs::remove_file(friend_file(&self.folder, id));
+        }
+        inner.settings.friends.retain(|f| f.id != id);
+        inner.shared.remove(id);
+        inner.hand_off_at = Some(Instant::now());
+        inner.friend_errors.remove(id);
+        self.save(&inner)
+    }
+
+    pub fn set_friend_minutes(&self, minutes: u64) -> Result<(), String> {
+        let mut inner = self.inner();
+        inner.settings.friend_minutes = Some(minutes.min(24 * 60));
+        self.save(&inner)
+    }
+
+    fn figure_file(&self, name: &str) -> PathBuf {
+        self.folder.join("figures").join(format!("{name}.png"))
+    }
+
+    /// The figure from the app's folder, or from the armory when it isn't there
+    /// yet or `fresh` is set.
+    fn load_figure(&self, picture: &str, fresh: bool) -> Option<Vec<u8>> {
+        const TALLEST: usize = 1000;
+        let name = figure::file_name(picture)?;
+        let file = self.figure_file(&name);
+        let kept = fs::read(&file).ok();
+        if kept.is_some() && !fresh {
+            return kept;
+        }
+        if self.inner().no_figure.get(&name).is_some_and(|at| at.elapsed() < NO_FIGURE) {
+            return kept;
+        }
+        let cut = |bytes: Vec<u8>| -> Option<Vec<u8>> {
+            let whole = Figure::from_png(&bytes).ok()?.cropped()?;
+            let small = if whole.height > TALLEST { whole.scaled((whole.width * TALLEST / whole.height).max(1), TALLEST) } else { whole };
+            small.png().ok()
+        };
+        match figure::download(picture).ok().flatten().and_then(cut) {
+            Some(png) => {
+                let _ = fs::create_dir_all(self.folder.join("figures"));
+                let _ = fs::write(&file, &png);
+                Some(png)
+            }
+            None => {
+                self.inner().no_figure.insert(name, Instant::now());
+                kept
+            }
+        }
+    }
+
+    /// For the window, as an address an image can show.
+    pub fn figure(&self, picture: &str) -> Option<String> {
+        Some(format!("data:image/png;base64,{}", STANDARD.encode(self.load_figure(picture, false)?)))
+    }
+
+    /// Keeps the figures up to date and gives the game its copies. Returns true
+    /// when the window has something new to show.
+    pub fn refresh_figures(&self) -> bool {
+        let (pictures, game, hidden) = {
+            let inner = self.inner();
+            (inner.pictures(), inner.settings.game.clone(), inner.settings.hide_in_game)
+        };
+        let in_game = game.as_deref().map(locate::figures).unwrap_or_default();
+        let (mut wanted, mut news, mut moved) = (BTreeSet::new(), false, false);
+        for picture in pictures {
+            let Some(name) = figure::file_name(&picture) else { continue };
+            let age = |file: &Path| fs::metadata(file).and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
+            let before = fs::read(self.figure_file(&name)).ok();
+            let old = age(&self.figure_file(&name)).is_none_or(|age| age > FIGURE_AGE);
+            let Some(png) = self.load_figure(&picture, old) else { continue };
+            let changed = before.as_ref() != Some(&png);
+            news |= changed;
+            let Some(game) = game.as_deref().filter(|_| !hidden) else { continue };
+            if changed || !in_game.contains(&name) {
+                if let Ok(figure) = Figure::from_png(&png) {
+                    // Skin.lua shows the middle 412 of the 512 columns.
+                    moved |= locate::write_figure(game, &name, &figure.standing_in(512, 512, 412).tga()).is_ok();
+                }
+            }
+            wanted.insert(name);
+        }
+        if let Some(game) = &game {
+            for name in in_game.difference(&wanted) {
+                moved |= locate::remove_figure(game, name).is_ok();
+            }
+        }
+        if moved {
+            self.inner().hand_off_at = Some(Instant::now());
+        }
+        news
+    }
+
+    /// Runs every second. Returns true when the window should redraw.
+    pub fn tick(&self) -> bool {
+        let mut changed = false;
+        let files = self.game().map(|g| locate::saved_files(&g)).unwrap_or_default();
+        let ready = {
+            let mut inner = self.inner();
+            let steady = inner.loaded.is_none() || inner.seen == files;
+            inner.seen = files.clone();
+            steady && inner.loaded.as_ref() != Some(&files)
+        };
+        if ready {
+            let results: Vec<_> = files.iter().map(|f| (f.account.clone(), locate::load(f))).collect();
+            let mut inner = self.inner();
+            inner.by_account.retain(|id, _| files.iter().any(|f| f.account == *id));
+            inner.data_error = None;
+            let mut discovered = false;
+            for (id, result) in results {
+                if !inner.settings.accounts.iter().any(|a| a.id == id) {
+                    let name = format!("Account {}", inner.settings.accounts.len() + 1);
+                    inner.settings.accounts.push(Account { id: id.clone(), name, used: true });
+                    discovered = true;
+                }
+                match result {
+                    Ok(data) => drop(inner.by_account.insert(id, data)),
+                    // Keep what was read before, and the other accounts.
+                    Err(e) => inner.data_error = Some(e),
+                }
+            }
+            // Characters that were put in a sheet, or left out, in the game.
+            let adds: Vec<_> = inner.by_account.values_mut().flat_map(|d| std::mem::take(&mut d.sheet_adds)).collect();
+            for (id, guid, wanted) in adds {
+                if let Some(share) = inner.settings.shares.iter_mut().find(|s| s.id == id) {
+                    discovered |= share.decide(&guid, wanted);
+                }
+            }
+            inner.combine();
+            inner.loaded = Some(files.clone());
+            if discovered {
+                if let Err(e) = self.save(&inner) {
+                    inner.data_error = Some(e);
+                }
+            }
+            changed = true;
+        }
+
+        let due: Vec<String> = {
+            let mut inner = self.inner();
+            inner.hand_off();
+            if inner.loaded.as_ref() != Some(&files) || inner.data_error.is_some() {
+                return changed;
+            }
+            let newest = inner.saved_at();
+            let waiting = |id: &str| inner.retry_after.get(id).is_some_and(|t| Instant::now() < *t);
+            inner
+                .settings
+                .shares
+                .iter()
+                .filter(|s| s.auto && s.sheet_id.is_some() && (s.stale || s.published_sum.is_none() || newest > s.published_at) && !waiting(&s.id))
+                .map(|s| s.id.clone())
+                .collect()
+        };
+        for id in due {
+            let _ = self.publish_if(&id, false);
+            changed = true;
+        }
+        changed
+    }
+}

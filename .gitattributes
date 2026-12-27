@@ -1,0 +1,2 @@
+# Git runs these with a shell that only reads this kind of line ending.
+.githooks/* text eol=lf

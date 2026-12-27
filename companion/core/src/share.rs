@@ -1,0 +1,455 @@
+//! What a person chose to share, and the sheet tabs that come out of it.
+use crate::model::{is_secondary, Character, Data, Stack, FULL_PICTURE, PARTS};
+use crate::visual::Canvas;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// The version of the sheets this app makes: which tabs and columns they have, and
+/// how they look. `versions check` raises it when any of that changes, and existing
+/// sheets are then laid out again.
+pub const LAYOUT: u32 = 6;
+
+/// Which characters a sheet holds.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Scope {
+    /// Everyone, including characters recorded later.
+    All,
+    /// Everyone on the WoW accounts in `accounts`, including later ones.
+    Accounts,
+    /// Only those in `characters`. The default, so a missing choice shares nobody.
+    #[default]
+    Characters,
+}
+
+/// One Google Sheet, with its own choice of characters and sections.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Share {
+    pub id: String,
+    pub name: String,
+    pub scope: Scope,
+    pub accounts: Vec<String>,
+    pub characters: Vec<String>,
+    /// Characters left out, whatever the scope says.
+    pub skip: Vec<String>,
+    /// Characters the person has decided about. Others are offered for this sheet.
+    pub known: Vec<String>,
+    pub gear: bool,
+    pub bags: bool,
+    pub bank: bool,
+    pub mail: bool,
+    pub professions: bool,
+    pub recipes: bool,
+    /// Each character's gold, with totals for the characters in this sheet only.
+    pub gold: bool,
+    /// WoW accounts that share something else than the choices above: their
+    /// parts, "gold" included.
+    pub own: BTreeMap<String, Vec<String>>,
+    /// Adds a column with the name the person gave each WoW account.
+    pub account_names: bool,
+    /// Update the sheet whenever the game saves new data.
+    pub auto: bool,
+    pub sheet_id: Option<String>,
+    /// The Google file's name, when it has to differ from `name`: people the
+    /// sheet is shared with can see it.
+    pub title: Option<String>,
+    /// What the sheet held after its last update.
+    pub published_sum: Option<String>,
+    pub published_at: Option<i64>,
+    /// Something other than new game data changed what belongs in the sheet.
+    pub stale: bool,
+    /// How version 0.1.0 stored the scope. Read once, never written.
+    #[serde(skip_serializing)]
+    pub all_characters: Option<bool>,
+    /// The sheet version it was last updated with.
+    pub layout: Option<u32>,
+    /// Choices saved by a newer app. Kept, so going back a version loses nothing.
+    #[serde(flatten)]
+    pub rest: BTreeMap<String, serde_json::Value>,
+}
+
+impl Share {
+    pub fn upgrade(&mut self) {
+        if let Some(all) = self.all_characters.take() {
+            self.scope = if all { Scope::All } else { Scope::Characters };
+        }
+    }
+
+    /// Whether this sheet has a part of this character.
+    pub fn shares(&self, c: &Character, part: &str) -> bool {
+        match self.own.get(&c.account) {
+            Some(parts) => parts.iter().any(|p| p == part),
+            None => self.usually(part),
+        }
+    }
+
+    /// What was chosen in the game about a character this sheet didn't have yet.
+    /// Returns whether it is news.
+    pub fn decide(&mut self, guid: &str, wanted: bool) -> bool {
+        if self.known.iter().any(|g| g == guid) {
+            return false;
+        }
+        self.known.push(guid.into());
+        if !wanted {
+            self.skip.push(guid.into());
+        } else {
+            self.skip.retain(|g| g != guid);
+            if self.scope == Scope::Characters && !self.characters.iter().any(|g| g == guid) {
+                self.characters.push(guid.into());
+            }
+            self.stale = true;
+        }
+        true
+    }
+
+    /// The choice for every account without its own.
+    pub fn usually(&self, part: &str) -> bool {
+        match part {
+            "gear" => self.gear,
+            "bags" => self.bags,
+            "bank" => self.bank,
+            "mail" => self.mail,
+            "professions" => self.professions,
+            "recipes" => self.recipes,
+            "gold" => self.gold,
+            _ => false,
+        }
+    }
+
+    pub fn includes(&self, c: &Character) -> bool {
+        if self.skip.contains(&c.guid) {
+            return false;
+        }
+        match self.scope {
+            Scope::All => true,
+            Scope::Accounts => self.accounts.contains(&c.account),
+            Scope::Characters => self.characters.contains(&c.guid),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum Cell {
+    Text(String),
+    Number(f64),
+    /// An item name, colored by quality.
+    Item(String, Option<i64>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tab {
+    /// Fixed per kind of tab, so an update finds the tab it wrote before.
+    pub id: i64,
+    pub title: &'static str,
+    pub header: Vec<&'static str>,
+    pub rows: Vec<Vec<Cell>>,
+}
+
+/// Every tab id this app may create. A tab that is no longer wanted is removed.
+pub const TAB_IDS: [i64; 7] = [71001, 71002, 71003, 71004, 71005, 71006, 71007];
+
+pub const SLOTS: [(i64, &str); 19] = [
+    (1, "Head"), (2, "Neck"), (3, "Shoulder"), (15, "Back"), (5, "Chest"), (4, "Shirt"), (19, "Tabard"),
+    (9, "Wrist"), (10, "Hands"), (6, "Waist"), (7, "Legs"), (8, "Feet"), (11, "Ring 1"), (12, "Ring 2"),
+    (13, "Trinket 1"), (14, "Trinket 2"), (16, "Main hand"), (17, "Off hand"), (18, "Ranged"),
+];
+
+/// The game's item qualities, in order. Friends' apps read these names back.
+pub const QUALITIES: [&str; 6] = ["Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary"];
+
+fn quality(q: Option<i64>) -> Cell {
+    text(q.and_then(|q| QUALITIES.get(q as usize)).copied().unwrap_or_default())
+}
+
+/// Between the lines of a tooltip. Friends' apps split on it.
+pub const LINE_BREAK: &str = " · ";
+
+fn details(data: &Data, stack: &Stack) -> Cell {
+    let lines = data.tooltip(stack).iter().map(|l| match &l.right {
+        Some(right) => format!("{}  {right}", l.left),
+        None => l.left.clone(),
+    });
+    text(lines.collect::<Vec<_>>().join(LINE_BREAK))
+}
+
+/// Columns that only friends' apps read. They are in the sheet, but hidden.
+pub const FOR_THE_APP: [&str; 3] = ["Icon", "Picture", SHEET_VERSION];
+pub const SHEET_VERSION: &str = "Sheet version";
+
+/// What the "What's shared" tab says about a part. Friends' apps read these back.
+pub const SHARED: &str = "Shared";
+pub const EMPTY: &str = "Shared, but empty";
+pub const NOT_RECORDED: &str = "Not recorded yet";
+pub const NOT_SHARED: &str = "Not shared";
+
+fn text(s: impl Into<String>) -> Cell {
+    Cell::Text(s.into())
+}
+fn optional(s: &Option<String>) -> Cell {
+    text(s.clone().unwrap_or_default())
+}
+fn number(n: i64) -> Cell {
+    Cell::Number(n as f64)
+}
+
+/// "2026-12-27 17:05 UTC", which people can read and friends' apps can too.
+fn time(at: i64) -> String {
+    if at <= 0 {
+        return String::new();
+    }
+    // Civil date from days since 1970 (Howard Hinnant's algorithm).
+    let days = at.div_euclid(86_400) + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let (day, month) = (doy - (153 * mp + 2) / 5 + 1, if mp < 10 { mp + 3 } else { mp - 9 });
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    let clock = at.rem_euclid(86_400);
+    format!("{year:04}-{month:02}-{day:02} {:02}:{:02} UTC", clock / 3600, clock / 60 % 60)
+}
+
+/// The other way around. Anything that isn't such a time is None.
+pub fn read_time(text: &str) -> Option<i64> {
+    let (date, clock) = text.strip_suffix(" UTC")?.split_once(' ')?;
+    let mut parts = date.split('-').map(|p| p.parse::<i64>().ok());
+    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
+    let (hour, minute) = clock.split_once(':')?;
+    let (hour, minute): (i64, i64) = (hour.parse().ok()?, minute.parse().ok()?);
+    if !(1970..3000).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) || !(0..24).contains(&hour) || !(0..60).contains(&minute) {
+        return None;
+    }
+    let y = if month <= 2 { year - 1 } else { year };
+    let (era, yoe) = (y / 400, y % 400);
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let days = era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468;
+    Some(days * 86_400 + hour * 3600 + minute * 60)
+}
+
+/// Only what was recorded on the accounts in this sheet. Item details from
+/// another account could otherwise fill gaps and give that account away.
+pub fn data_for(accounts: &BTreeMap<String, Data>, everyone: &Data, share: &Share) -> Data {
+    let mut data = Data::default();
+    for (id, account) in accounts {
+        // `everyone` leaves out the accounts that are turned off.
+        if everyone.characters.iter().any(|c| c.account == *id && share.includes(c)) {
+            data.merge(account.clone());
+        }
+    }
+    data
+}
+
+/// The same for the same tabs, so a sheet isn't touched when nothing in it
+/// changed: Google shows when a file was last edited, and that would tell when
+/// an account that isn't shared was played. A new `LAYOUT` changes it, so
+/// existing sheets follow.
+pub fn checksum(tabs: &[Tab], canvases: &[Canvas]) -> String {
+    let sum = format!("{LAYOUT} {tabs:?}{canvases:?}").bytes().fold(0xcbf2_9ce4_8422_2325_u64, |sum, b| (sum ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{sum:016x}")
+}
+
+/// `names` maps each WoW account to the name the person gave it.
+pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec<Tab> {
+    let chosen: Vec<&Character> = data.characters.iter().filter(|c| share.includes(c)).collect();
+    let having = |part: &'static str| chosen.iter().copied().filter(move |c| share.shares(c, part));
+    let any = |part: &'static str| having(part).next().is_some() || (chosen.is_empty() && share.usually(part));
+    let item = |s: &Stack| Cell::Item(data.item_name(s), data.items.get(&s.id).and_then(|i| i.quality));
+    let info = |s: &Stack| data.items.get(&s.id).cloned().unwrap_or_default();
+    let icon = |s: &Stack| info(s).icon.map_or(text(""), number);
+
+    let mut tabs = vec![Tab {
+        id: TAB_IDS[0],
+        title: "Characters",
+        header: vec!["Character", "Level", "Race", "Class", "Faction", "Guild"],
+        rows: chosen
+            .iter()
+            .map(|c| {
+                vec![
+                    text(c.full_name()),
+                    number(c.level),
+                    optional(&c.race),
+                    optional(&c.class),
+                    optional(&c.faction),
+                    optional(&c.guild),
+                ]
+            })
+            .collect(),
+    }];
+    if any("gold") {
+        tabs[0].header.push("Gold");
+        for (row, c) in tabs[0].rows.iter_mut().zip(&chosen) {
+            row.push(if share.shares(c, "gold") { Cell::Number(c.money as f64 / 10_000.0) } else { text("") });
+        }
+    }
+
+    // One account's name alone would only hint that there are more.
+    let account_names = share.account_names && chosen.iter().any(|c| c.account != chosen[0].account);
+    if account_names {
+        tabs[0].header.push("Account");
+        for (row, c) in tabs[0].rows.iter_mut().zip(&chosen) {
+            row.push(optional(&names.get(&c.account).cloned()));
+        }
+    }
+
+    if chosen.iter().any(|c| c.picture.is_some()) {
+        tabs[0].header.push("Picture");
+        for (row, c) in tabs[0].rows.iter_mut().zip(&chosen) {
+            row.push(text(c.picture.as_ref().map(|p| format!("{p}{FULL_PICTURE}")).unwrap_or_default()));
+        }
+    }
+
+    if any("gear") {
+        let mut rows = Vec::new();
+        for c in having("gear") {
+            for (slot, slot_name) in SLOTS {
+                if let Some(s) = c.gear.get(&slot) {
+                    let level = info(s).item_level.map_or(text(""), number);
+                    rows.push(vec![text(c.full_name()), text(slot_name), item(s), level, quality(info(s).quality), details(data, s), icon(s)]);
+                }
+            }
+        }
+        tabs.push(Tab { id: TAB_IDS[1], title: "Gear", header: vec!["Character", "Slot", "Item", "Item level", "Quality", "Details", "Icon"], rows });
+    }
+
+    if any("bags") || any("bank") || any("mail") {
+        let mut rows = Vec::new();
+        for c in &chosen {
+            let mut places: Vec<(&str, Vec<&Stack>)> = Vec::new();
+            if share.shares(c, "bags") {
+                places.push(("Bags", c.bags.iter().flat_map(|b| b.slots.values()).collect()));
+            }
+            if share.shares(c, "bank") {
+                places.push(("Bank", c.bank.iter().flat_map(|b| b.slots.values()).collect()));
+            }
+            if share.shares(c, "mail") {
+                // Only the items: senders and subjects are other people's words.
+                places.push(("Mail", c.mail.iter().flat_map(|m| m.items.iter()).collect()));
+            }
+            for (place, stacks) in places {
+                // Several stacks of one item in one place become one row.
+                let mut totals: BTreeMap<(String, i64), (&Stack, i64)> = BTreeMap::new();
+                for s in stacks {
+                    totals.entry((data.item_name(s), s.id)).or_insert((s, 0)).1 += s.count;
+                }
+                for (s, count) in totals.into_values() {
+                    let i = info(s);
+                    rows.push(vec![
+                        item(s),
+                        number(count),
+                        text(c.full_name()),
+                        text(place),
+                        optional(&i.kind),
+                        optional(&i.sub_kind),
+                        quality(i.quality),
+                        details(data, s),
+                        icon(s),
+                    ]);
+                }
+            }
+        }
+        tabs.push(Tab {
+            id: TAB_IDS[2],
+            title: "Items",
+            header: vec!["Item", "Count", "Character", "Where", "Type", "Kind", "Quality", "Details", "Icon"],
+            rows,
+        });
+    }
+
+    if any("professions") {
+        let rows = having("professions")
+            .flat_map(|c| {
+                c.professions
+                    .iter()
+                    .map(|p| vec![text(c.full_name()), text(&p.name), number(p.rank), number(p.max_rank)])
+            })
+            .collect();
+        tabs.push(Tab {
+            id: TAB_IDS[3],
+            title: "Professions",
+            header: vec!["Character", "Profession", "Skill", "Maximum"],
+            rows,
+        });
+    }
+
+    if any("recipes") {
+        let mut crafters: BTreeMap<(bool, &str, i64), Vec<String>> = BTreeMap::new();
+        for c in having("recipes") {
+            for p in &c.professions {
+                for recipe in &p.recipes {
+                    crafters.entry((is_secondary(p.id, &p.name), &p.name, *recipe)).or_default().push(c.full_name());
+                }
+            }
+        }
+        let rows = crafters
+            .into_iter()
+            .map(|((_, profession, id), who)| {
+                let recipe = data.recipes.get(&id).cloned().unwrap_or_default();
+                let made = Stack { id: recipe.item_id.unwrap_or(0), ..Default::default() };
+                let materials: Vec<String> = recipe
+                    .reagents
+                    .iter()
+                    .map(|r| format!("{} × {}", r.count, data.item_name(r)))
+                    .collect();
+                vec![
+                    Cell::Item(recipe.name, info(&made).quality),
+                    text(profession),
+                    text(who.join(", ")),
+                    text(materials.join(", ")),
+                    quality(info(&made).quality),
+                    details(data, &made),
+                    info(&made).icon.or(recipe.icon).map_or(text(""), number),
+                ]
+            })
+            .collect();
+        tabs.push(Tab {
+            id: TAB_IDS[4],
+            title: "Recipes",
+            header: vec!["Recipe", "Profession", "Who can make it", "Materials", "Quality", "Details", "Icon"],
+            rows,
+        });
+    }
+
+    if having("gold").count() > 1 {
+        let gold = |copper: i64| Cell::Number(copper as f64 / 10_000.0);
+        let mut accounts: BTreeMap<&str, i64> = BTreeMap::new();
+        for c in having("gold") {
+            *accounts.entry(names.get(&c.account).map_or("", String::as_str)).or_default() += c.money;
+        }
+        let mut rows = Vec::new();
+        // Which account someone is on is a choice of its own.
+        let by_account = account_names && accounts.len() > 1;
+        if by_account {
+            rows.extend(accounts.iter().map(|(name, copper)| vec![text(*name), gold(*copper)]));
+        }
+        rows.push(vec![text("Total"), gold(accounts.values().sum())]);
+        tabs.push(Tab { id: TAB_IDS[5], title: "Gold", header: vec![if by_account { "Account" } else { "Characters" }, "Gold"], rows });
+    }
+
+    // Friends who share in the game too see whichever copy is newer.
+    // A missing bank could be private, never opened or empty. This says which.
+    let yes_no = |on: bool| text(if on { SHARED } else { NOT_SHARED });
+    let state = |c: &Character, part: &str| match () {
+        _ if !share.shares(c, part) => NOT_SHARED,
+        _ if !c.recorded(part) => NOT_RECORDED,
+        _ if c.is_empty(part) => EMPTY,
+        _ => SHARED,
+    };
+    tabs.push(Tab {
+        id: TAB_IDS[6],
+        title: "What's shared",
+        header: vec!["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Gold", "Last recorded", SHEET_VERSION],
+        rows: chosen
+            .iter()
+            .map(|c| {
+                std::iter::once(text(c.full_name()))
+                    .chain(PARTS.iter().map(|part| text(state(c, part))))
+                    .chain([yes_no(share.shares(c, "gold")), text(time(c.last_seen())), number(LAYOUT.into())])
+                    .collect()
+            })
+            .collect(),
+    });
+    tabs
+}

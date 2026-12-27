@@ -1,0 +1,258 @@
+-- Core: saved data, shared helpers and the event wiring.
+local ADDON, ns = ...
+
+ns.version = "0.9.2"
+ns.schema = 1 -- how the saved data is laid out
+-- What brings older saved data up to date: ns.upgrades[1] turns layout 1 into 2,
+-- and so on. Whoever raises ns.schema adds a step here. The companion app reads the
+-- same data, so its SCHEMA has to follow.
+ns.upgrades = {}
+
+ns.errors = {}
+
+function ns.Print(msg)
+	print("|cff7fd4ffCharacter Sheets|r: " .. msg)
+end
+
+-- The game hides some values from addons in combat. Never save or compare those.
+function ns.Clean(value)
+	if issecretvalue and issecretvalue(value) then
+		return nil
+	end
+	return value
+end
+
+local function Copy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local copy = {}
+	for key, inside in pairs(value) do
+		copy[key] = Copy(inside)
+	end
+	return copy
+end
+
+-- Returns the saved data in today's layout. When that isn't possible, it returns
+-- something to work with for now, and what is saved stays exactly as it was.
+local function Upgraded(saved)
+	local from = saved.schema or 1
+	if from == ns.schema then
+		return saved
+	elseif from > ns.schema then
+		ns.keptAside = "newer"
+		return {}
+	end
+	-- On a copy, so a step that fails halfway can't leave a mix.
+	local copy = Copy(saved)
+	for schema = from, ns.schema - 1 do
+		local ok, problem = pcall(ns.upgrades[schema], copy)
+		if not ok then
+			ns.keptAside, ns.errors.saved = "failed", tostring(problem)
+			return {}
+		end
+	end
+	copy.schema = ns.schema
+	return copy
+end
+
+local function InitDB()
+	if type(CharacterSheetsDB) ~= "table" then
+		ns.isNew = true
+		CharacterSheetsDB = {}
+	end
+	local db = Upgraded(CharacterSheetsDB)
+	if not ns.keptAside then
+		CharacterSheetsDB = db
+	end
+	db.schema = db.schema or ns.schema
+	db.addonVersion = ns.version
+	db.characters = db.characters or {}
+	db.items = db.items or {}
+	db.recipes = db.recipes or {}
+	db.tooltips = db.tooltips or {}
+	db.settings = db.settings or {}
+	db.friends = db.friends or {}
+	db.requests = db.requests or {}
+	db.ignored = db.ignored or {}
+	db.removed = db.removed or {}
+	db.sheetAdds = db.sheetAdds or {}
+	ns.db = db
+	for _, friend in ipairs(db.friends) do
+		-- From before new characters had to be added: all there are were shared.
+		if not friend.choice.seen then
+			ns.MarkSeen(friend.choice)
+		end
+	end
+end
+
+-- Why the saved data isn't in use.
+function ns.AsideText()
+	return ns.keptAside == "newer" and "Your characters were saved by a newer version of this addon. Update it to see them."
+		or "Your saved characters couldn't be brought up to date with this version of the addon."
+end
+
+-- Characters are keyed by GUID, because first names are not unique in Forever.
+function ns.Character()
+	if not ns.db then
+		return nil
+	end
+	local guid = ns.Clean(UnitGUID("player"))
+	if not guid then
+		return nil
+	end
+	local char = ns.db.characters[guid]
+	if not char then
+		char = { guid = guid, scanned = {} }
+		ns.db.characters[guid] = char
+	end
+	return char
+end
+
+-- Runs a scan and stamps when it succeeded. An error is kept for the status
+-- window, so one broken scan can't stop the others.
+local leaving = false -- between two places, or logging out
+local current = {} -- section -> the character it was recorded for in this session
+function ns.Run(section)
+	local char = not leaving and ns.Character()
+	if not char then
+		return
+	end
+	local ok, result = pcall(ns.scans[section], char)
+	if not ok then
+		ns.errors[section] = tostring(result)
+	else
+		ns.errors[section] = nil
+		if result then
+			char.scanned[section] = GetServerTime()
+			current[section] = char.guid
+			ns.QueuePush()
+		end
+	end
+	if ns.RefreshWindow then
+		ns.RefreshWindow()
+	end
+end
+
+-- Several events often fire together, so wait briefly and scan once.
+local pending = {}
+function ns.Queue(section, delay)
+	if pending[section] then
+		return
+	end
+	pending[section] = true
+	C_Timer.After(delay or 0.5, function()
+		pending[section] = nil
+		ns.Run(section)
+	end)
+end
+
+local handlers = {}
+
+function handlers.ADDON_LOADED(name)
+	if name == ADDON then
+		InitDB()
+		ns.CreateMinimapButton()
+		ns.RegisterOptions()
+	end
+end
+
+function handlers.PLAYER_ENTERING_WORLD()
+	leaving = false
+	ns.Queue("character", 2)
+	ns.Queue("gear", 2)
+	ns.Queue("bags", 2)
+	ns.Queue("professions", 3)
+	if ns.keptAside and not ns.toldAside then
+		ns.toldAside = true
+		C_Timer.After(5, function() ns.Print(ns.AsideText() .. " Nothing was lost, but nothing new is saved either.") end)
+	end
+	if ns.isNew then
+		ns.isNew = nil
+		C_Timer.After(5, function() ns.Print("Ready. " .. ns.HowToOpen() .. " to see your characters.") end)
+	end
+end
+
+function handlers.PLAYER_LEVEL_UP() ns.Queue("character", 1) end
+function handlers.PLAYER_MONEY() ns.Queue("character", 0.1) end
+function handlers.PLAYER_GUILD_UPDATE() ns.Queue("character", 1) end
+function handlers.PLAYER_EQUIPMENT_CHANGED() ns.Queue("gear") end
+function handlers.SKILL_LINES_CHANGED() ns.Queue("professions", 1) end
+
+-- Bank contents are only readable while the bank is open, so these scans run
+-- immediately instead of being queued.
+function handlers.BANKFRAME_OPENED()
+	ns.bankOpen = true
+	ns.Run("bank")
+	-- Contents can arrive a moment after the window does.
+	C_Timer.After(1, function()
+		if ns.bankOpen then
+			ns.Run("bank")
+		end
+	end)
+end
+
+function handlers.BANKFRAME_CLOSED() ns.bankOpen = false end
+
+local function BankChanged()
+	if ns.bankOpen then
+		ns.Run("bank")
+	end
+end
+handlers.PLAYERBANKSLOTS_CHANGED = BankChanged
+handlers.BANK_TABS_CHANGED = BankChanged
+
+function handlers.BAG_UPDATE_DELAYED()
+	ns.Queue("bags")
+	BankChanged()
+end
+
+-- Fires once the server has sent the inbox. MAIL_SHOW is too early: the inbox
+-- still looks empty then.
+function handlers.MAIL_INBOX_UPDATE() ns.Queue("mail", 0.3) end
+
+function handlers.TRADE_SKILL_LIST_UPDATE() ns.Queue("recipes") end
+
+function handlers.GET_ITEM_INFO_RECEIVED(itemID, success)
+	if success and ns.waitingItems[itemID] then
+		ns.RememberItem(itemID)
+	end
+	local links = success and ns.waitingTooltips[itemID]
+	if links then
+		ns.waitingTooltips[itemID] = nil
+		for link in pairs(links) do
+			ns.RememberTooltip(itemID, link)
+		end
+	end
+end
+
+function handlers.PLAYER_LEAVING_WORLD()
+	leaving, ns.bankOpen = true, false
+end
+
+-- Never read anything here: while logging out the game answers that there is no
+-- gold, which would replace what is saved. Every change was recorded when it
+-- happened, so all that's left is to say that it was still true just now.
+function handlers.PLAYER_LOGOUT()
+	leaving = true
+	local char = ns.Character()
+	for _, section in ipairs({ "character", "gear", "bags" }) do
+		if char and current[section] == char.guid then
+			char.scanned[section] = GetServerTime()
+		end
+	end
+	ns.ForgetUnusedTooltips()
+end
+
+local frame = CreateFrame("Frame")
+frame:SetScript("OnEvent", function(_, event, ...)
+	handlers[event](...)
+end)
+
+ns.missingEvents = {}
+for event in pairs(handlers) do
+	-- Registering an event the client doesn't know raises an error.
+	if not pcall(frame.RegisterEvent, frame, event) then
+		ns.missingEvents[#ns.missingEvents + 1] = event
+	end
+end

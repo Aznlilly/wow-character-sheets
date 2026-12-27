@@ -1,0 +1,169 @@
+"use strict";
+// Getting around, settings, the first run, and drawing.
+
+function go(next) {
+  page = next;
+  draft = null;
+  adding = false;
+  if (next.name !== "search" && next.name !== "items" && next.name !== "recipes") query = "";
+  Object.assign(filters, { sort: "name", down: false, shown: 100 });
+  render();
+  const main = document.getElementById("main");
+  main.scrollTop = 0;
+  if (next.name !== "search") main.querySelector("#search")?.focus();
+}
+
+// ---- sidebar
+const folded = new Map(); // which groups were opened or closed by hand
+function sidebar() {
+  const nav = (name, icon, label, extra) => h("button", { class: "link", id: `go-${name}`, "aria-current": page.name === name && "page", onclick: () => go({ name }) }, svg(icon), label, extra);
+  const alarm = title => h("span", { class: "dot bad", title });
+  const friends = new Set([...state.friends, ...state.liveFriends].map(f => f.name)).size;
+  const count = n => n > 0 && h("span", { class: "count" }, n);
+  const mine = groups(people().filter(e => e.src.mine)), others = [...Map.groupBy(people().filter(e => !e.src.mine), e => e.src.person).values()];
+  const here = page.name === "character" && page.guid;
+  const fold = (key, label, list, open) => {
+    open = folded.get(key) ?? (open || list.some(e => e.c.guid === here));
+    return [h("button", { class: "fold", id: `fold-${key}`, "aria-expanded": String(open), onclick: () => { folded.set(key, !open); render(); } }, svg("chevron"), h("span", { class: "cut" }, label), h("span", { class: "count" }, list.length)),
+      open && list.map(({ c }) => h("button", { class: "who", "aria-current": here === c.guid && "page", onclick: () => openCharacter(c) }, crest(c),
+        h("span", { style: classStyle(c) }, h("div", { class: "name named cut" }, fullName(c)), h("div", { class: "dim cut" }, [c.level || "", c.class].filter(Boolean).join(" ")))))];
+  };
+  return [
+    h("div", { class: "brand" }, "Character Sheets"),
+    h("label", { class: "find" }, svg("search"), h("input", { type: "search", id: "find", placeholder: "Search everything", "aria-label": "Search everything", value: query,
+      oninput: e => { query = e.target.value; if (query.trim()) { page = { name: "search" }; draft = null; } else if (page.name === "search") page = { name: "characters" }; drawMain(); },
+      onkeydown: e => { if (e.key === "Escape" && query) { query = ""; go({ name: "characters" }); } } }), h("kbd", {}, "Ctrl K")),
+    h("nav", {}, nav("characters", "characters", "Characters"), nav("items", "items", "Items"), nav("recipes", "recipes", "Recipes"),
+      nav("sheets", "sheet", "Sheets", Object.keys(state.shareErrors).length ? alarm("A sheet couldn't be updated") : count(state.shares.length)),
+      nav("friends", "friends", "Friends", state.friends.some(f => f.error) ? alarm("A friend's sheet can't be opened") : count(friends))),
+    h("div", { class: "roster" }, mine.map((g, i) => fold(`mine-${i}`, g.account || "My characters", g.people, true)),
+      others.map(list => fold(list[0].src.person, list[0].src.name, list, others.length < 3))),
+    h("div", { class: "foot" },
+      state.updates.app && h("div", { class: "nudge" }, h("span", { class: "grow" }, `Version ${state.updates.app} is ready`), button("Restart", restart, { kind: "main small", disabled: busy })),
+      state.updates.waiting ? h("div", { class: "nudge" }, "New addon ready. Close the game and it goes in by itself.")
+        : state.addon === "outdated" && h("div", { class: "nudge" }, h("span", { class: "grow" }, "Addon update ready"), button("Update", installAddon, { kind: "main small", disabled: busy })),
+      nav("settings", "settings", "Settings", state.dataError && alarm(state.dataError)),
+      h("div", { class: "watch", title: "The game saves when you log out" }, h("span", { class: `dot ${state.dataError ? "bad" : state.savedAt ? "good" : ""}` }), state.savedAt ? `Game saved ${ago(state.savedAt)}` : "Waiting for the game to save")),
+  ];
+}
+const installAddon = () => act("addon", () => invoke("install_addon"), "Addon installed. Restart the game if it's running.");
+const restart = () => act("restart", () => invoke("restart"));
+const lookForUpdates = () => act("look", async () => { await invoke("look_for_updates"); }, "That was the check. Anything new is on its way.");
+const chooseGame = () => act("game", () => invoke("choose_game"));
+
+// ---- settings
+function settingsPage() {
+  const fact = (icon, title, text, ...actions) => h("div", { class: "option fixed" }, svg(icon), h("div", {}, h("h3", {}, title), h("p", {}, text)), actions);
+  const change = work => async on => { try { await work(on); } catch (e) { toast(String(e), true); } render(); };
+  const section = (title, ...rows) => h("section", { class: "setting" }, h("h2", {}, title), h("div", { class: "panel" }, rows));
+  const v = state.versions, old = state.addonVersion || "unknown";
+  const addon = {
+    installed: `Version ${v.addon}. Installed and up to date.`,
+    outdated: state.updates.waiting ? `Version ${v.addon} is ready. The game has ${old}. It goes in by itself once the game is closed.` : old === v.addon ? `Version ${v.addon}. Some of its files are different. Updating puts them right.` : `Version ${v.addon} is ready. The game has ${old}. Restart the game after updating.`,
+    newer: `Version ${old} is installed. This app comes with an older one, ${v.addon}, so it leaves yours alone.`,
+  }[state.addon] || "Not installed yet.";
+  return h("div", { class: "page" }, heading("Settings"),
+    state.dataError && h("div", { class: "note error" }, svg("warn"), state.dataError),
+    section("Game",
+      fact("folder", "WoW: Forever", state.game || "Not found. Choose your World of Warcraft folder.", button(state.game ? "Change" : "Choose folder", chooseGame, { disabled: busy })),
+      fact("download", "Addon", addon, (!state.addon || state.addon === "missing" || state.addon === "outdated") && button(state.addon === "outdated" ? "Update" : "Install", installAddon, { kind: "main", disabled: busy || !state.game })),
+      option("in-game", "game", "Show everyone in the game", "The addon's window also gets your other WoW accounts and your friends. It picks up changes when you log in.", !state.hideInGame, change(async on => { await invoke("set_hide_in_game", { on: !on }); state.hideInGame = !on; }))),
+    state.accounts.length > 0 && section(manyAccounts() ? "WoW accounts" : "WoW account", state.accounts.map(accountRow),
+      manyAccounts() && h("p", { class: "faint small", style: { "padding-top": "12px", "border-top": "1px solid var(--line)" } }, "Names are for you, unless you choose to show them in a sheet or to a friend. An account you turn off disappears from the app and from your sheets.")),
+    section("Google", fact("sheet", state.signedIn ? "Signed in" : "Not signed in", state.signedIn ? "The app can only see sheets it made, or that you picked." : state.googleReady ? "Needed for sheets, and for opening friends' sheets." : NO_GOOGLE,
+      state.signedIn ? button("Sign out", () => act("out", () => invoke("sign_out"), "Signed out."), { disabled: busy }) : state.googleReady && signInButton())),
+    section("This app",
+      fact("characters", `Version ${v.app}`, `Comes with addon ${v.addon} and makes sheet version ${v.sheet}.` + (state.updates.app ? ` Version ${state.updates.app} starts next time.` : state.updates.checkedAt ? ` Looked for new versions ${ago(state.updates.checkedAt)}.` : ""),
+        state.updates.app ? button("Restart", restart, { kind: "main", disabled: busy }) : button(busy === "look" ? "Looking…" : "Look now", lookForUpdates, { disabled: busy })),
+      state.updates.problem && h("p", { class: "error small" }, state.updates.problem),
+      option("auto-update", null, "Update by itself", "Gets new versions of the app and the addon from this project's page on GitHub. The addon goes in while the game is closed.", state.autoUpdate, change(async on => { await invoke("set_auto_update", { on }); state.autoUpdate = on; })),
+      option("autostart", null, "Start with Windows", "Opens quietly next to the clock, so your sheets stay up to date.", startsWithWindows, change(async on => { await invoke("set_autostart", { on }); startsWithWindows = on; })),
+      option("tray", null, "Keep running when the window is closed", "Click the icon next to the clock to come back. Right-click it to quit.", !state.quitOnClose, change(async on => { await invoke("set_quit_on_close", { on: !on }); state.quitOnClose = !on; }))));
+}
+function accountRow(a) {
+  const save = change => act("account", () => invoke("save_account", { id: a.id, name: a.name, used: a.used, ...change }));
+  const mine = state.data.characters.filter(c => c.account === a.id);
+  return h("div", { class: "option fixed", title: `Folder: ${a.id}` },
+    h("div", {}, h("input", { type: "text", class: "text bare", id: `account-name-${a.id}`, value: a.name, maxlength: 40, "aria-label": "Account name", onchange: e => save({ name: e.target.value }) }),
+      h("p", { class: "cut" }, a.used ? mine.slice(0, 4).map(fullName).join(", ") + (mine.length > 4 ? ` and ${mine.length - 4} more` : "") || "No characters yet" : `${plural(a.characters, "character")}, turned off`)),
+    manyAccounts() && toggle(`use-${a.id}`, a.used, used => save({ used }), `Use ${a.name}`));
+}
+
+// ---- the first run
+const ready = () => state.addon !== "missing" && state.data.characters.length > 0;
+function welcomePage() {
+  const has = state.addon === "installed" || state.addon === "newer";
+  const steps = [
+    [!!state.game, "Find the game", state.game ? state.game : "It wasn't found by itself. Choose your World of Warcraft folder.", button("Choose folder", chooseGame, { kind: "main", disabled: busy })],
+    [has, "Add the addon", has ? "Installed. Restart the game if it's running." : "Copies it into the game for you. It records your characters while you play.", button(state.addon === "outdated" ? "Update" : "Install", installAddon, { kind: "main", disabled: busy })],
+    [state.data.characters.length > 0, "Play, then log out", state.data.characters.length ? `${plural(state.data.characters.length, "character")} recorded.` : "Your characters appear here by themselves. To get everything, on each character:",
+      null, [["bank", "Open your bank"], ["mail", "Open a mailbox"], ["professions", "Open each profession's window"]]],
+  ];
+  const now = steps.findIndex(s => !s[0]);
+  return h("div", { class: "page welcome" }, h("div", {}, h("h1", {}, "Character Sheets"), h("p", { class: "dim", style: { "font-size": "17px", "margin-top": "10px" } }, "Every character, bag, bank and recipe you have in WoW: Forever, in one place.")),
+    state.dataError && h("div", { class: "note error" }, svg("warn"), state.dataError),
+    h("div", {}, steps.map(([done, title, text, action, todo], i) => h("section", { class: `step ${done ? "done" : i === now ? "now" : "later"}` }, h("div", { class: "mark" }, done ? svg("check") : i + 1),
+      h("div", {}, h("h2", {}, title), h("p", { class: "dim cut" }, text), !done && i === now && todo && h("div", { class: "todo" }, todo.map(([icon, what]) => h("div", {}, svg(icon, true), what)))), !done && i === now && action))),
+    h("div", {}, now < 0 ? button("Show my characters", () => go({ name: "characters" }), { kind: "main" }) : button("Look around first", () => go({ name: "characters" }), { kind: "quiet" })));
+}
+
+// ---- drawing
+let drawn = "";
+function drawMain() {
+  const main = document.getElementById("main");
+  const character = page.name === "character" && find(page.guid);
+  if (page.name === "character" && !character) page = { name: "characters" };
+  checkScope();
+  // Typing in the search box only redraws this column, so the sidebar follows here.
+  for (const el of document.querySelectorAll("nav .link, #go-settings")) el.toggleAttribute("aria-current", false), el.id === `go-${page.name}` && el.setAttribute("aria-current", "page");
+  document.body.classList.toggle("plain", page.name === "welcome");
+  const key = page.name + (page.guid || "") + !!draft, scrolled = key === drawn ? main.scrollTop : 0;
+  drawn = key;
+  main.replaceChildren(...[
+    state.dataError && page.name !== "settings" && page.name !== "welcome" && h("div", { class: "note error", style: { "margin-bottom": "20px" } }, svg("warn"), state.dataError),
+    character ? characterPage(character) : { characters: charactersPage, items: itemsPage, recipes: recipesPage, search: searchPage, sheets: sheetsPage, friends: friendsPage, settings: settingsPage, welcome: welcomePage }[page.name](),
+  ].filter(Boolean));
+  main.scrollTop = scrolled;
+}
+/** Draws everything again, and puts the focus and the cursor back where they were. */
+function render() {
+  const active = document.activeElement, id = active?.id, typed = active?.matches?.("input[type=text], input[type=search]") && [active.selectionStart, active.selectionEnd];
+  const roster = document.querySelector(".roster")?.scrollTop || 0;
+  document.getElementById("side").replaceChildren(...sidebar().flat(9).filter(Boolean));
+  document.querySelector(".roster").scrollTop = roster;
+  drawMain();
+  const again = id && document.getElementById(id);
+  if (again && again !== document.activeElement) {
+    again.focus({ preventScroll: true });
+    if (typed) again.setSelectionRange(...typed);
+  }
+}
+async function load() {
+  state = await invoke("view");
+  // Two sheets with the same friend's name belong to one person.
+  sources = [{ person: "mine", mine: true, name: "Me", data: state.data }, ...[...state.friends, ...state.liveFriends].map(f => ({ ...f, person: `friend:${f.name}` }))];
+}
+async function refresh() {
+  await load();
+  render();
+}
+// New data arriving must not wipe what someone is typing or choosing.
+async function changed() {
+  // The app may have newer figures. The old ones stay until those are here.
+  figures.forEach(f => { f.old = true; });
+  const active = document.activeElement;
+  if (draft || busy || active?.matches("input[type=text], select")) return load();
+  const first = page.name === "welcome" && !ready();
+  await refresh();
+  if (first && ready()) { page = { name: "characters" }; render(); toast("Your characters are in."); }
+}
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && page.name !== "welcome") { e.preventDefault(); document.getElementById("find").select(); }
+});
+(async () => {
+  await window.__TAURI__.event.listen("changed", changed);
+  startsWithWindows = await invoke("autostart").catch(() => false);
+  await load();
+  if (!ready() && !state.friends.length) page = { name: "welcome" };
+  render();
+})();

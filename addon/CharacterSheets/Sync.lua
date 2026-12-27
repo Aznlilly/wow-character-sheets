@@ -1,0 +1,1540 @@
+-- Sync: shares characters directly in the game, with friends and between the
+-- owner's own WoW accounts. Both sides add the other's character first. After that
+-- each addon sends what its owner chose, and then only what changes. Two accounts
+-- of one owner send each other everything, once both say that is what they are.
+-- Everything travels as addon whispers.
+local _, ns = ...
+
+local PREFIX = "CharacterSheets"
+local PIECE = 225 -- the game allows 255 bytes, and each piece carries a header
+local BATCH = 6000
+local MOST_PIECES, MOST_CHARACTERS, MOST_REQUESTS = 600, 60, 20
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "gold" }
+local IS_PART = {}
+for _, part in ipairs(PARTS) do
+	IS_PART[part] = true
+end
+
+-- What is only known while playing: who is online, what they already have.
+local peers = {}
+
+local function Peer(friend)
+	peers[friend] = peers[friend] or { queue = {}, have = nil, incoming = nil }
+	return peers[friend]
+end
+
+local receiving, drawing = false, false
+local function Changed()
+	ns.UpdateMinimapButton()
+	if not ns.RefreshWindow then
+		return
+	elseif not receiving then
+		ns.RefreshWindow()
+	elseif not drawing then
+		-- With many friends online, data comes in all the time. Draw it now and then.
+		drawing = true
+		C_Timer.After(0.5, function()
+			drawing = false
+			ns.RefreshWindow()
+		end)
+	end
+end
+
+local function Key(name)
+	return (name:lower():gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""))
+end
+
+-- Every name a friend is known by, for comparing and for reaching them.
+local function NamesOf(friend)
+	local names = { [Key(friend.added)] = friend.added }
+	for _, char in pairs(friend.characters) do
+		if char.name then
+			names[Key(ns.FullName(char))] = ns.FullName(char)
+		end
+	end
+	return names
+end
+
+local function MyName()
+	local char = ns.Character()
+	return char and char.name and ns.FullName(char)
+end
+
+-- ---- The owner's other accounts
+
+-- Everything is only shared when both sides chose "My other account", so taking a
+-- friend for yourself by mistake shares nothing more than before.
+function ns.IsOwn(friend)
+	return friend.kind == "own" and friend.theirKind == "own"
+end
+
+-- The app's record of the same account, when there is one. It brings the name.
+function ns.AppAccount(friend)
+	for _, source in ipairs(ns.shared and ns.shared.sources or {}) do
+		if source.mine then
+			for guid in pairs(friend.characters) do
+				if source.characters[guid] then
+					return source
+				end
+			end
+		end
+	end
+end
+
+-- What this account is called, and whether that comes from the app. Nil until
+-- there is a name.
+function ns.MyAccountName()
+	for _, source in ipairs(ns.shared and ns.shared.sources or {}) do
+		if source.mine and source.account then
+			for guid in pairs(source.characters) do
+				if ns.db.characters[guid] then
+					return source.account, true
+				end
+			end
+		end
+	end
+	return ns.db.settings.accountName, false
+end
+
+function ns.OtherAccountName(friend)
+	local app = ns.AppAccount(friend)
+	if app and app.account then
+		return app.account, true
+	elseif friend.label then
+		return friend.label, false
+	end
+	for _, char in pairs(friend.characters) do
+		if char.account then
+			return char.account, false
+		end
+	end
+	return nil, false
+end
+
+-- Asks the game who is on the other side: "own", "friend" (on the owner's
+-- Battle.net friends list) or nil when it can't tell. The id comes from the other
+-- side, so it only counts when the game gives it the name that is whispering.
+local function Recognize(friend)
+	local name = Peer(friend).name
+	for guid, char in pairs(friend.characters) do
+		if name and char.name and Key(ns.FullName(char)) == Key(name) and not ns.db.characters[guid] then
+			local app = ns.AppAccount(friend)
+			if app and app.characters[guid] and Key(ns.FullName(app.characters[guid])) == Key(name) then
+				return "own"
+			end
+			local _, _, _, _, _, known = GetPlayerInfoByGUID(guid)
+			known = ns.Clean(known)
+			if type(known) ~= "string" or Key(known) ~= Key(name) then
+				return nil
+			end
+			if ns.Clean(C_AccountInfo.IsGUIDRelatedToLocalAccount(guid)) == true then
+				return "own"
+			end
+			local account = C_BattleNet.GetAccountInfoByGUID(guid)
+			local tag, _, mine = account and ns.Clean(account.battleTag), BNGetInfo()
+			if tag and tag == ns.Clean(mine) then
+				return "own"
+			end
+			return account and ns.Clean(account.isFriend) == true and "friend" or nil
+		end
+	end
+end
+
+-- ---- What a friend may see
+
+-- The choice made for a friend: made here, or taken from one of the owner's
+-- sheets. Nil when that sheet is gone, and then nothing is sent.
+function ns.Choice(friend)
+	if not friend.sheet then
+		return friend.choice
+	end
+	for _, sheet in ipairs(ns.shared and ns.shared.sheets or {}) do
+		if sheet.id == friend.sheet then
+			return sheet
+		end
+	end
+	return nil
+end
+
+-- The choice made here for one account: its own parts, true for the same as the
+-- others, or false when it isn't shared. Until someone chooses, only the account
+-- being played is: a friend shouldn't learn about another one by accident.
+function ns.AccountChoice(choice, accountKey)
+	local own = choice.own[accountKey or "?"]
+	if own == nil then
+		return accountKey == "me"
+	end
+	return own
+end
+
+-- The table that holds the parts shared of one character, or nil when it isn't
+-- shared. In a sheet's choice, `own` goes by character.
+local function Allowed(choice, guid, accountKey)
+	if choice.only and not choice.only[guid] or choice.skip and choice.skip[guid] then
+		return nil
+	end
+	if choice.id then
+		return choice.own and choice.own[guid] or choice
+	end
+	local own = ns.AccountChoice(choice, accountKey)
+	-- A character made after the choice waits to be added, unless new ones may join.
+	if own and choice.seen and not choice.auto and not choice.seen[guid] then
+		return nil
+	end
+	return own == true and choice or own or nil
+end
+
+-- Marks every character there is now, of one account or all, as decided on.
+function ns.MarkSeen(choice, accountKey)
+	choice.seen = choice.seen or {}
+	for _, entry in ipairs(ns.MyEntries()) do
+		if accountKey == nil or entry.accountKey == accountKey then
+			choice.seen[entry.key] = true
+		end
+	end
+end
+
+function ns.IsShared(friend, entry)
+	local choice = ns.Choice(friend)
+	return ns.IsOwn(friend) or choice ~= nil and Allowed(choice, entry.key, entry.accountKey) ~= nil
+end
+
+-- Adds one character to what a friend sees, or takes it out. Only that one: when
+-- its account wasn't shared yet, the others on it stay out.
+function ns.ShareCharacter(friend, entry, on)
+	local choice = friend.choice
+	choice.seen = choice.seen or {}
+	if on and not ns.AccountChoice(choice, entry.accountKey) then
+		for _, other in ipairs(ns.MyEntries()) do
+			if other.accountKey == entry.accountKey then
+				choice.seen[other.key] = nil
+			end
+		end
+		choice.own[entry.accountKey] = true
+	end
+	choice.seen[entry.key], choice.skip[entry.key] = true, not on or nil
+	ns.Chose(friend)
+end
+
+-- Whether the companion app should ask about this character for a sheet: others of
+-- this account are in it, and it was never decided on, here or there.
+local function SheetAsks(sheet, guid)
+	local asked = ns.db.sheetAdds[sheet.id]
+	if not sheet.only or sheet.joins or sheet.only[guid] or sheet.known and sheet.known[guid] or asked and asked[guid] ~= nil then
+		return false
+	end
+	for other in pairs(ns.db.characters) do
+		if sheet.only[other] then
+			return true
+		end
+	end
+	return false
+end
+
+-- Everyone who doesn't have the character being played, and was never told no:
+-- { friend, news } where news means its whole WoW account is new to them, or
+-- { sheet }, which the companion app changes after the next save.
+function ns.Offers()
+	local me, found = ns.Character(), {}
+	if not me or not me.name then
+		return found
+	end
+	for _, friend in ipairs(ns.db.friends) do
+		local choice = friend.choice
+		if friend.kind ~= "own" and not friend.sheet and not choice.skip[me.guid] and not Allowed(choice, me.guid, "me") then
+			local on = ns.AccountChoice(choice, "me")
+			if on or choice.ask then
+				found[#found + 1] = { friend = friend, news = not on }
+			end
+		end
+	end
+	for _, sheet in ipairs(ns.shared and ns.shared.sheets or {}) do
+		if SheetAsks(sheet, me.guid) then
+			found[#found + 1] = { sheet = sheet }
+		end
+	end
+	return found
+end
+
+function ns.AddToSheet(sheet, guid, on)
+	ns.db.sheetAdds[sheet.id] = ns.db.sheetAdds[sheet.id] or {}
+	ns.db.sheetAdds[sheet.id][guid] = on
+end
+
+-- Gives other friends the same choices as this one: who and what they see.
+function ns.CopyChoice(from, to)
+	local function copy(value)
+		if type(value) ~= "table" then
+			return value
+		end
+		local out = {}
+		for key, inner in pairs(value) do
+			out[key] = copy(inner)
+		end
+		return out
+	end
+	to.choice, to.sheet = copy(from.choice), from.sheet
+	ns.Chose(to)
+end
+
+-- Being online on a character that isn't shared would give it away, so nothing
+-- at all is sent or answered then.
+local function MayTalk(friend)
+	local choice, me = ns.Choice(friend), ns.Character()
+	if me and ns.IsOwn(friend) then
+		return true
+	end
+	return choice ~= nil and me ~= nil and Allowed(choice, me.guid, "me") ~= nil
+end
+
+local function Checksum(text)
+	local sum = 5381
+	for index = 1, #text do
+		sum = (sum * 33 + text:byte(index)) % 4294967296
+	end
+	return sum
+end
+
+local function Stack(stack, slot)
+	return { slot or 0, stack.id, stack.count, stack.link or "", stack.name or "" }
+end
+
+-- Lists in a fixed order, so the same content always has the same checksum.
+local PACK = {}
+function PACK.gear(found)
+	local out = {}
+	for _, slot in ipairs(ns.SLOTS) do
+		if found.data[slot[1]] then
+			out[#out + 1] = Stack(found.data[slot[1]], slot[1])
+		end
+	end
+	return out
+end
+function PACK.bags(found)
+	local ids, out = {}, {}
+	for id in pairs(found.data) do
+		ids[#ids + 1] = id
+	end
+	table.sort(ids)
+	for _, id in ipairs(ids) do
+		local bag = found.data[id]
+		local row = { bag.size }
+		for slot = 1, bag.size do
+			if bag.slots[slot] then
+				row[#row + 1] = Stack(bag.slots[slot], slot)
+			end
+		end
+		out[#out + 1] = row
+	end
+	return out
+end
+PACK.bank = PACK.bags
+-- Only the items: senders and subjects are other people's words.
+function PACK.mail(_, entry)
+	local out = {}
+	ns.EachStack(entry, "mail", function(stack) out[#out + 1] = Stack(stack) end)
+	return out
+end
+-- Between the owner's own accounts the messages stay whole.
+local function PackMessages(found)
+	local out = {}
+	for _, message in ipairs(found.data.messages or {}) do
+		local row = { message.sender or "", message.subject or "", message.money or 0 }
+		for _, stack in ipairs(message.items or {}) do
+			row[#row + 1] = Stack(stack)
+		end
+		out[#out + 1] = row
+	end
+	return out
+end
+function PACK.professions(found)
+	local out = {}
+	for _, profession in pairs(found.data) do
+		out[#out + 1] = { profession.name or "?", profession.rank or 0, profession.maxRank or 0 }
+	end
+	table.sort(out, function(a, b) return a[1] < b[1] end)
+	return out
+end
+function PACK.recipes(_, entry)
+	local out = {}
+	for _, profession in ipairs(ns.Professions(entry)) do
+		if #profession.recipes > 0 then
+			local row = { profession.name }
+			for _, recipe in ipairs(profession.recipes) do
+				local reagents = {}
+				for _, reagent in ipairs(recipe.reagents or {}) do
+					reagents[#reagents + 1] = reagent.id
+					reagents[#reagents + 1] = reagent.count
+				end
+				row[#row + 1] = { recipe.name, recipe.itemID or 0, recipe.icon or 0, reagents }
+			end
+			out[#out + 1] = row
+		end
+	end
+	return out
+end
+
+local function Info(entry, accountNames)
+	local char = entry.char
+	return {
+		char.name, char.surname or "", char.level or 0, char.race or "", char.class or "", char.classFile or "",
+		char.faction or "", char.guild or "", char.region or "", accountNames and not entry.unnamed and entry.account or "",
+	}
+end
+
+local NOTHING = { own = { me = false } }
+local EVERYTHING = { own = {} }
+for _, part in ipairs(PARTS) do
+	EVERYTHING[part] = true
+end
+
+-- While one change goes out to many friends, each part is only packed once.
+local packed
+local function Pack(entry, part, kind, make)
+	local key = entry.key .. part .. kind
+	local unit = packed and packed[key]
+	if not unit then
+		local data = make()
+		local text = C_EncodingUtil.SerializeCBOR(data)
+		unit = { guid = entry.key, part = part, sum = Checksum(text), size = #text, data = data }
+		if packed then
+			packed[key] = unit
+		end
+	end
+	return unit
+end
+
+-- Everything this friend may see now: the outline, and one unit per part. An own
+-- account gets all of this account, and hears about the others from themselves.
+local function Shareable(friend)
+	local whole = ns.IsOwn(friend)
+	local choice = whole and EVERYTHING or ns.Choice(friend) or NOTHING
+	local outline, units = { parts = {}, characters = {} }, {}
+	local used, entries, first = {}, {}, nil
+	-- One account's name alone would only hint that there are more.
+	local accountNames = false
+	local mine = packed and packed.mine or ns.MyEntries()
+	if packed then
+		packed.mine = mine
+	end
+	for _, entry in ipairs(mine) do
+		if Allowed(choice, entry.key, entry.accountKey) then
+			entries[#entries + 1] = entry
+			first = first or entry.accountKey
+			accountNames = accountNames or choice.accountNames and entry.accountKey ~= first
+		end
+	end
+	accountNames = accountNames or whole
+	for _, entry in ipairs(entries) do
+		local allowed = Allowed(choice, entry.key, entry.accountKey)
+		if #outline.characters < MOST_CHARACTERS then
+			local waiting, private = {}, {}
+			local function add(part, kind, make)
+				units[#units + 1] = Pack(entry, part, kind, make)
+			end
+			add("info", accountNames and "named" or "", function() return Info(entry, accountNames) end)
+			for _, part in ipairs(PARTS) do
+				if not allowed[part] then
+					private[#private + 1] = part
+				else
+					used[part] = true
+					if part == "gold" then
+						add(part, "", function() return { entry.gold or 0 } end)
+					elseif part == "mail" and whole and entry.parts.mail then
+						add(part, "whole", function() return PackMessages(entry.parts.mail) end)
+					elseif entry.parts[part] then
+						add(part, "", function() return PACK[part](entry.parts[part], entry) end)
+					else
+						waiting[#waiting + 1] = part
+					end
+				end
+			end
+			outline.characters[#outline.characters + 1] = { entry.key, waiting, ns.LastSeen(entry.char), private }
+		end
+	end
+	for _, part in ipairs(PARTS) do
+		if used[part] then
+			outline.parts[#outline.parts + 1] = part
+		end
+	end
+	return outline, units
+end
+
+-- ---- Sending
+
+local R = Enum.SendAddonMessageResult or {}
+local pumping = false
+local Pump
+
+local function Wake(delay)
+	if not pumping then
+		pumping = true
+		C_Timer.After(delay, function()
+			pumping = false
+			Pump()
+		end)
+	end
+end
+
+local function GoneOffline(friend)
+	local peer = Peer(friend)
+	peer.online, peer.have, peer.incoming, peer.outline = false, nil, nil, nil
+	peer.queue, peer.dirty, peer.total, peer.leaving = {}, false, 0, false
+	Changed()
+end
+
+-- { name, text, friend }. The first ones go to where someone was last seen. The
+-- rest only matters to those who play something else now.
+local hellos, guesses = {}, {}
+local asked = {} -- names that were tried, whose "not found" message is hidden
+
+local function CanSend()
+	if InCombatLockdown() then
+		return false
+	end
+	return not (C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown())
+end
+
+local SMALL = 12
+local nextPeer, guessed, longTurn = 0, false, false
+local function NextHello(list)
+	local hello = list[1]
+	return hello.name, hello.text, function()
+		asked[Key(hello.name)] = GetTime()
+		table.remove(list, 1)
+		guessed = list == guesses
+	end
+end
+
+local function NextMessage()
+	if #hellos > 0 then
+		return NextHello(hellos)
+	elseif #guesses > 0 and not guessed then
+		return NextHello(guesses)
+	end
+	guessed = false
+	-- Friends take turns with small updates. In between, whoever is closest to having
+	-- everything gets the rest, so a long first exchange holds nobody up.
+	local friends, found, long = ns.db.friends, nil, nil
+	for step = 1, #friends do
+		local index = (nextPeer + step - 1) % #friends + 1
+		local peer = Peer(friends[index])
+		if #peer.queue > 0 and peer.name then
+			if #peer.queue <= SMALL then
+				found = found or index
+			elseif not long or #peer.queue < #Peer(friends[long]).queue then
+				long = index
+			end
+		end
+	end
+	if long and (longTurn or not found) then
+		found, longTurn = long, false
+	else
+		longTurn = true
+	end
+	if found then
+		local friend = friends[found]
+		local peer = Peer(friend)
+		return peer.name, peer.queue[1], function()
+			table.remove(peer.queue, 1)
+			if found ~= long then
+				nextPeer = found
+			end
+			if #peer.queue == 0 then
+				peer.total = 0
+				Changed()
+			end
+		end, friend
+	end
+	if #guesses > 0 then
+		return NextHello(guesses)
+	end
+end
+
+function Pump()
+	local name, text, done, friend = NextMessage()
+	if not name then
+		return
+	end
+	if not CanSend() then
+		Wake(3)
+		return
+	end
+	if friend and not MayTalk(friend) and not Peer(friend).leaving then
+		GoneOffline(friend)
+		Wake(0.1)
+		return
+	end
+	local result = C_ChatInfo.SendAddonMessage(PREFIX, text, "WHISPER", name)
+	if result == R.AddonMessageThrottle or result == R.ChannelThrottle then
+		Wake(3)
+		return
+	elseif result == R.AddOnMessageLockdown then
+		Wake(15)
+		return
+	end
+	done()
+	if friend and result == R.TargetOffline then
+		GoneOffline(friend)
+	elseif result == R.GeneralError or result == R.InvalidPrefix or result == R.InvalidMessage then
+		ns.errors.sync = "message refused, result " .. tostring(result)
+	end
+	if friend and #Peer(friend).queue == 0 then
+		local me = ns.Character()
+		if me and Peer(friend).have and Peer(friend).have[me.guid] then
+			-- From now on they look for this character too.
+			friend.told = friend.told or {}
+			friend.told[me.guid] = true
+		end
+		if Peer(friend).dirty then
+			ns.Push(friend)
+		elseif Peer(friend).leaving then
+			GoneOffline(friend)
+		end
+	end
+	-- Dungeons and battlegrounds allow one message a second.
+	Wake(IsInInstance() and 1.1 or 0.3)
+end
+
+local function Say(name, text, friend, guess)
+	local list = guess and guesses or hellos
+	list[#list + 1] = { name = name, text = text, friend = friend }
+	Wake(0.1)
+end
+
+-- Sends a hidden message to the character being played, for the check. Returns
+-- nothing when it is on its way, and otherwise "busy" or "lost" and why.
+function ns.SendTest(text)
+	local name = MyName()
+	if not (C_ChatInfo and C_ChatInfo.SendAddonMessage and C_EncodingUtil) then
+		return "lost", "this game version has no addon messages"
+	elseif not name or not CanSend() then
+		return "busy"
+	end
+	asked[Key(name)] = GetTime()
+	local result = C_ChatInfo.SendAddonMessage(PREFIX, "T:" .. text, "WHISPER", name)
+	if result == R.AddonMessageThrottle or result == R.ChannelThrottle or result == R.AddOnMessageLockdown then
+		return "busy", "result " .. tostring(result)
+	elseif type(result) == "number" and result ~= (R.Success or 0) then
+		return "lost", "result " .. tostring(result)
+	end
+end
+
+local lastID = 0
+local function Queue(friend, kind, content)
+	local peer = Peer(friend)
+	local packed = C_EncodingUtil.EncodeBase64(C_EncodingUtil.CompressString(C_EncodingUtil.SerializeCBOR(content)))
+	lastID = lastID % 999 + 1
+	local pieces = math.ceil(#packed / PIECE)
+	for index = 1, pieces do
+		peer.queue[#peer.queue + 1] = ("%s:%d:%d:%d:%s"):format(kind, lastID, index, pieces, packed:sub((index - 1) * PIECE + 1, index * PIECE))
+	end
+	peer.total = #peer.queue
+	Wake(0.1)
+end
+
+-- Sends what this friend doesn't have yet. They have to say what they have first.
+function ns.Push(friend)
+	local peer = Peer(friend)
+	if not peer.online or not peer.have or not (MayTalk(friend) or peer.leaving) then
+		return
+	end
+	if #peer.queue > 0 then
+		peer.dirty = true
+		return
+	end
+	peer.dirty = false
+	local outline, units = Shareable(friend)
+	local shape, new = { outline.parts }, {}
+	for _, character in ipairs(outline.characters) do
+		shape[#shape + 1] = { character[1], character[2], character[4] }
+	end
+	-- Starts over from what is shared now: the other side drops everything else.
+	local had = peer.have
+	-- Another of the owner's accounts may have shared characters that haven't
+	-- reached this one yet. They can stay.
+	local others = false
+	for key, own in pairs((ns.Choice(friend) or NOTHING).own or {}) do
+		others = others or key ~= "me" and own ~= false
+	end
+	if others and not ns.IsOwn(friend) then
+		local mine = {}
+		for _, entry in ipairs(ns.MyEntries()) do
+			mine[entry.key] = true
+		end
+		for guid in pairs(peer.held or {}) do
+			if not mine[guid] then
+				outline.keep = outline.keep or {}
+				outline.keep[#outline.keep + 1] = guid
+			end
+		end
+	end
+	peer.have = {}
+	for _, unit in ipairs(units) do
+		peer.have[unit.guid] = peer.have[unit.guid] or {}
+		peer.have[unit.guid][unit.part] = unit.sum
+		if not had[unit.guid] or had[unit.guid][unit.part] ~= unit.sum then
+			new[#new + 1] = unit
+		end
+	end
+	local sum = Checksum(C_EncodingUtil.SerializeCBOR(shape))
+	if sum ~= peer.outline then
+		peer.outline = sum
+		Queue(friend, "O", outline)
+	end
+	local times = {}
+	for _, character in ipairs(outline.characters) do
+		times[character[1]] = character[3]
+	end
+	local batch, size = {}, 0
+	for _, unit in ipairs(new) do
+		batch[#batch + 1] = { unit.guid, unit.part, unit.sum, unit.data, times[unit.guid] }
+		size = size + unit.size
+		if size > BATCH then
+			Queue(friend, "U", batch)
+			batch, size = {}, 0
+		end
+	end
+	if #batch > 0 then
+		Queue(friend, "U", batch)
+	end
+	if ns.IsOwn(friend) then
+		ns.PassOnFriends(friend)
+	end
+	Changed()
+end
+
+-- Changes often come in bursts, such as looting, so they are sent together.
+local pushing = false
+function ns.QueuePush()
+	if pushing or not ns.db then
+		return
+	end
+	pushing = true
+	C_Timer.After(5, function()
+		pushing, packed = false, {}
+		for _, friend in ipairs(ns.db.friends) do
+			ns.Push(friend)
+		end
+		packed = nil
+	end)
+end
+
+local function SendHave(friend)
+	local have = {}
+	for guid, sums in pairs(friend.sums) do
+		local row = { guid }
+		for part, sum in pairs(sums) do
+			row[#row + 1] = part
+			row[#row + 1] = sum
+		end
+		have[#have + 1] = row
+	end
+	Queue(friend, "H", have)
+end
+
+-- Tells the other side what the owner says they are: another account, or a friend.
+local function SendKind(friend)
+	local peer = Peer(friend)
+	peer.queue[#peer.queue + 1] = "K:1:" .. (friend.kind == "own" and "own" or "friend")
+	Wake(0.1)
+end
+
+-- Older addons pass over messages they don't know, this one included.
+local function SendVersion(friend)
+	local peer = Peer(friend)
+	peer.queue[#peer.queue + 1] = "V:" .. ns.version
+	Wake(0.1)
+end
+
+local function VersionNumber(text)
+	local major, minor, patch = text:match("^(%d+)%.(%d+)%.(%d+)$")
+	return major and #text <= 11 and tonumber(major) * 1e6 + tonumber(minor) * 1e3 + tonumber(patch) or nil
+end
+
+-- kind: "own" or "friend". Chosen by hand it stays, whatever the game says.
+function ns.SetKind(friend, kind)
+	if friend.kind == kind then
+		return
+	end
+	friend.kind = kind
+	if Peer(friend).online then
+		SendKind(friend)
+	end
+	ns.ChoiceChanged(friend)
+end
+
+-- ---- Getting to know each other
+
+-- "?" asks and "!" answers. Both carry the secret the other side gave out, which
+-- lets a friend's other characters in, and the secret for them to use.
+local function Hello(friend, name, kind, guess)
+	Say(name, ("%s:1:%s:%s"):format(kind, friend.theirSecret or "", friend.mySecret), kind == "?" and friend or nil, guess)
+end
+
+function ns.Greet(friend)
+	if not MayTalk(friend) then
+		return
+	end
+	local names, me, last = NamesOf(friend), MyName(), friend.last and Key(friend.last)
+	-- The one they played last comes first. An answer calls off the rest.
+	if last and names[last] then
+		Hello(friend, names[last], "?")
+	end
+	for key, name in pairs(names) do
+		if key ~= last and (not me or key ~= Key(me)) then
+			Hello(friend, name, "?", last ~= nil and names[last] ~= nil)
+		end
+	end
+end
+
+-- A friend looks for the characters they know about. One they haven't heard of
+-- yet has to keep looking for them instead.
+local function LookAgain()
+	local me = ns.Character()
+	for _, friend in ipairs(ns.db and ns.db.friends or {}) do
+		if me and friend.linked and not Peer(friend).online and not (friend.told and friend.told[me.guid]) then
+			ns.Greet(friend)
+		end
+	end
+end
+
+local function Secret()
+	local out = {}
+	for index = 1, 16 do
+		out[index] = ("%x"):format(math.random(0, 15))
+	end
+	return table.concat(out)
+end
+
+-- A friend who already shares a sheet, found by a character both have.
+function ns.SheetPerson(names)
+	for _, source in ipairs(ns.shared and ns.shared.sources or {}) do
+		if not source.mine and not source.live then
+			for _, char in pairs(source.characters) do
+				if names[Key(ns.FullName(char))] then
+					return source.person
+				end
+			end
+		end
+	end
+end
+
+function ns.FriendName(friend)
+	if friend.kind == "own" then
+		return ns.OtherAccountName(friend) or ns.IsOwn(friend) and "Other account" or friend.added, false
+	end
+	local sheet = ns.SheetPerson(NamesOf(friend))
+	return sheet or friend.label or friend.added, sheet ~= nil
+end
+
+function ns.AddFriend(name)
+	name = name:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""):gsub("|", "")
+	local me = MyName()
+	if name == "" or #name > 60 then
+		return nil, "Type a character name."
+	elseif me and Key(me) == Key(name) then
+		return nil, "That's you."
+	end
+	for _, friend in ipairs(ns.db.friends) do
+		if Key(friend.added) == Key(name) then
+			return friend
+		end
+	end
+	local friend = {
+		added = name, mySecret = Secret(), linked = false,
+		-- Starts like the "Crafting, for friends" sheet.
+		choice = { professions = true, recipes = true, skip = {}, own = {} }, changed = GetServerTime(),
+		parts = {}, characters = {}, recipes = {}, sums = {},
+	}
+	ns.MarkSeen(friend.choice)
+	table.insert(ns.db.friends, friend)
+	ns.db.requests[Key(name)] = nil
+	ns.QueuePush()
+	ns.Greet(friend)
+	Changed()
+	return friend
+end
+
+local function Forget(friend)
+	friend.linked = false
+	friend.parts, friend.characters, friend.recipes, friend.sums = {}, {}, {}, {}
+end
+
+function ns.RemoveFriend(friend)
+	local peer = Peer(friend)
+	if peer.online and peer.name and MayTalk(friend) then
+		Say(peer.name, "X:1")
+	end
+	for index, other in ipairs(ns.db.friends) do
+		if other == friend then
+			table.remove(ns.db.friends, index)
+			break
+		end
+	end
+	peers[friend] = nil
+	-- So the owner's other accounts forget them too.
+	ns.db.removed[friend.mySecret] = GetServerTime()
+	ns.QueuePush()
+	Changed()
+end
+
+function ns.DismissRequest(key)
+	ns.db.requests[key] = nil
+	ns.db.ignored[key] = true
+	Changed()
+end
+
+-- The secret comes first: only the paired friend has it, on any character.
+local function FindFriend(name, secret)
+	for _, friend in ipairs(ns.db.friends) do
+		if secret ~= "" and friend.mySecret == secret then
+			return friend
+		end
+	end
+	for _, friend in ipairs(ns.db.friends) do
+		if Key(friend.added) == Key(name) then
+			return friend
+		end
+	end
+end
+
+-- Someone can be added by one character and answer on another. That is one
+-- friend, so whoever is still waiting under a name they turn out to have goes.
+local function Tidy(friend)
+	local names = NamesOf(friend)
+	for index = #ns.db.friends, 1, -1 do
+		local other = ns.db.friends[index]
+		if other ~= friend and not other.linked and names[Key(other.added)] then
+			friend.label = friend.label or other.label
+			table.remove(ns.db.friends, index)
+			peers[other] = nil
+		end
+	end
+end
+
+-- ---- Receiving
+
+-- Friends' data comes from someone else's computer: keep only what has the
+-- right shape, and never let text carry the game's codes for links and pictures.
+local function Text(value, most)
+	if type(value) ~= "string" or value == "" then
+		return nil
+	end
+	return (value:sub(1, most or 80):gsub("%c", " "):gsub("|", "||"))
+end
+local function Number(value, most)
+	if type(value) ~= "number" or value ~= value or value < 0 then
+		return 0
+	end
+	return math.floor(math.min(value, most or 2147483647))
+end
+local function Rows(value, most)
+	local rows = {}
+	for index, row in ipairs(type(value) == "table" and value or {}) do
+		if index > most then
+			break
+		end
+		if type(row) == "table" then
+			rows[#rows + 1] = row
+		end
+	end
+	return rows
+end
+
+-- Tooltips take a lot of room, and friends can have thousands of items. What they
+-- wear gets its own. Anything else has the one every copy of that item shares.
+local function ReadStack(row, worn)
+	local id = Number(row[2])
+	if id == 0 then
+		return nil
+	end
+	local link = type(row[4]) == "string" and #row[4] < 300 and row[4]:match("^item:[%w:%-]+$") or nil
+	ns.RememberItem(id)
+	ns.RememberTooltip(id, worn and link or nil)
+	return { id = id, count = math.max(1, Number(row[3])), link = link, name = Text(row[5]) }, Number(row[1], 500)
+end
+
+local function ReadBags(data)
+	local bags = {}
+	for index, row in ipairs(Rows(data, 40)) do
+		local bag = { size = Number(row[1], 200), slots = {} }
+		for _, item in ipairs(Rows({ select(2, unpack(row)) }, 200)) do
+			local stack, slot = ReadStack(item)
+			if stack and slot >= 1 and slot <= bag.size then
+				bag.slots[slot] = stack
+			end
+		end
+		bags[index] = bag
+	end
+	return bags
+end
+
+local READ = {}
+function READ.info(char, data)
+	char.name, char.surname, char.level = Text(data[1]) or "?", Text(data[2]), Number(data[3], 1000)
+	char.race, char.class, char.classFile = Text(data[4]), Text(data[5]), Text(data[6])
+	char.faction, char.guild, char.region = Text(data[7]), Text(data[8]), Text(data[9])
+	char.account = Text(data[10])
+end
+function READ.gold(char, data) char.money = Number(data[1], 1e12) end
+function READ.gear(char, data)
+	char.gear = {}
+	for _, row in ipairs(Rows(data, 30)) do
+		local stack, slot = ReadStack(row, true)
+		if stack then
+			char.gear[slot] = stack
+		end
+	end
+end
+function READ.bags(char, data) char.bags = ReadBags(data) end
+function READ.bank(char, data) char.bank = ReadBags(data) end
+function READ.mail(char, data)
+	local items, messages = {}, {}
+	for _, row in ipairs(Rows(data, 1000)) do
+		if type(row[1]) == "string" then
+			local message = { sender = Text(row[1]), subject = Text(row[2]), money = Number(row[3], 1e12), items = {} }
+			for _, item in ipairs(Rows({ select(4, unpack(row)) }, 30)) do
+				message.items[#message.items + 1] = ReadStack(item)
+			end
+			messages[#messages + 1] = message
+		else
+			items[#items + 1] = ReadStack(row)
+		end
+	end
+	if #items > 0 then
+		messages[1] = { subject = "Items in the mail", items = items }
+	end
+	char.mail = { total = 0, messages = messages }
+	char.mail.total = #char.mail.messages
+end
+function READ.professions(char, data)
+	char.professions = {}
+	for index, row in ipairs(Rows(data, 30)) do
+		char.professions[index] = { name = Text(row[1]) or "?", rank = Number(row[2], 10000), maxRank = Number(row[3], 10000) }
+	end
+end
+function READ.recipes(char, data, friend)
+	char.recipes = {}
+	for index, row in ipairs(Rows(data, 30)) do
+		local known, profession = {}, Text(row[1]) or "?"
+		for _, item in ipairs(Rows({ select(2, unpack(row)) }, 2000)) do
+			local name, itemID = Text(item[1]), Number(item[2])
+			if name then
+				-- One friend's characters can know the same recipe.
+				local key = Checksum(profession .. "\n" .. name)
+				local reagents, list = {}, type(item[4]) == "table" and item[4] or {}
+				for at = 1, math.min(#list, 40), 2 do
+					local id = Number(list[at])
+					if id > 0 then
+						ns.RememberItem(id)
+						reagents[#reagents + 1] = { id = id, count = Number(list[at + 1]) }
+					end
+				end
+				if itemID > 0 then
+					ns.RememberItem(itemID)
+					ns.RememberTooltip(itemID)
+				end
+				local icon = Number(item[3])
+				friend.recipes[key] = { name = name, itemID = itemID > 0 and itemID or nil, icon = icon > 0 and icon or nil, reagents = reagents }
+				known[key] = true
+			end
+		end
+		char.recipes[index] = { name = profession, known = known }
+	end
+end
+
+local GAME_FIELD = { gold = "money" }
+
+-- The outline says who and what is shared now. Anything else is dropped.
+local function ReadOutline(friend, content)
+	local parts, shared, listed = {}, {}, {}
+	for _, part in ipairs(type(content.parts) == "table" and content.parts or {}) do
+		if IS_PART[part] and not shared[part] then
+			parts[#parts + 1], shared[part] = part, true
+		end
+	end
+	for _, row in ipairs(Rows(content.characters, MOST_CHARACTERS)) do
+		local guid = type(row[1]) == "string" and row[1]:match("^Player%-[%w%-]+$")
+		if guid and #guid < 60 then
+			listed[guid] = true
+			local char = friend.characters[guid] or {}
+			char.unrecorded, char.private, char.at = {}, {}, math.max(Number(row[3], 1e11), char.at or 0)
+			for _, part in ipairs(type(row[4]) == "table" and row[4] or {}) do
+				if shared[part] then
+					char.private[part] = true
+				end
+			end
+			for _, part in ipairs(type(row[2]) == "table" and row[2] or {}) do
+				if shared[part] then
+					char.unrecorded[part] = true
+				end
+			end
+			for _, part in ipairs(PARTS) do
+				if not shared[part] or char.private[part] or char.unrecorded[part] then
+					char[GAME_FIELD[part] or part] = nil
+					if friend.sums[guid] then
+						friend.sums[guid][part] = nil
+					end
+				end
+			end
+			friend.characters[guid] = char
+			friend.sums[guid] = friend.sums[guid] or {}
+		end
+	end
+	for _, guid in ipairs(type(content.keep) == "table" and content.keep or {}) do
+		listed[guid] = true
+	end
+	for guid in pairs(friend.characters) do
+		if not listed[guid] then
+			friend.characters[guid], friend.sums[guid] = nil, nil
+		end
+	end
+	friend.parts, friend.shared = parts, shared
+end
+
+local function ReadUnits(friend, content)
+	for _, unit in ipairs(Rows(content, 1000)) do
+		local guid, part, data = unit[1], unit[2], unit[4]
+		local char = friend.characters[guid]
+		-- Someone's other account can have an older copy. Newer things stay.
+		local at = Number(unit[5], 1e11)
+		local old = char and at < (char.at or 0) and (part == "info" and char.name or char[GAME_FIELD[part] or part]) ~= nil
+		if char and not old and READ[part] and type(data) == "table" and (part == "info" or (friend.shared and friend.shared[part] and not (char.private and char.private[part]))) then
+			READ[part](char, data, friend)
+			friend.sums[guid][part] = Number(unit[3], 4294967296)
+			char.at = math.max(at, char.at or 0)
+		end
+	end
+	friend.at = GetServerTime()
+	Tidy(friend)
+	friend.recognized = Recognize(friend) or friend.recognized
+	if friend.recognized == "own" and not friend.kind then
+		ns.SetKind(friend, "own")
+	end
+end
+
+local function ReadHave(friend, content)
+	local have = {}
+	for _, row in ipairs(Rows(content, MOST_CHARACTERS)) do
+		local sums = {}
+		for at = 2, math.min(#row, 40), 2 do
+			sums[row[at]] = row[at + 1]
+		end
+		have[row[1] or 0] = sums
+	end
+	local peer = Peer(friend)
+	peer.have, peer.held, peer.outline = have, have, nil
+	ns.Push(friend)
+end
+
+-- ---- Friends, on every account of the owner
+
+-- How one of the owner's accounts is told apart in the choices made here.
+local function AccountKey(friend)
+	local app = ns.AppAccount(friend)
+	return app and app.key or "g" .. friend.mySecret
+end
+
+local function Parts(choice)
+	local parts = {}
+	for _, part in ipairs(PARTS) do
+		parts[part] = type(choice) == "table" and choice[part] == true or nil
+	end
+	return parts
+end
+
+local function Listed(set)
+	local list = {}
+	for guid in pairs(set or {}) do
+		list[#list + 1] = guid
+	end
+	table.sort(list)
+	return list
+end
+
+local function Set(list)
+	local set = {}
+	for _, guid in ipairs(type(list) == "table" and list or {}) do
+		if type(guid) == "string" and #guid < 60 then
+			set[guid] = true
+		end
+	end
+	return set
+end
+
+-- What one account shares: its own parts, true, false, or nil when undecided.
+local function AsAccount(value)
+	if type(value) == "table" then
+		return Parts(value)
+	end
+	return type(value) == "boolean" and value or nil
+end
+
+-- Pairing is between people. The owner's accounts pass their friends on to each
+-- other, with the secrets that prove who they are, so nobody is added twice.
+function ns.PassOnFriends(account)
+	local key, list, removed = AccountKey(account), {}, {}
+	for _, friend in ipairs(ns.db.friends) do
+		if friend.kind ~= "own" then
+			local choice = friend.choice
+			list[#list + 1] = {
+				added = friend.added, label = friend.label, last = friend.last, sheet = friend.sheet, changed = friend.changed or 0, linked = friend.linked,
+				mySecret = friend.mySecret, theirSecret = friend.theirSecret, parts = Parts(choice), auto = choice.auto, accountNames = choice.accountNames,
+				skip = Listed(choice.skip), seen = Listed(choice.seen), mine = AsAccount(ns.AccountChoice(choice, "me")), yours = AsAccount(choice.own[key]),
+			}
+		end
+	end
+	for secret, at in pairs(ns.db.removed) do
+		removed[#removed + 1] = { secret, at }
+	end
+	table.sort(removed, function(a, b) return a[1] < b[1] end)
+	local content = { list = list, removed = removed }
+	local sum, peer = Checksum(C_EncodingUtil.SerializeCBOR(content)), Peer(account)
+	if sum ~= peer.friends then
+		peer.friends = sum
+		Queue(account, "F", content)
+	end
+end
+
+local function ReadFriends(account, content)
+	if not ns.IsOwn(account) then
+		return
+	end
+	local key, known, touched = AccountKey(account), {}, {}
+	for _, row in ipairs(Rows(content.removed, 200)) do
+		if type(row[1]) == "string" and row[1]:match("^%x+$") then
+			ns.db.removed[row[1]] = math.max(Number(row[2]), ns.db.removed[row[1]] or 0)
+		end
+	end
+	for index = #ns.db.friends, 1, -1 do
+		local friend = ns.db.friends[index]
+		if ns.db.removed[friend.mySecret] then
+			GoneOffline(friend)
+			table.remove(ns.db.friends, index)
+			peers[friend] = nil
+		else
+			known[friend.mySecret] = friend
+		end
+	end
+	for _, row in ipairs(Rows(content.list, 100)) do
+		local secret, added = row.mySecret, Text(row.added, 60)
+		if added and type(secret) == "string" and secret:match("^%x+$") and #secret <= 32 and not ns.db.removed[secret] then
+			local friend, changed = known[secret], Number(row.changed)
+			if not friend then
+				local double = false
+				for _, other in ipairs(ns.db.friends) do
+					double = double or NamesOf(other)[Key(added)] ~= nil
+				end
+				if not double then
+					friend = { added = added, mySecret = secret, linked = false, changed = -1, choice = { skip = {}, own = { me = false }, ask = true }, parts = {}, characters = {}, recipes = {}, sums = {} }
+					table.insert(ns.db.friends, friend)
+				end
+			end
+			if friend and not friend.theirSecret and type(row.theirSecret) == "string" and row.theirSecret:match("^%x+$") and #row.theirSecret <= 32 then
+				friend.theirSecret, friend.linked, friend.last = row.theirSecret, row.linked == true, Text(row.last, 60)
+				touched[#touched + 1] = friend
+			end
+			-- The latest choice counts, whichever account it was made on.
+			if friend and changed > (friend.changed or 0) then
+				local old, mine, yours = friend.choice, AsAccount(row.mine), AsAccount(row.yours)
+				local choice = Parts(row.parts)
+				choice.auto, choice.accountNames = row.auto == true or nil, row.accountNames == true or nil
+				choice.skip, choice.seen, choice.own, choice.ask = Set(row.skip), Set(row.seen), old.own, old.ask
+				choice.own[key] = mine
+				if yours ~= nil then
+					choice.own.me, choice.ask = yours, nil
+				end
+				friend.choice, friend.changed, friend.label = choice, changed, Text(row.label, 40)
+				friend.sheet = Text(row.sheet)
+				touched[#touched + 1] = friend
+			end
+		end
+	end
+	for _, friend in ipairs(touched) do
+		ns.ChoiceChanged(friend)
+	end
+	if #touched > 0 and ns.ShowOffer then
+		ns.ShowOffer()
+	end
+end
+
+local READERS = { O = ReadOutline, U = ReadUnits, H = ReadHave, F = ReadFriends }
+
+-- Long messages arrive in pieces, in order.
+local function Collect(friend, kind, id, index, pieces, text)
+	local peer = Peer(friend)
+	local incoming = peer.incoming
+	if index == 1 then
+		incoming = { kind = kind, id = id, pieces = pieces, parts = {} }
+		peer.incoming = incoming
+	end
+	if not incoming or incoming.id ~= id or incoming.kind ~= kind or #incoming.parts ~= index - 1 or pieces > MOST_PIECES then
+		-- Something was lost. Saying what arrived gets the rest sent again.
+		peer.incoming = nil
+		if not peer.repairing then
+			peer.repairing = true
+			C_Timer.After(10, function()
+				peer.repairing = false
+				if peer.online then
+					SendHave(friend)
+				end
+			end)
+		end
+		return
+	end
+	incoming.parts[index] = text
+	peer.progress = pieces > 5 and index < pieces and math.floor(100 * index / pieces) or nil
+	if index < pieces then
+		return
+	end
+	peer.incoming = nil
+	local ok, content = pcall(function()
+		return C_EncodingUtil.DeserializeCBOR(C_EncodingUtil.DecompressString(C_EncodingUtil.DecodeBase64(table.concat(incoming.parts))))
+	end)
+	if ok and type(content) == "table" then
+		local read, problem = pcall(READERS[kind], friend, content)
+		if not read then
+			ns.errors.sync = tostring(problem)
+		end
+	end
+	Changed()
+end
+
+local function Request(name)
+	local key, count = Key(name), 0
+	for _ in pairs(ns.db.requests) do
+		count = count + 1
+	end
+	if ns.db.ignored[key] or ns.db.requests[key] or count >= MOST_REQUESTS then
+		return
+	end
+	ns.db.requests[key] = name
+	-- The next time the window opens, it opens on the answer.
+	ns.unanswered = true
+	ns.Print(name .. " wants to share characters with you. " .. ns.HowToOpen() .. " to answer.")
+	Changed()
+end
+
+local function Greeted(name, kind, secret, theirSecret)
+	local friend = FindFriend(name, secret)
+	if not friend then
+		if kind == "?" then
+			Request(name)
+		end
+		return
+	end
+	if not MayTalk(friend) then
+		return
+	end
+	local peer = Peer(friend)
+	-- A new greeting means a new start on their side, also after a crash.
+	peer.name, peer.online = name, true
+	peer.have, peer.outline, peer.incoming, peer.queue = nil, nil, nil, {}
+	peer.version, peer.ahead = nil, nil
+	friend.theirSecret, friend.linked, friend.last = theirSecret, true, name
+	for _, list in ipairs({ hellos, guesses }) do
+		for index = #list, 1, -1 do
+			if list[index].friend == friend then
+				table.remove(list, index)
+			end
+		end
+	end
+	if kind == "?" then
+		Hello(friend, name, "!")
+	end
+	SendKind(friend)
+	SendVersion(friend)
+	SendHave(friend)
+	Changed()
+end
+
+local function Received(prefix, text, channel, sender)
+	prefix, text, sender = ns.Clean(prefix), ns.Clean(text), ns.Clean(sender)
+	if prefix ~= PREFIX or channel ~= "WHISPER" or not text or not sender or not ns.db then
+		return
+	end
+	local test = text:match("^T:(%d+)$")
+	if test then
+		ns.TestArrived(test)
+		return
+	end
+	-- Forever sends plain full names. Elsewhere a realm can follow.
+	local name = sender:gsub("|", ""):gsub("%-[^%-]*$", "")
+	local kind, secret, theirSecret = text:match("^([?!]):1:(%x*):(%x+)$")
+	if kind then
+		if #theirSecret <= 32 then
+			Greeted(name, kind, secret, theirSecret)
+		end
+		return
+	end
+	-- A greeting this version can't read yet: they have a much newer addon.
+	local ahead = tonumber(text:match("^[?!]:(%d%d?):") or 1) > 1
+	if ahead then
+		local friend = FindFriend(name, "")
+		if friend then
+			Peer(friend).ahead = true
+			Changed()
+		end
+		return
+	end
+	for _, friend in ipairs(ns.db.friends) do
+		local peer = Peer(friend)
+		if friend.linked and peer.online and peer.name and Key(peer.name) == Key(name) and MayTalk(friend) then
+			if text == "X:1" then
+				Forget(friend)
+				GoneOffline(friend)
+			elseif text == "B:1" then
+				GoneOffline(friend)
+				-- They may be playing on their other account as well.
+				C_Timer.After(5, function()
+					if friend.linked and not Peer(friend).online then
+						ns.Greet(friend)
+					end
+				end)
+			elseif VersionNumber(text:match("^V:(.*)$") or "") then
+				peer.version = text:sub(3)
+				Changed()
+			elseif text == "K:1:own" or text == "K:1:friend" then
+				local was = ns.IsOwn(friend)
+				friend.theirKind = text:sub(5)
+				if ns.IsOwn(friend) ~= was then
+					ns.ChoiceChanged(friend)
+				end
+				Changed()
+			else
+				local type, id, index, pieces, piece = text:match("^([OUHF]):(%d+):(%d+):(%d+):(.*)$")
+				if type then
+					Collect(friend, type, tonumber(id), tonumber(index), tonumber(pieces), piece)
+				end
+			end
+			return
+		end
+	end
+end
+
+-- ---- What the window shows
+
+function ns.FriendStatus(friend)
+	local peer, name = Peer(friend), ns.FriendName(friend)
+	if not ns.IsOwn(friend) and friend.sheet and not ns.Choice(friend) then
+		return "The sheet you chose isn't there any more. Nothing is sent until you choose again."
+	elseif not MayTalk(friend) then
+		return "Paused: you don't share the character you're playing now."
+	elseif peer.ahead and not peer.online then
+		return "Their addon is too new for yours. Update yours to share with them."
+	elseif not friend.linked and friend.kind == "own" then
+		return "Waiting. On the other account, add " .. (MyName() or "this character") .. ". Both accounts have to be online."
+	elseif not friend.linked then
+		return "Waiting. " .. name .. " has to add " .. (MyName() or "your character") .. " too, and you both have to be online."
+	elseif not peer.online then
+		return "Offline." .. (friend.at and (" Last update " .. ns.Ago(friend.at) .. ".") or "")
+	elseif #peer.queue > 5 then
+		return ("Connected. Sending, %d%% done."):format(100 - 100 * #peer.queue / math.max(peer.total or 1, #peer.queue))
+	elseif peer.progress then
+		return ("Connected. Receiving, %d%% done."):format(peer.progress)
+	end
+	if friend.kind == "own" and not ns.IsOwn(friend) then
+		return "Connected. On the other account, choose “My other account” for " .. (MyName() or "this character") .. " too."
+	end
+	local theirs = peer.version and VersionNumber(peer.version)
+	if theirs and theirs ~= VersionNumber(ns.version) then
+		local newer = theirs > VersionNumber(ns.version)
+		return ("Connected. Their addon is %s (%s), so something new may be missing until %s is updated."):format(newer and "newer than yours" or "older than yours", peer.version, newer and "yours" or "theirs")
+	end
+	return "Connected. Changes are sent as they happen."
+end
+
+function ns.IsConnected(friend)
+	return Peer(friend).online == true
+end
+
+-- The WoW accounts a choice can be made for, once there is more than one.
+function ns.MyAccounts()
+	local accounts, seen = {}, {}
+	for _, entry in ipairs(ns.MyEntries()) do
+		local key = entry.accountKey
+		if key and not seen[key] then
+			seen[key] = true
+			accounts[#accounts + 1] = { key = key, name = entry.account or "This account" }
+		end
+	end
+	return #accounts > 1 and accounts or {}
+end
+
+-- The owner chose something for this friend.
+function ns.Chose(friend)
+	friend.changed = math.max(GetServerTime(), (friend.changed or 0) + 1)
+	ns.QueuePush()
+	ns.ChoiceChanged(friend)
+end
+
+-- After a different choice: whoever can't be reached now is caught up later.
+function ns.ChoiceChanged(friend)
+	local peer = Peer(friend)
+	if peer.online then
+		-- Hiding the character being played still has to be passed on, once.
+		peer.leaving = not MayTalk(friend)
+		ns.Push(friend)
+	else
+		GoneOffline(friend)
+		ns.Greet(friend)
+	end
+	Changed()
+end
+
+-- ---- Events
+
+local frame = CreateFrame("Frame")
+frame:SetScript("OnEvent", function(_, event, ...)
+	if event == "CHAT_MSG_ADDON" then
+		receiving = true
+		Received(...)
+		receiving = false
+	elseif event == "PLAYER_LOGOUT" then
+		for _, friend in ipairs(ns.db and ns.db.friends or {}) do
+			local peer = Peer(friend)
+			if peer.online and peer.name and MayTalk(friend) then
+				C_ChatInfo.SendAddonMessage(PREFIX, "B:1", "WHISPER", peer.name)
+			end
+			GoneOffline(friend)
+		end
+	elseif event == "PLAYER_ENTERING_WORLD" then
+		local isLogin, isReload = ...
+		if isLogin or isReload then
+			-- Late enough for the character's own scan to be in.
+			C_Timer.After(8, function()
+				for _, friend in ipairs(ns.db.friends) do
+					ns.Greet(friend)
+				end
+				if ns.ShowOffer then
+					ns.ShowOffer()
+				end
+			end)
+		end
+	end
+end)
+if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix and C_EncodingUtil then
+	C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
+	frame:RegisterEvent("CHAT_MSG_ADDON")
+	frame:RegisterEvent("PLAYER_LOGOUT")
+	frame:RegisterEvent("PLAYER_ENTERING_WORLD")
+	C_Timer.NewTicker(180, LookAgain)
+end
+
+-- Trying a friend who is offline makes the game say so in chat. Only hide that
+-- for names this addon just tried.
+if ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter and ERR_CHAT_PLAYER_NOT_FOUND_S then
+	ChatFrameUtil.AddMessageEventFilter("CHAT_MSG_SYSTEM", function(_, _, text)
+		text = ns.Clean(text)
+		if type(text) ~= "string" then
+			return false
+		end
+		for name, at in pairs(asked) do
+			if GetTime() - at < 20 and text:lower() == ERR_CHAT_PLAYER_NOT_FOUND_S:format(name):lower() then
+				return true
+			end
+		end
+		return false
+	end)
+end

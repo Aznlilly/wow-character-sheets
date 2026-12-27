@@ -1,0 +1,489 @@
+//! The sheet tabs made to be looked at, with portraits, figures and item icons.
+//! The plain tabs hold the same data for sorting, and friends' apps read those.
+use crate::model::{is_secondary, Character, Data, Stack, FULL_PICTURE};
+use crate::share::{Share, LAYOUT, SLOTS};
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Every tab id used here, in the order of the tabs.
+pub const CANVAS_IDS: [i64; 4] = [71101, 71102, 71103, 71104];
+
+/// A tab where every spot has its own place and look, instead of rows of data.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Canvas {
+    pub id: i64,
+    pub title: &'static str,
+    /// Widths and heights in pixels.
+    pub columns: Vec<i64>,
+    pub rows: Vec<i64>,
+    /// Later ones cover earlier ones.
+    pub spots: Vec<Spot>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Spot {
+    pub row: usize,
+    pub column: usize,
+    /// How many rows and columns it covers. They become one cell.
+    pub rows: usize,
+    pub columns: usize,
+    pub content: Content,
+    pub fill: Option<u32>,
+    pub color: u32,
+    pub size: i64,
+    pub bold: bool,
+    /// The typeface for names and titles.
+    pub display: bool,
+    /// 0 is left or top, 1 the middle, 2 right or bottom.
+    pub across: usize,
+    pub down: usize,
+    pub wrap: bool,
+    pub underline: Option<u32>,
+    /// Shows when the pointer is on it.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Content {
+    /// Only a color, so nothing is merged.
+    #[default]
+    Fill,
+    Text(String),
+    /// Always one of Blizzard's own picture addresses, built from numbers.
+    Picture(String),
+    /// A whole character, drawn larger than its spot, which cuts off the edges.
+    Figure(String),
+    /// How many of `BAR` squares are filled.
+    Bar(usize),
+}
+
+/// How large a figure's picture is drawn. Blizzard's are 1600 by 1200, and out of
+/// 48 real ones no character left the middle 820 by 820. The stage shows a bit more.
+pub const FIGURE: [i64; 2] = [1000, 750];
+
+pub const BAR: usize = 20;
+pub const BAR_REST: u32 = 0x3A3D42;
+pub const BACK: u32 = 0x121314;
+const PANEL: u32 = 0x1D1F22;
+const TILE: u32 = 0x282B2F;
+const TEXT: u32 = 0xF1EFE9;
+const DIM: u32 = 0xA3A29C;
+const GOLD: u32 = 0xF0C75E;
+
+fn class_color(c: &Character) -> u32 {
+    let class = c.class_file.as_deref().or(c.class.as_deref()).unwrap_or_default();
+    match class.to_uppercase().as_str() {
+        "WARRIOR" => 0xD0A67A,
+        "PALADIN" => 0xF48CBA,
+        "HUNTER" => 0xAAD372,
+        "ROGUE" => 0xFFF468,
+        "SHAMAN" => 0x4C9BF5,
+        "MAGE" => 0x3FC7EB,
+        "WARLOCK" => 0x9C9DF5,
+        "DRUID" => 0xFF8A24,
+        _ => TEXT,
+    }
+}
+
+fn quality_color(quality: Option<i64>) -> u32 {
+    match quality {
+        Some(0) => 0x9D9D9D,
+        Some(2) => 0x3FD65B,
+        Some(3) => 0x4A9EFF,
+        Some(4) => 0xB97AFF,
+        Some(5) => 0xFF9433,
+        _ => TEXT,
+    }
+}
+
+/// `color` at `part` of 100 over the panel.
+fn tint(color: u32, part: u32) -> u32 {
+    [16, 8, 0].iter().fold(0, |all, shift| {
+        let mix = (((color >> shift) & 255) * part + ((PANEL >> shift) & 255) * (100 - part)) / 100;
+        all | mix << shift
+    })
+}
+
+fn thousands(n: i64) -> String {
+    let digits = n.to_string();
+    let first = digits.len() % 3;
+    let groups = digits.as_bytes()[first..].chunks(3).map(|c| std::str::from_utf8(c).unwrap());
+    std::iter::once(&digits[..first]).chain(groups).filter(|g| !g.is_empty()).collect::<Vec<_>>().join(",")
+}
+
+fn money(copper: i64) -> String {
+    match (copper / 10_000, copper / 100 % 100, copper % 100) {
+        (0, 0, copper) => format!("{copper}c"),
+        (0, silver, _) => format!("{silver}s"),
+        (gold, 0, _) => format!("{}g", thousands(gold)),
+        (gold, silver, _) => format!("{}g {silver}s", thousands(gold)),
+    }
+}
+
+impl Canvas {
+    fn new(at: usize, title: &'static str, columns: &[i64]) -> Canvas {
+        Canvas { id: CANVAS_IDS[at], title, columns: columns.to_vec(), rows: vec![24], spots: Vec::new() }
+    }
+
+    fn row(&mut self, height: i64) -> usize {
+        self.rows.push(height);
+        self.rows.len() - 1
+    }
+
+    fn put(&mut self, row: usize, column: usize, rows: usize, columns: usize, content: Content) -> &mut Spot {
+        self.spots.push(Spot { row, column, rows, columns, content, color: TEXT, size: 10, down: 1, ..Default::default() });
+        self.spots.last_mut().unwrap()
+    }
+
+    fn text(&mut self, row: usize, column: usize, columns: usize, text: impl Into<String>, size: i64, color: u32) -> &mut Spot {
+        let spot = self.put(row, column, 1, columns, Content::Text(text.into()));
+        (spot.size, spot.color) = (size, color);
+        spot
+    }
+
+    fn fill(&mut self, row: usize, column: usize, rows: usize, columns: usize, color: u32) {
+        self.put(row, column, rows, columns, Content::Fill).fill = Some(color);
+    }
+
+    /// An item's icon on a tile, with its name and details as the note.
+    fn icon(&mut self, data: &Data, row: usize, column: usize, rows: usize, stack: &Stack, icon: Option<i64>) {
+        let info = data.items.get(&stack.id);
+        let content = match icon.or(info.and_then(|i| i.icon)) {
+            Some(icon) => Content::Picture(format!("https://render.worldofwarcraft.com/forever-us/icons/56/{icon}.jpg")),
+            None => Content::Text("?".into()),
+        };
+        let lines = data.tooltip(stack).iter().map(|l| match &l.right {
+            Some(right) => format!("{}   {right}", l.left),
+            None => l.left.clone(),
+        });
+        let note = std::iter::once(data.item_name(stack)).chain(lines).collect::<Vec<_>>().join("\n");
+        let spot = self.put(row, column, rows, 1, content);
+        (spot.fill, spot.across, spot.color, spot.note) = (Some(TILE), 1, DIM, Some(note));
+        spot.underline = Some(quality_color(info.and_then(|i| i.quality)));
+    }
+
+    fn heading(&mut self, title: &str, columns: usize) -> usize {
+        let row = self.row(52);
+        self.text(row, 1, columns, title, 24, TEXT).display = true;
+        row
+    }
+
+    /// The empty edge below everything, so the last row doesn't touch the end.
+    fn done(mut self) -> Canvas {
+        self.row(40);
+        self
+    }
+}
+
+fn about(c: &Character) -> String {
+    let level = (c.level > 0).then(|| format!("Level {}", c.level));
+    [level, c.race.clone(), c.class.clone()].into_iter().flatten().collect::<Vec<_>>().join(" ")
+}
+
+fn average_level(data: &Data, c: &Character) -> Option<i64> {
+    // A shirt and a tabard don't count.
+    let worn = c.gear.iter().filter(|(slot, _)| !matches!(slot, 4 | 19));
+    let levels: Vec<i64> = worn.map(|(_, s)| data.items.get(&s.id).and_then(|i| i.item_level).unwrap_or(0)).collect();
+    let sum: i64 = levels.iter().sum();
+    (sum > 0).then(|| (sum as f64 / levels.len() as f64).round() as i64)
+}
+
+/// The same choices as `share::tabs`: nothing here that isn't there as well.
+pub fn canvases(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec<Canvas> {
+    let chosen: Vec<&Character> = data.characters.iter().filter(|c| share.includes(c)).collect();
+    if chosen.is_empty() {
+        return Vec::new();
+    }
+    let shows = |c: &Character, part: &str| share.shares(c, part) && c.recorded(part) && !c.is_empty(part);
+    let mut out = vec![overview(data, share, names, &chosen)];
+    let armed: Vec<&Character> = chosen.iter().copied().filter(|c| shows(c, "gear")).collect();
+    if !armed.is_empty() {
+        out.push(armory(data, share, &armed));
+    }
+    if chosen.iter().any(|c| ["bags", "bank", "mail"].iter().any(|p| shows(c, p))) {
+        out.push(storage(data, &chosen, &shows));
+    }
+    if chosen.iter().any(|c| shows(c, "professions") || shows(c, "recipes")) {
+        out.push(crafting(data, &chosen, &shows));
+    }
+    out
+}
+
+fn overview(data: &Data, share: &Share, names: &BTreeMap<String, String>, chosen: &[&Character]) -> Canvas {
+    let mut page = Canvas::new(0, "Overview", &[24, 5, 76, 16, 290, 300, 110, 150, 16, 24]);
+    let title = page.heading("Characters", 4);
+    let golden: Vec<&Character> = chosen.iter().copied().filter(|c| share.shares(c, "gold")).collect();
+    let sum = |some: &[&Character]| money(some.iter().map(|c| c.money).sum());
+    if golden.len() > 1 {
+        page.text(title, 5, 4, format!("{}  in all", sum(&golden)), 14, GOLD).across = 2;
+    }
+    // One account's name alone would only hint that there are more.
+    let by_account = share.account_names && chosen.iter().any(|c| c.account != chosen[0].account);
+    let accounts: Vec<Option<&String>> = if by_account {
+        let mut seen: Vec<Option<&String>> = Vec::new();
+        for c in chosen {
+            if !seen.contains(&Some(&c.account)) {
+                seen.push(Some(&c.account));
+            }
+        }
+        seen
+    } else {
+        vec![None]
+    };
+    for account in accounts {
+        let people: Vec<&Character> = chosen.iter().copied().filter(|c| account.is_none_or(|a| c.account == *a)).collect();
+        if let Some(name) = account.and_then(|a| names.get(a)) {
+            page.row(14);
+            let row = page.row(34);
+            page.text(row, 1, 4, name.as_str(), 15, TEXT).display = true;
+            let golden: Vec<&Character> = people.iter().copied().filter(|c| share.shares(c, "gold")).collect();
+            if golden.len() > 1 {
+                page.text(row, 5, 4, sum(&golden), 11, GOLD).across = 2;
+            }
+        }
+        for c in people {
+            let color = class_color(c);
+            page.row(10);
+            let (row, below) = (page.row(40), page.row(36));
+            page.fill(row, 1, 2, 8, tint(color, 14));
+            page.fill(row, 1, 2, 1, color);
+            if let Some(picture) = &c.picture {
+                page.put(row, 2, 2, 1, Content::Picture(format!("{picture}-avatar.jpg"))).across = 1;
+            } else {
+                let spot = page.put(row, 2, 2, 1, Content::Text(c.name.chars().take(1).collect()));
+                (spot.size, spot.display, spot.across, spot.color) = (28, true, 1, color);
+            }
+            let name = page.text(row, 4, 1, c.full_name(), 17, color);
+            (name.display, name.down) = (true, 2);
+            let guild = c.guild.as_ref().map(|g| format!("  <{g}>")).unwrap_or_default();
+            page.text(below, 4, 1, about(c) + &guild, 9, DIM).down = 0;
+            if share.shares(c, "professions") {
+                let known: Vec<_> = c.professions.iter().filter(|p| p.max_rank > 0).collect();
+                let line = |some: &[&crate::model::Profession]| some.iter().map(|p| format!("{} {}", p.name, p.rank)).collect::<Vec<_>>().join(",  ");
+                // Primary ones on the first line, the others below.
+                let first = known.iter().filter(|p| !is_secondary(p.id, &p.name)).count();
+                let half = if first == 0 { known.len().min(2) } else { first };
+                page.text(row, 5, 1, line(&known[..half]), 10, TEXT).down = 2;
+                page.text(below, 5, 1, line(&known[half..]), 9, DIM).down = 0;
+            }
+            let mut fact = |column: usize, value: String, label: &str, color: u32| {
+                let spot = page.text(row, column, 1, value, 14, color);
+                (spot.across, spot.down, spot.display) = (2, 2, true);
+                let spot = page.text(below, column, 1, label, 9, DIM);
+                (spot.across, spot.down) = (2, 0);
+            };
+            if let Some(level) = average_level(data, c).filter(|_| share.shares(c, "gear")) {
+                fact(6, level.to_string(), "Item level", TEXT);
+            }
+            if share.shares(c, "gold") {
+                fact(7, money(c.money), "Gold", GOLD);
+            }
+        }
+    }
+    page.row(24);
+    let row = page.row(24);
+    page.text(row, 1, 5, format!("Made with Character Sheets, sheet version {LAYOUT}"), 8, 0x6E6D69);
+    page.done()
+}
+
+const LEFT: [i64; 8] = [1, 2, 3, 15, 5, 4, 19, 9];
+const RIGHT: [i64; 8] = [10, 6, 7, 8, 11, 12, 13, 14];
+const WEAPONS: [i64; 3] = [16, 17, 18];
+
+fn armory(data: &Data, share: &Share, people: &[&Character]) -> Canvas {
+    // The middle four columns are the stage.
+    let mut page = Canvas::new(1, "Armory", &[24, 16, 42, 200, 140, 140, 140, 140, 200, 42, 16, 24]);
+    let slot_name = |slot: i64| SLOTS.iter().find(|(id, _)| *id == slot).map_or("", |(_, name)| name);
+    for c in people {
+        let color = class_color(c);
+        let first = page.rows.len();
+        page.row(4);
+        let (row, below) = (page.row(50), page.row(28));
+        let name = page.text(row, 2, 5, c.full_name(), 26, color);
+        (name.display, name.down) = (true, 2);
+        let guild = c.guild.as_ref().map(|g| format!(" of <{g}>")).unwrap_or_default();
+        page.text(below, 2, 5, about(c) + &guild, 10, DIM).down = 0;
+        let mut fact = |column: usize, columns: usize, value: String, label: &str, color: u32| {
+            let spot = page.text(row, column, columns, value, 18, color);
+            (spot.across, spot.down, spot.display) = (2, 2, true);
+            let spot = page.text(below, column, columns, label, 9, DIM);
+            (spot.across, spot.down) = (2, 0);
+        };
+        if let Some(level) = average_level(data, c) {
+            fact(7, 1, level.to_string(), "Item level", TEXT);
+        }
+        if share.shares(c, "gold") {
+            fact(8, 2, money(c.money), "Gold", GOLD);
+        }
+        let stage = page.rows.len();
+        page.row(14);
+        let worn = |page: &mut Canvas, rows: (usize, usize), icon: usize, words: usize, slot: i64, mirrored: bool| {
+            let across = if mirrored { 2 } else { 0 };
+            let pad = |s: &str| if mirrored { format!("{s}  ") } else { format!("  {s}") };
+            let Some(stack) = c.gear.get(&slot) else {
+                page.fill(rows.0, icon, 2, 1, tint(color, 8));
+                let spot = page.text(rows.0, words, 1, pad(slot_name(slot)), 9, 0x6E6D69);
+                (spot.across, spot.down) = (across, 2);
+                return;
+            };
+            page.icon(data, rows.0, icon, 2, stack, None);
+            let info = data.items.get(&stack.id);
+            let spot = page.text(rows.0, words, 1, pad(&data.item_name(stack)), 10, quality_color(info.and_then(|i| i.quality)));
+            (spot.bold, spot.across, spot.down) = (true, across, 2);
+            let level = info.and_then(|i| i.item_level).filter(|l| *l > 1 && !matches!(slot, 4 | 19));
+            let place = level.map_or(slot_name(slot).to_string(), |l| format!("{}, level {l}", slot_name(slot)));
+            let spot = page.text(rows.1, words, 1, pad(&place), 8, DIM);
+            (spot.across, spot.down) = (across, 0);
+        };
+        for (left, right) in LEFT.into_iter().zip(RIGHT) {
+            let rows = (page.row(22), page.row(20));
+            page.row(6);
+            worn(&mut page, rows, 2, 3, left, false);
+            worn(&mut page, rows, 9, 8, right, true);
+        }
+        page.row(16);
+        for (left, right) in [(WEAPONS[0], Some(WEAPONS[2])), (WEAPONS[1], None)] {
+            let rows = (page.row(22), page.row(20));
+            page.row(6);
+            worn(&mut page, rows, 2, 3, left, false);
+            if let Some(right) = right {
+                worn(&mut page, rows, 9, 8, right, true);
+            }
+        }
+        page.row(12);
+        let tall = page.rows.len() - stage;
+        let figure = match &c.picture {
+            Some(picture) => Content::Figure(format!("{picture}{FULL_PICTURE}")),
+            None => Content::Text(c.name.chars().take(1).collect()),
+        };
+        let spot = page.put(stage, 4, tall, 4, figure);
+        (spot.across, spot.size, spot.display, spot.color) = (1, 120, true, tint(color, 35));
+        // Behind everything of this character, so it goes first.
+        let last = page.rows.len();
+        let columns = page.columns.len() - 2;
+        let behind = |row: usize, rows: usize, fill: u32| Spot { row, column: 1, rows, columns, fill: Some(fill), ..Default::default() };
+        let at = page.spots.iter().position(|s| s.row >= first).unwrap_or(page.spots.len());
+        page.spots.splice(at..at, [behind(first, last - first, tint(color, 7)), behind(first, 1, color)]);
+        page.row(26);
+    }
+    page.done()
+}
+
+/// Several stacks of one item become one.
+fn totals<'a>(data: &Data, stacks: impl Iterator<Item = &'a Stack>) -> Vec<(&'a Stack, i64)> {
+    let mut all: BTreeMap<(String, i64), (&Stack, i64)> = BTreeMap::new();
+    for s in stacks {
+        all.entry((data.item_name(s), s.id)).or_insert((s, 0)).1 += s.count;
+    }
+    let mut all: Vec<_> = all.into_values().collect();
+    // Things of one kind together, the best first.
+    all.sort_by_key(|(s, _)| {
+        let info = data.items.get(&s.id);
+        (info.and_then(|i| i.kind.clone()), info.and_then(|i| i.sub_kind.clone()), info.and_then(|i| i.quality).map(|q| -q))
+    });
+    all
+}
+
+fn storage(data: &Data, chosen: &[&Character], shows: &dyn Fn(&Character, &str) -> bool) -> Canvas {
+    const ACROSS: usize = 16;
+    let mut columns = vec![24];
+    for _ in 0..ACROSS {
+        // The narrow ones keep the icons apart.
+        columns.extend([52, 8]);
+    }
+    columns.push(16);
+    let mut page = Canvas::new(2, "Storage", &columns);
+    page.heading("Bags, bank and mail", ACROSS);
+    for c in chosen {
+        if !["bags", "bank", "mail"].iter().any(|p| shows(c, p)) {
+            continue;
+        }
+        page.row(10);
+        let row = page.row(38);
+        let spot = page.text(row, 1, ACROSS * 2 - 1, c.full_name(), 18, class_color(c));
+        (spot.display, spot.underline) = (true, Some(tint(class_color(c), 45)));
+        for (part, label) in [("bags", "Bags"), ("bank", "Bank"), ("mail", "Mail")] {
+            if !shows(c, part) {
+                continue;
+            }
+            let all = match part {
+                "bags" => totals(data, c.bags.iter().flat_map(|b| b.slots.values())),
+                "bank" => totals(data, c.bank.iter().flat_map(|b| b.slots.values())),
+                _ => totals(data, c.mail.iter().flat_map(|m| m.items.iter())),
+            };
+            let row = page.row(34);
+            page.text(row, 1, 8, label, 10, DIM).bold = true;
+            for line in all.chunks(ACROSS) {
+                let (row, below) = (page.row(52), page.row(20));
+                page.row(6);
+                for (i, (stack, count)) in line.iter().enumerate() {
+                    page.icon(data, row, 1 + i * 2, 1, stack, None);
+                    if *count > 1 {
+                        page.text(below, 1 + i * 2, 1, thousands(*count), 9, TEXT).across = 1;
+                    }
+                }
+            }
+        }
+        page.row(16);
+    }
+    page.done()
+}
+
+fn crafting(data: &Data, chosen: &[&Character], shows: &dyn Fn(&Character, &str) -> bool) -> Canvas {
+    const ACROSS: usize = 3;
+    let mut page = Canvas::new(3, "Crafting", &[24, 46, 296, 20, 46, 296, 20, 46, 296, 24]);
+    page.heading("Crafting", 5);
+    let mut names: BTreeSet<(bool, &str)> = BTreeSet::new();
+    for c in chosen {
+        let known = c.professions.iter().filter(|p| (shows(c, "professions") && p.max_rank > 0) || (shows(c, "recipes") && !p.recipes.is_empty()));
+        names.extend(known.map(|p| (is_secondary(p.id, &p.name), p.name.as_str())));
+    }
+    for (_, name) in names {
+        page.row(10);
+        let row = page.row(40);
+        let spot = page.text(row, 1, 8, name, 18, TEXT);
+        (spot.display, spot.underline) = (true, Some(0x3A3D42));
+        let skilled: Vec<_> = chosen.iter().filter(|c| shows(c, "professions")).filter_map(|c| Some((c, c.professions.iter().find(|p| p.name == name && p.max_rank > 0)?))).collect();
+        for line in skilled.chunks(ACROSS) {
+            page.row(8);
+            let (row, below) = (page.row(22), page.row(18));
+            for (i, (c, p)) in line.iter().enumerate() {
+                page.text(row, 1 + i * 3, 2, format!("{}   {} / {}", c.full_name(), p.rank, p.max_rank), 10, class_color(c)).bold = true;
+                let filled = (p.rank.clamp(0, p.max_rank) as usize * BAR).div_ceil(p.max_rank as usize);
+                let spot = page.put(below, 1 + i * 3, 1, 2, Content::Bar(filled));
+                (spot.color, spot.size) = (class_color(c), 10);
+            }
+        }
+        let mut recipes: BTreeMap<(&str, i64), Vec<String>> = BTreeMap::new();
+        let makers: Vec<_> = chosen.iter().filter(|c| shows(c, "recipes")).collect();
+        for c in &makers {
+            for id in c.professions.iter().filter(|p| p.name == name).flat_map(|p| &p.recipes) {
+                if let Some(recipe) = data.recipes.get(id) {
+                    recipes.entry((&recipe.name, *id)).or_default().push(c.name.clone());
+                }
+            }
+        }
+        let recipes: Vec<_> = recipes.into_iter().collect();
+        if !recipes.is_empty() {
+            page.row(12);
+        }
+        for line in recipes.chunks(ACROSS) {
+            let (row, below) = (page.row(24), page.row(22));
+            page.row(10);
+            for (i, ((name, id), who)) in line.iter().enumerate() {
+                let recipe = &data.recipes[id];
+                let made = Stack { id: recipe.item_id.unwrap_or(0), name: Some(name.to_string()), ..Default::default() };
+                let info = data.items.get(&made.id);
+                page.icon(data, row, 1 + i * 3, 2, &made, info.and_then(|i| i.icon).or(recipe.icon));
+                let who = if makers.len() > 1 { format!("   {}", who.join(", ")) } else { String::new() };
+                let spot = page.text(row, 2 + i * 3, 1, format!("  {name}"), 10, quality_color(info.and_then(|i| i.quality)));
+                (spot.bold, spot.down) = (true, 2);
+                spot.note = (!who.is_empty()).then(|| format!("Made by{}", &who[2..]));
+                let materials: Vec<String> = recipe.reagents.iter().map(|r| format!("{} {}", r.count, data.item_name(r))).collect();
+                page.text(below, 2 + i * 3, 1, format!("  {}", materials.join(", ")), 8, DIM).down = 0;
+            }
+        }
+    }
+    page.done()
+}

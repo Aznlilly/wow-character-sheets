@@ -1,0 +1,213 @@
+"use strict";
+// Stands in for everything outside the app's window: the game, Google and Blizzard's
+// pictures. ui/ is the real app's own window, copied here when the site is published.
+// Every person, item and number below is made up.
+// In a block of its own, so no name here gets in the way of the app's.
+{
+const NOW = Date.now() / 1000;
+
+// ---- pictures, drawn here
+const COLORS = { red: 4, amber: 36, green: 128, teal: 176, blue: 212, violet: 268, rose: 330, gray: 0 };
+const svgUrl = text => "data:image/svg+xml," + encodeURIComponent(text);
+const strokes = (name, color, width) => `<g fill="none" stroke="${color}" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round">${DRAWINGS[name]}</g>`;
+const back = (hue, gray) => `<linearGradient id="g" x2="1" y2="1"><stop stop-color="hsl(${hue} ${gray ? 5 : 45}% 36%)"/><stop offset="1" stop-color="hsl(${hue} ${gray ? 5 : 50}% 15%)"/></linearGradient>`;
+/** "sword-blue" as an item's icon. */
+function itemPicture(key) {
+  const [name, color] = key.split("-");
+  return svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">${back(COLORS[color], color === "gray")}<rect width="48" height="48" fill="url(#g)"/><g transform="translate(9 9) scale(1.25)">${strokes(name, "#fff", 1.8)}</g></svg>`);
+}
+const EMBLEMS = { WARRIOR: "swords", MAGE: "wand", DRUID: "paw", ROGUE: "mask", PRIEST: "sun", HUNTER: "bow", WARLOCK: "flame", PALADIN: "hammer", SHAMAN: "lamp" };
+const facePicture = classFile => svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48"><rect width="48" height="48" fill="#1c1d20"/><rect width="48" height="48" fill="${CLASS_COLORS[classFile]}" opacity=".2"/><g transform="translate(10 10) scale(1.17)">${strokes(EMBLEMS[classFile], CLASS_COLORS[classFile], 1.7)}</g></svg>`);
+/** A banner where the real app shows the character's picture. */
+function bannerPicture(classFile) {
+  const color = CLASS_COLORS[classFile];
+  return svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 470"><defs><linearGradient id="c" y2="1" x2="0"><stop stop-color="${color}" stop-opacity=".5"/><stop offset="1" stop-color="${color}" stop-opacity=".16"/></linearGradient></defs>
+    <path d="M20 26h260" stroke="#8d7440" stroke-width="9" stroke-linecap="round"/><circle cx="16" cy="26" r="10" fill="#c8a45a"/><circle cx="284" cy="26" r="10" fill="#c8a45a"/>
+    <path d="M42 30h216v350l-108 72-108-72z" fill="#17181b"/><path d="M42 30h216v350l-108 72-108-72z" fill="url(#c)"/><path d="M56 44h188v328l-94 63-94-63z" fill="none" stroke="#c8a45a" stroke-width="2.5"/>
+    <circle cx="150" cy="205" r="76" fill="#0006" stroke="#c8a45a" stroke-width="2.5"/><g transform="translate(96 151) scale(4.5)">${strokes(EMBLEMS[classFile], color, 1.3)}</g></svg>`);
+}
+image = src => {
+  if (!src) return null;
+  const item = src.match(/icons\/56\/([a-z]+-[a-z]+)\.jpg$/), face = src.match(/^demo\/([A-Z]+)-avatar\.jpg$/);
+  return item || face ? h("img", { src: item ? itemPicture(item[1]) : facePicture(face[1]), alt: "" }) : null;
+};
+
+// ---- items
+const DATA = { characters: [], items: {}, recipes: {}, tooltips: {} };
+const ids = new Map();
+/** Adds an item once and gives its id. */
+function thing(name, icon, quality = 1, type = "Trade Goods", subType = "Other", itemLevel = 1, lines = []) {
+  if (!ids.has(name)) {
+    const id = 100 + ids.size;
+    ids.set(name, id);
+    DATA.items[id] = { name, icon, quality, itemLevel, type, subType };
+    if (lines.length) DATA.tooltips[`item:${id}`] = lines.map(l => ({ left: l[0], right: l[1] || null, color: l[2] || null, rightColor: null }));
+  }
+  return ids.get(name);
+}
+const GOODS = Object.fromEntries([
+  ["Copper Bar", "bar-amber", "Metal & Stone"], ["Iron Bar", "bar-gray", "Metal & Stone"], ["Mithril Bar", "bar-teal", "Metal & Stone"], ["Iron Ore", "ore-gray", "Metal & Stone"], ["Coarse Stone", "ore-amber", "Metal & Stone"],
+  ["Linen Cloth", "cloth-amber", "Cloth"], ["Wool Cloth", "cloth-gray", "Cloth"], ["Silk Cloth", "cloth-violet", "Cloth"], ["Silver Thread", "needle-gray", "Cloth"],
+  ["Lakeleaf", "herb-teal", "Herb"], ["Sunpetal", "flower-amber", "Herb"], ["Mossroot", "sprout-green", "Herb"], ["Nightbell", "flower-violet", "Herb"],
+  ["Light Leather", "leather-amber", "Leather"], ["Thick Hide", "leather-red", "Leather"], ["Shimmer Dust", "dust-violet", "Enchanting"], ["Glowing Essence", "star-blue", "Enchanting"],
+  ["Raw River Trout", "fish-blue", "Meat"], ["Boar Haunch", "meat-red", "Meat"],
+].map(([name, icon, kind]) => [name, thing(name, icon, 1, "Trade Goods", kind, 10)]));
+const USABLE = [
+  thing("Healing Draught", "potion-red", 1, "Consumable", "Potion", 25, [["Use: Restores 300 to 340 health.", null, "3ddc47"]]),
+  thing("Mana Draught", "potion-blue", 1, "Consumable", "Potion", 25, [["Use: Restores 280 to 320 mana.", null, "3ddc47"]]),
+  thing("Silk Bandage", "bandage-violet", 1, "Consumable", "Bandage", 30, [["Use: Heals 400 damage over 8 sec.", null, "3ddc47"]]),
+  thing("Lamplighter's Stew", "soup-amber", 1, "Consumable", "Food", 20, [["Use: Restores 550 health over 24 sec.", null, "3ddc47"]]),
+  thing("Old Tin Key", "key-gray", 1, "Miscellaneous", "Key", 1, [["\"It fits nothing you have tried so far.\"", null, "ffd100"]]),
+  thing("Cracked Tusk", "bone-gray", 0, "Miscellaneous", "Junk", 1), thing("Ruffled Feather", "feather-gray", 0, "Miscellaneous", "Junk", 1),
+];
+const TREASURE = [
+  thing("Moonlit Opal", "gem-blue", 2, "Trade Goods", "Gem", 40), thing("Band of Quiet Rain", "ring-blue", 3, "Armor", "Miscellaneous", 38, [["Finger"], ["+7 Intellect"], ["+6 Spirit"], ["Requires Level 33"]]),
+  thing("Hearthstead Greataxe", "axe-red", 3, "Weapon", "Two-Handed Axes", 41, [["Two-Hand", "Axe"], ["88 - 133 Damage", "Speed 3.40"], ["(32.5 damage per second)"], ["+16 Strength"], ["Requires Level 36"]]),
+  thing("Wayfarer's Pack", "bag-green", 2, "Container", "Bag", 35, [["14 Slot Bag"]]), thing("Atlas of Small Roads", "book-amber", 2, "Miscellaneous", "Book", 30, [["\"Someone has drawn a cat on every page.\"", null, "ffd100"]]),
+];
+const WORDS = { 1: ["Head", "helm"], 2: ["Neck", "neck"], 3: ["Shoulder", "shoulder"], 15: ["Back", "cloak"], 5: ["Chest", "robe"], 4: ["Shirt", "robe"], 19: ["Tabard", "flag"], 9: ["Wrist", "bracer"], 10: ["Hands", "glove"], 6: ["Waist", "belt"], 7: ["Legs", "legs"], 8: ["Feet", "boots"], 11: ["Finger", "ring"], 12: ["Finger", "ring"], 13: ["Trinket", "clover"], 14: ["Trinket", "star"], 16: ["Main Hand", "sword"], 17: ["Off Hand", "shield"], 18: ["Ranged", "bow"] };
+const TINT = ["gray", "gray", "green", "blue", "violet", "amber"];
+/** Gear from a list of [slot, name, quality, drawing]. Its level and stats follow from the character's. */
+function wear(level, armor, stats, list) {
+  return Object.fromEntries(list.map(([slot, name, quality, drawing]) => {
+    const [place, usual] = WORDS[slot], itemLevel = slot === 4 || slot === 19 ? 1 : level + quality * 2 - 3, plain = itemLevel === 1, power = Math.max(1, Math.round(itemLevel / (slot === 5 || slot === 7 ? 4 : 6)));
+    const isArmor = [1, 3, 5, 6, 7, 8, 9, 10].includes(slot), weapon = slot === 16 || slot === 18;
+    const lines = [[place, isArmor ? armor : null], ...(isArmor ? [[`${itemLevel * (armor === "Plate" ? 7 : armor === "Leather" ? 2 : 1)} Armor`]] : []),
+      ...(weapon ? [[`${itemLevel} - ${Math.round(itemLevel * 1.7)} Damage`, "Speed 2.60"], [`(${(itemLevel * 1.35 / 2.6).toFixed(1)} damage per second)`]] : []),
+      ...(quality > 1 && !plain ? [[`+${power + 2} ${stats[0]}`], [`+${power} ${stats[1]}`]] : []), ...(plain ? [] : [[`Requires Level ${Math.max(1, level - 3)}`]]),
+      ...(quality > 3 ? [[`Equip: ${stats[2]}`, null, "3ddc47"]] : [])];
+    return [slot, { id: thing(name, `${drawing || usual}-${TINT[quality]}`, quality, weapon ? "Weapon" : "Armor", isArmor ? armor : place, itemLevel, lines), count: 1, link: null, name: null }];
+  }));
+}
+/** Fills a bag or bank the same way every time. */
+function filled(size, seed, list) {
+  const slots = {};
+  list.forEach((id, i) => { const goods = DATA.items[id].type === "Trade Goods" || DATA.items[id].type === "Consumable"; slots[i + 1 + (i > 9 ? 1 : 0)] = { id, count: goods ? 1 + (seed * 7 + i * 5) % 20 : 1, link: null, name: null }; });
+  return { size, slots };
+}
+const g = (...names) => names.map(n => GOODS[n]);
+const RECIPES = {
+  Blacksmithing: [["Iron Buckle", 1, "belt", [["Iron Bar", 2]]], ["Lamplighter's Breastplate", 3, "robe", [["Mithril Bar", 16], ["Iron Bar", 4]]], ["Balanced Mithril Sword", 3, "sword", [["Mithril Bar", 12], ["Coarse Stone", 2]]], ["Coarse Weight", 1, "ore", [["Coarse Stone", 3], ["Wool Cloth", 1]]]],
+  Tailoring: [["Woolen Satchel", 1, "bag", [["Wool Cloth", 3]]], ["Silken Pack", 2, "bag", [["Silk Cloth", 8], ["Silver Thread", 2]]], ["Twilight Robe", 3, "robe", [["Silk Cloth", 12], ["Silver Thread", 4], ["Shimmer Dust", 2]]], ["Linen Slippers", 1, "boots", [["Linen Cloth", 4]]]],
+  Enchanting: [["Apprentice's Wand", 2, "wand", [["Glowing Essence", 1], ["Copper Bar", 1]]], ["Enchant Cloak: Warmth", 1, "cloak", [["Shimmer Dust", 4]]], ["Enchant Boots: Light Step", 1, "boots", [["Shimmer Dust", 6], ["Glowing Essence", 1]]]],
+  Alchemy: [["Healing Draught", 1, "potion", [["Sunpetal", 1], ["Mossroot", 1]]], ["Mana Draught", 1, "potion", [["Lakeleaf", 2], ["Nightbell", 1]]], ["Flask of Clear Skies", 3, "flask", [["Nightbell", 8], ["Moonlit Opal", 1]]]],
+  Leatherworking: [["Traveler's Boots", 2, "boots", [["Light Leather", 6]]], ["Hide Armor Kit", 1, "leather", [["Thick Hide", 2]]], ["Shadowstitch Hood", 3, "mask", [["Thick Hide", 10], ["Silver Thread", 3]]]],
+  Cooking: [["Lamplighter's Stew", 1, "soup", [["Boar Haunch", 1], ["Mossroot", 1]]], ["Smoked River Trout", 1, "fish", [["Raw River Trout", 1]]]],
+};
+const PROFESSION_IDS = { Alchemy: 171, Blacksmithing: 164, Cooking: 185, Enchanting: 333, "First Aid": 129, Fishing: 356, Herbalism: 182, Leatherworking: 165, Mining: 186, Skinning: 393, Tailoring: 197 };
+for (const [profession, list] of Object.entries(RECIPES)) for (const [at, [name, quality, icon, needs]] of list.entries())
+  DATA.recipes[PROFESSION_IDS[profession] * 10 + at] = { name, itemID: thing(name, `${icon}-${TINT[quality]}`, quality, "Armor", profession, quality > 2 ? 45 : 30), icon: null, reagents: needs.map(([n, count]) => ({ id: ids.get(n), count, link: null, name: null })) };
+const crafts = (list, max = 300) => list.map(([name, rank, known = 9]) => ({ id: PROFESSION_IDS[name], name, rank, maxRank: max, recipes: (RECIPES[name] || []).slice(0, known).map((_, i) => PROFESSION_IDS[name] * 10 + i) }));
+
+// ---- people
+function person(guid, account, name, level, race, className, gold, hoursAgo, parts) {
+  const [first, surname] = name.split(" "), at = NOW - hoursAgo * 3600, classFile = className.toUpperCase();
+  return { guid, account, name: first, surname, level, race, class: className, classFile, faction: "Alliance", guild: "The Lamplighters", picture: `demo/${classFile}`, money: gold * 10000 + 3475,
+    gear: {}, bags: [], bank: [], mail: [], mailTotal: parts.mail?.length || 0, professions: [], unrecorded: [], private: [], scanned: { character: at, gear: at, bags: at, bank: at, mail: at, professions: at }, ...parts };
+}
+const mail = (sender, subject, days, gold, list) => ({ sender, subject, money: gold * 10000, expiresAt: NOW + days * 86400, items: list.map(([id, count]) => ({ id, count, link: null, name: null })) });
+DATA.characters = [
+  person("bram", "one", "Bram Oakhollow", 60, "Dwarf", "Warrior", 921, .4, {
+    gear: wear(60, "Plate", ["Strength", "Stamina", "Improves your chance to get a critical strike by 1%."], [[1, "Helm of the Old Gate", 3], [2, "Emberlink Chain", 3], [3, "Stonewarden Pauldrons", 4], [15, "Cloak of the Long Road", 2], [5, "Breastplate of the Old Gate", 3], [4, "Rolled Linen Shirt", 1], [19, "Lamplighters Tabard", 1], [9, "Ironbark Bracers", 2], [10, "Forgemaster's Grips", 3], [6, "Girdle of Steady Hands", 3], [7, "Stonewarden Legplates", 4], [8, "Boots of the Deep Mine", 3], [11, "Signet of the Lamplighters", 3], [12, "Band of Hollow Oak", 2], [13, "Lucky Hearth Coin", 3], [14, "Whistle of the Watch", 2], [16, "Dawnbreaker", 4], [17, "Bulwark of the Old Gate", 4], [18, "Brass Hunting Rifle", 2]]),
+    bags: [filled(16, 3, [...USABLE.slice(0, 4), ...g("Mithril Bar", "Coarse Stone", "Iron Ore"), TREASURE[2], USABLE[5]]), filled(14, 5, g("Iron Bar", "Silk Cloth", "Boar Haunch"))],
+    bank: [filled(28, 8, [...g("Mithril Bar", "Iron Bar", "Copper Bar", "Coarse Stone", "Thick Hide"), TREASURE[3], TREASURE[4], USABLE[4], ...g("Wool Cloth")])],
+    professions: crafts([["Blacksmithing", 293], ["Mining", 300], ["Cooking", 225], ["First Aid", 260]]) }),
+  person("mira", "one", "Mira Vale", 42, "Gnome", "Mage", 183, 3, {
+    gear: wear(42, "Cloth", ["Intellect", "Spirit", "Restores 4 mana per 5 sec."], [[1, "Starwatcher's Hat", 3, "hood"], [2, "Pendant of Small Hours", 2], [3, "Twilight Mantle", 2], [15, "Drape of Soft Snow", 3], [5, "Twilight Robe", 3], [9, "Silken Cuffs", 2], [10, "Gloves of Careful Sparks", 3], [6, "Twilight Sash", 2], [7, "Leggings of the Quiet Library", 3], [8, "Linen Slippers", 1], [11, "Band of Kindled Thought", 3], [12, "Copper Promise", 2], [13, "Pocket Orrery", 3], [16, "Staff of the Ninth Bell", 4, "staff"], [18, "Apprentice's Wand", 2, "wand"]]),
+    bags: [filled(16, 2, [USABLE[1], USABLE[3], ...g("Silk Cloth", "Silver Thread", "Shimmer Dust", "Glowing Essence"), TREASURE[1], USABLE[6]]), filled(12, 9, g("Wool Cloth", "Linen Cloth"))],
+    bank: [filled(28, 4, [...g("Silk Cloth", "Wool Cloth", "Linen Cloth", "Silver Thread", "Shimmer Dust", "Glowing Essence"), TREASURE[0]])],
+    mail: [mail("Bram Oakhollow", "For your next robe", 12, 5, [[GOODS["Silk Cloth"], 20], [GOODS["Silver Thread"], 6]]), mail("Pip Lark", "Found this, thought of you", 26, 0, [[TREASURE[0], 1]])],
+    professions: crafts([["Tailoring", 233], ["Enchanting", 210], ["Fishing", 75]]) }),
+  person("fern", "two", "Fern Stillwater", 28, "Night Elf", "Druid", 24, 26, {
+    gear: wear(28, "Leather", ["Agility", "Spirit", ""], [[1, "Antlered Circlet", 2, "crown"], [3, "Mossback Spaulders", 2], [15, "Cloak of Green Rain", 2], [5, "Harness of the Glade", 3], [9, "Bark Wraps", 1], [10, "Gardener's Gloves", 2], [6, "Woven Vine Belt", 2], [7, "Mossback Leggings", 2], [8, "Traveler's Boots", 2], [11, "Ring of First Frost", 2], [16, "Riverstone Mace", 3, "hammer"], [17, "Bundle of Dry Reeds", 2, "sprout"]]),
+    bags: [filled(16, 6, [USABLE[0], ...g("Lakeleaf", "Sunpetal", "Mossroot", "Nightbell", "Raw River Trout")])], bank: [filled(28, 11, g("Lakeleaf", "Sunpetal", "Mossroot", "Nightbell"))],
+    professions: crafts([["Alchemy", 142], ["Herbalism", 150], ["Cooking", 119]], 150) }),
+  person("tess", "two", "Tessaly Reed", 17, "Human", "Rogue", 6, 70, {
+    gear: wear(17, "Leather", ["Agility", "Stamina", ""], [[3, "Patched Shoulderpads", 1], [15, "Threadbare Cape", 1], [5, "Dockside Vest", 2], [4, "Striped Sailor's Shirt", 1], [9, "Rope Bracers", 1], [10, "Nimble Fingers", 2], [6, "Many-Pocketed Belt", 2], [7, "Dockside Breeches", 1], [8, "Traveler's Boots", 2], [11, "Borrowed Ring", 2], [16, "Letter Opener", 2], [17, "Butter Knife", 1, "sword"]]),
+    bags: [filled(16, 1, [USABLE[4], USABLE[5], ...g("Light Leather", "Linen Cloth")])], unrecorded: ["bank", "mail"], professions: crafts([["Leatherworking", 71, 1], ["Skinning", 78], ["First Aid", 40]], 150) }),
+];
+const copy = value => structuredClone(value);
+/** Someone who shares a sheet, or shares in the game when `more` says so. */
+function friend(id, name, minutes, sections, characters, more) {
+  return { id, name, title: `${name}'s characters`, refreshedAt: NOW - minutes * 60, error: null, sections, ...more, data: { ...DATA, characters: characters.map(c => ({ ...c, scanned: { sheet: NOW - minutes * 60 } })) } };
+}
+const share = (id, name, parts, more) => ({ id, name, scope: "accounts", accounts: ["one", "two"], characters: [], skip: [], own: {}, auto: true, accountNames: false, sheetId: `demo-${id}`, title: null, publishedAt: NOW - 240, ...Object.fromEntries(PARTS.map(([key]) => [key, parts.includes(key)])), ...more });
+const EVERYTHING = PARTS.map(p => p[0]);
+const world = {
+  game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: "0.10.0", versions: { app: "0.10.0", addon: "0.10.0", sheet: 6 }, updates: { app: null, waiting: false, checkedAt: NOW - 1800, problem: null }, autoUpdate: true,
+  data: DATA, dataError: null, savedAt: NOW - 130, googleReady: true, signedIn: true, shareErrors: {}, friendMinutes: 15, quitOnClose: false, hideInGame: false,
+  accounts: [{ id: "one", name: "Main", used: true, characters: 2 }, { id: "two", name: "Alts", used: true, characters: 2 }],
+  shares: [share("a", "My characters", EVERYTHING, { accountNames: true }), share("b", "What I can craft", ["professions", "recipes"])],
+  friends: [friend("jo", "Jo", 6, ["gear", "bags", "professions", "recipes"], [
+    person("pip", "", "Pip Lark", 58, "Human", "Priest", 0, 0, { gear: wear(58, "Cloth", ["Spirit", "Intellect", "Increases healing done by spells by up to 22."], [[1, "Halo of Plain Tin", 3, "crown"], [3, "Mantle of Kind Words", 3], [15, "Shawl of the Night Watch", 2], [5, "Vestments of Morning", 4], [10, "Gloves of Kind Words", 3], [6, "Cord of Plain Prayer", 2], [7, "Skirt of Morning", 3], [8, "Sandals of the Mile", 3], [11, "Ring of Second Chances", 4], [13, "Little Brass Bell", 3], [16, "Candlebearer", 3, "staff"], [18, "Wand of Low Light", 2, "wand"]]), bags: [filled(16, 7, [USABLE[1], USABLE[2], ...g("Sunpetal", "Silk Cloth", "Nightbell")])], professions: crafts([["Alchemy", 288], ["Herbalism", 291], ["First Aid", 300]]) }),
+    person("oona", "", "Oona Moss", 33, "Dwarf", "Hunter", 0, 0, { gear: wear(33, "Leather", ["Agility", "Stamina", ""], [[1, "Hood of the Tall Grass", 2, "hood"], [3, "Trailworn Spaulders", 2], [5, "Trailworn Jerkin", 2], [7, "Trailworn Chaps", 2], [8, "Boots of the Tall Grass", 3], [16, "Skinner's Hatchet", 2, "axe"], [18, "Bow of the Tall Grass", 3]]), bags: [filled(16, 12, [...g("Thick Hide", "Light Leather", "Boar Haunch"), USABLE[6]])], professions: crafts([["Leatherworking", 188], ["Skinning", 201], ["Fishing", 90]]) }),
+    person("bas", "", "Basil Thorne", 24, "Human", "Rogue", 0, 0, { gear: wear(24, "Leather", ["Agility", "Stamina", ""], [[3, "Trailworn Spaulders", 2], [5, "Dockside Vest", 2], [7, "Trailworn Chaps", 2], [8, "Traveler's Boots", 2], [16, "Letter Opener", 2]]), bags: [filled(16, 4, g("Silk Cloth", "Wool Cloth", "Copper Bar"))], professions: crafts([["Tailoring", 131, 2], ["Enchanting", 122, 1], ["Fishing", 60]], 150) })]),
+  friend("robin", "Robin", 11, ["professions", "recipes"], [
+    person("kes", "", "Kestrel Dunn", 37, "Dwarf", "Paladin", 0, 0, { professions: crafts([["Blacksmithing", 214, 2], ["Enchanting", 180, 2], ["Cooking", 150, 1]]) }),
+    person("odd", "", "Oddny Marsh", 21, "Human", "Mage", 0, 0, { professions: crafts([["Tailoring", 118, 1], ["Cooking", 96, 1]], 150) }),
+    person("hal", "", "Hale Winter", 60, "Night Elf", "Druid", 0, 0, { professions: crafts([["Alchemy", 300], ["Herbalism", 300], ["Cooking", 300], ["Fishing", 285]]) })])],
+  liveFriends: [friend("sam", "Sam", .3, ["gear", "bags", "bank", "professions", "recipes", "gold"], [
+    person("wren", "", "Wren Hollis", 46, "Gnome", "Warlock", 212, 0, { gear: wear(46, "Cloth", ["Intellect", "Stamina", "Increases damage done by spells by up to 14."], [[1, "Cowl of the Last Lantern", 3, "hood"], [2, "Inkstone Pendant", 2], [3, "Mantle of the Last Lantern", 3], [15, "Moth-Eaten Drape", 1], [5, "Robe of the Last Lantern", 4], [9, "Ashen Cuffs", 2], [10, "Handwraps of Small Print", 3], [6, "Cord of the Last Lantern", 2], [7, "Ashen Trousers", 2], [8, "Slippers of Quiet Exits", 3], [11, "Signet of the Lamplighters", 3], [13, "Jar of Night Air", 3, "lamp"], [16, "Contract and Quill", 3, "staff"], [18, "Wand of Low Light", 2, "wand"]]), bags: [filled(16, 2, [USABLE[0], USABLE[1], ...g("Silk Cloth", "Shimmer Dust", "Moonlit Opal")].filter(Boolean))], bank: [filled(28, 5, g("Silk Cloth", "Mithril Bar", "Silver Thread", "Nightbell"))], professions: crafts([["Tailoring", 246], ["Mining", 190], ["First Aid", 210]]) }),
+    person("tam", "", "Tam Ashdown", 52, "Human", "Paladin", 88, 0, { gear: wear(52, "Plate", ["Strength", "Stamina", ""], [[1, "Greathelm of Open Doors", 3], [3, "Pauldrons of Open Doors", 2], [5, "Lamplighter's Breastplate", 3], [10, "Balanced Gauntlets", 2], [7, "Legplates of Open Doors", 3], [8, "Sabatons of the Toll Road", 2], [16, "Balanced Mithril Sword", 3], [17, "Tollkeeper's Shield", 3]]), bags: [filled(16, 9, [USABLE[2], TREASURE[2], ...g("Thick Hide", "Boar Haunch")])], bank: [filled(28, 3, g("Iron Bar", "Coarse Stone"))], professions: crafts([["Leatherworking", 240], ["Skinning", 252], ["Cooking", 200]]) }),
+    person("ivo", "", "Ivo Larkin", 19, "Dwarf", "Hunter", 3, 0, { gear: wear(19, "Leather", ["Agility", "Stamina", ""], [[3, "Patched Shoulderpads", 1], [5, "Dockside Vest", 2], [8, "Traveler's Boots", 2], [16, "Skinner's Hatchet", 2, "axe"], [18, "Brass Hunting Rifle", 2]]), bags: [filled(16, 8, g("Light Leather", "Raw River Trout", "Linen Cloth"))], bank: [filled(28, 6, g("Copper Bar", "Silk Cloth"))], professions: crafts([["Blacksmithing", 88, 1], ["Mining", 97], ["Fishing", 45]], 150) })],
+    { live: true, added: "Wren Hollis" })],
+};
+
+// ---- what the app asks for
+const OUTSIDE = "This is a demo. That needs the real app.";
+function preview(s) {
+  const has = (c, key) => s.own[c.account] ? s.own[c.account].includes(key) : s[key], full = c => `${c.name} ${c.surname}`;
+  const who = DATA.characters.filter(c => !s.skip.includes(c.guid) && (s.scope === "all" || (s.scope === "accounts" ? s.accounts.includes(c.account) : s.characters.includes(c.guid))));
+  const any = key => who.some(c => has(c, key)), tabs = [];
+  const table = (title, header, rows) => tabs.push({ title, header, rows: rows.slice(0, 14), total: rows.length, canvas: null });
+  const spot = (row, column, text, more) => ({ row, column, rows: 1, columns: 1, content: { text }, fill: null, color: 0xf1efe9, size: 11, bold: false, display: false, across: 0, down: 1, wrap: false, underline: null, note: null, ...more });
+  const number = color => parseInt(color.slice(1), 16), spots = [spot(1, 1, "Characters", { size: 24, display: true, columns: 2 })], heights = [24, 52, 14];
+  if (any("gold")) spots.push(spot(1, 3, `${money(who.filter(c => has(c, "gold")).reduce((sum, c) => sum + c.money, 0))} in all`, { color: 0xf0c75e, size: 13, across: 2, columns: 2 }));
+  who.forEach((c, i) => {
+    const row = 3 + i * 2, color = number(CLASS_COLORS[c.classFile]);
+    heights.push(74, 10);
+    spots.push(spot(row, 1, "", { fill: color }), spot(row, 2, `  ${full(c)}`, { fill: 0x1a1b1d, color, size: 17, display: true }),
+      spot(row, 3, has(c, "professions") ? c.professions.slice(0, 2).map(p => `${p.name} ${p.rank}`).join(", ") : `Level ${c.level} ${c.class}`, { fill: 0x1a1b1d, color: 0xa3a29c }),
+      spot(row, 4, has(c, "gold") ? `${money(c.money)}  ` : "", { fill: 0x1a1b1d, color: 0xf0c75e, across: 2 }));
+  });
+  tabs.push({ title: "Overview", header: [], rows: [], total: 0, canvas: { id: 1, title: "Overview", columns: [24, 5, 300, 330, 190, 24], rows: [...heights, 40], spots } });
+  table("Characters", ["Character", "Level", "Race", "Class", "Guild", ...(any("gold") ? ["Gold"] : [])], who.map(c => [full(c), c.level, c.race, c.class, c.guild, ...(any("gold") ? [has(c, "gold") ? c.money / 1e4 : ""] : [])]));
+  const name = stack => [DATA.items[stack.id].name, 1];
+  if (any("gear")) table("Gear", ["Character", "Slot", "Item", "Item level"], who.filter(c => has(c, "gear")).flatMap(c => Object.entries(c.gear).map(([slot, s]) => [full(c), SLOTS[slot], name(s), DATA.items[s.id].itemLevel])));
+  const held = key => who.filter(c => has(c, key)).flatMap(c => c[key].flatMap(bag => Object.values(bag.slots)).map(s => [name(s), s.count, full(c), key === "bags" ? "Bags" : "Bank"]));
+  if (any("bags") || any("bank")) table("Items", ["Item", "Count", "Character", "Where"], [...held("bags"), ...held("bank")]);
+  if (any("professions")) table("Professions", ["Character", "Profession", "Skill", "Maximum"], who.filter(c => has(c, "professions")).flatMap(c => c.professions.map(p => [full(c), p.name, p.rank, p.maxRank])));
+  if (any("recipes")) table("Recipes", ["Recipe", "Who can make it"], who.filter(c => has(c, "recipes")).flatMap(c => c.professions.flatMap(p => p.recipes).map(id => [[DATA.recipes[id].name, 1], full(c)])));
+  return tabs;
+}
+const answers = {
+  view: () => copy(world),
+  figure: ({ picture }) => bannerPicture(picture.split("/")[1]),
+  preview: ({ share }) => preview(share),
+  autostart: () => true,
+  save_share({ share }) {
+    const old = world.shares.find(s => s.id === share.id), id = share.id || `new${world.shares.length}`;
+    if (old) Object.assign(old, copy(share)); else world.shares.push({ ...copy(share), id, sheetId: `demo-${id}` });
+    return id;
+  },
+  publish({ id }) { world.shares.find(s => s.id === id).publishedAt = Date.now() / 1000; },
+  remove_share({ id }) { world.shares = world.shares.filter(s => s.id !== id); },
+  save_account({ id, name, used }) { Object.assign(world.accounts.find(a => a.id === id), { name, used }); },
+  rename_friend({ id, name }) { world.friends.find(f => f.id === id).name = name; },
+  remove_friend({ id }) { world.friends = world.friends.filter(f => f.id !== id); },
+  add_friend() { throw OUTSIDE; },
+  refresh_friends() { world.friends.forEach(f => { f.refreshedAt = Date.now() / 1000; }); },
+  look_for_updates() { world.updates.checkedAt = Date.now() / 1000; },
+  set_friend_minutes({ minutes }) { world.friendMinutes = minutes; },
+  set_auto_update({ on }) { world.autoUpdate = on; },
+  set_quit_on_close({ on }) { world.quitOnClose = on; },
+  set_hide_in_game({ on }) { world.hideInGame = on; },
+  set_autostart() {},
+  sign_in() { world.signedIn = true; },
+  sign_out() { world.signedIn = false; },
+};
+window.__TAURI__ = {
+  event: { listen: async () => {} },
+  core: { invoke: async (name, args) => { if (!answers[name]) throw OUTSIDE; return answers[name](args || {}); } },
+};
+}

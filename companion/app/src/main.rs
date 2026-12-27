@@ -1,0 +1,289 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod state;
+
+use sheets_core::google::SignIn;
+use sheets_core::locate;
+use sheets_core::share::Share;
+use sheets_core::updates::SELF_CHECK;
+use state::{App, Preview, View};
+use std::time::Duration;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_opener::OpenerExt;
+
+type Reply<T> = Result<T, String>;
+
+#[tauri::command]
+fn view(app: State<App>) -> View {
+    app.view()
+}
+
+#[tauri::command(async)]
+fn choose_game(handle: AppHandle, app: State<App>) -> Reply<()> {
+    let Some(picked) = handle.dialog().file().set_title("Choose your World of Warcraft folder").blocking_pick_folder() else {
+        return Ok(());
+    };
+    let path = picked.into_path().map_err(|e| e.to_string())?;
+    let game = locate::forever_folder(&path)
+        .ok_or("That folder doesn't contain WoW: Forever. Choose the folder that has \"_forever_\" in it.")?;
+    app.set_game(game)
+}
+
+#[tauri::command(async)]
+fn save_account(app: State<App>, id: String, name: String, used: bool) -> Reply<()> {
+    app.save_account(&id, &name, used)
+}
+
+#[tauri::command(async)]
+fn install_addon(app: State<App>) -> Reply<()> {
+    app.install_addon()
+}
+
+/// Whether anything is wrong is in the view, next to the versions.
+#[tauri::command(async)]
+fn look_for_updates(app: State<App>) -> Reply<()> {
+    app.look_for_updates()
+}
+
+#[tauri::command(async)]
+fn set_auto_update(app: State<App>, on: bool) -> Reply<()> {
+    app.set_auto_update(on)
+}
+
+#[tauri::command(async)]
+fn restart(handle: AppHandle) -> Reply<()> {
+    start_new_version(&handle, false)
+}
+
+const AFTER_UPDATE: &str = "--after-update";
+
+/// Only one copy of the app can run, so the new one waits for this one to end.
+fn start_new_version(handle: &AppHandle, hidden: bool) -> Reply<()> {
+    let app = handle.state::<App>();
+    let program = app.program().ok_or("The app couldn't find its own file. Start it again yourself.")?;
+    // Lets a sheet that is being updated finish first.
+    let busy = app.google();
+    let mut next = std::process::Command::new(program);
+    next.arg(AFTER_UPDATE).args(hidden.then_some("--hidden"));
+    next.spawn().map_err(|e| format!("Couldn't start the new version: {e}"))?;
+    drop(busy);
+    handle.exit(0);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn sign_in(handle: AppHandle, app: State<App>) -> Reply<()> {
+    let client = app.client().ok_or(state::NO_CLIENT)?;
+    let sign_in = SignIn::start(&Default::default(), &client)?;
+    handle.opener().open_url(&sign_in.url, None::<&str>).map_err(|e| format!("Couldn't open your browser: {e}"))?;
+    let grant = sign_in.wait()?;
+    app.google().complete(&client, &grant)?;
+    show(&handle);
+    Ok(())
+}
+
+/// Opens Google's file window. `link` narrows it to one sheet.
+#[tauri::command(async)]
+fn add_friend(handle: AppHandle, app: State<App>, link: String, name: String) -> Reply<()> {
+    let client = app.client().ok_or(state::NO_CLIENT)?;
+    let only = match link.trim() {
+        "" => None,
+        link => Some(sheets_core::friends::id_from_link(link).ok_or("That isn't a link to a Google Sheet.")?),
+    };
+    let sign_in = SignIn::start_pick(&Default::default(), &client, only.as_deref())?;
+    handle.opener().open_url(&sign_in.url, None::<&str>).map_err(|e| format!("Couldn't open your browser: {e}"))?;
+    let grant = sign_in.wait()?;
+    let result = app.add_friends(&client, &grant, name.trim());
+    show(&handle);
+    result
+}
+
+#[tauri::command(async)]
+fn refresh_friends(app: State<App>) -> Reply<()> {
+    app.refresh_friends()
+}
+
+#[tauri::command(async)]
+fn rename_friend(app: State<App>, id: String, name: String) -> Reply<()> {
+    app.rename_friend(&id, &name)
+}
+
+#[tauri::command(async)]
+fn remove_friend(app: State<App>, id: String) -> Reply<()> {
+    app.remove_friend(&id)
+}
+
+#[tauri::command(async)]
+fn set_friend_minutes(app: State<App>, minutes: u64) -> Reply<()> {
+    app.set_friend_minutes(minutes)
+}
+
+#[tauri::command(async)]
+fn sign_out(app: State<App>) {
+    app.google().sign_out();
+}
+
+#[tauri::command(async)]
+fn save_share(app: State<App>, share: Share) -> Reply<String> {
+    app.save_share(share)
+}
+
+#[tauri::command(async)]
+fn remove_share(app: State<App>, id: String) -> Reply<()> {
+    app.remove_share(&id)
+}
+
+#[tauri::command(async)]
+fn publish(app: State<App>, id: String) -> Reply<()> {
+    app.publish(&id)
+}
+
+#[tauri::command]
+fn preview(app: State<App>, share: Share) -> Vec<Preview> {
+    app.preview(&share)
+}
+
+#[tauri::command(async)]
+fn figure(app: State<App>, picture: String) -> Option<String> {
+    app.figure(&picture)
+}
+
+#[tauri::command]
+fn open_sheet(handle: AppHandle, app: State<App>, id: String) -> Reply<()> {
+    let sheet = app.sheet_id(&id).ok_or("This sheet hasn't been published yet.")?;
+    let url = format!("https://docs.google.com/spreadsheets/d/{sheet}/edit");
+    handle.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn autostart(handle: AppHandle) -> bool {
+    handle.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart(handle: AppHandle, on: bool) -> Reply<()> {
+    let launch = handle.autolaunch();
+    if on { launch.enable() } else { launch.disable() }.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn set_quit_on_close(app: State<App>, on: bool) -> Reply<()> {
+    app.set_quit_on_close(on)
+}
+
+#[tauri::command(async)]
+fn set_hide_in_game(app: State<App>, on: bool) -> Reply<()> {
+    app.set_hide_in_game(on)
+}
+
+fn show(handle: &AppHandle) {
+    if let Some(window) = handle.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn main() {
+    let context = tauri::generate_context!();
+    if std::env::args().any(|a| a == SELF_CHECK) {
+        println!("{}", context.package_info().version);
+        return;
+    }
+    if std::env::args().any(|a| a == AFTER_UPDATE) {
+        std::thread::sleep(Duration::from_secs(3));
+    }
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|handle, _, _| show(handle)))
+        .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            app.manage(App::load(app.path().app_config_dir()?, app.package_info().version.to_string()));
+
+            let open = MenuItem::with_id(app, "open", "Open Character Sheets", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let mut tray = TrayIconBuilder::new()
+                .tooltip("Character Sheets")
+                .menu(&Menu::with_items(app, &[&open, &quit])?)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|handle, event| match event.id().as_ref() {
+                    "open" => show(handle),
+                    "quit" => handle.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                        show(tray.app_handle());
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.build(app)?;
+
+            if std::env::args().any(|a| a == "--hidden") {
+                if let Some(window) = app.get_webview_window("main") {
+                    window.hide()?;
+                }
+            }
+
+            // Waits a little first, so the characters have been read.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(20));
+                if handle.state::<App>().refresh_figures() {
+                    let _ = handle.emit("changed", ());
+                }
+            });
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(Duration::from_secs(if cfg!(debug_assertions) { 3 } else { 30 }));
+                let app = handle.state::<App>();
+                if app.update() {
+                    let _ = handle.emit("changed", ());
+                }
+                let hidden = handle.get_webview_window("main").is_some_and(|w| !w.is_visible().unwrap_or(true));
+                if hidden && app.may_restart() {
+                    let _ = start_new_version(&handle, true);
+                }
+            });
+            // On its own, so a slow connection doesn't delay noticing new saves.
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                if handle.state::<App>().refresh_friends_when_due() {
+                    let _ = handle.emit("changed", ());
+                }
+                std::thread::sleep(Duration::from_secs(5));
+            });
+            let handle = app.handle().clone();
+            std::thread::spawn(move || loop {
+                if handle.state::<App>().tick() {
+                    let _ = handle.emit("changed", ());
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.state::<App>().quit_on_close() {
+                    window.app_handle().exit(0);
+                } else {
+                    // Stays in the tray, so sheets keep up to date.
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            view, choose_game, save_account, install_addon, look_for_updates, set_auto_update, restart, sign_in, sign_out, save_share, remove_share, publish, preview, figure,
+            open_sheet, add_friend, refresh_friends, rename_friend, remove_friend, set_friend_minutes, autostart, set_autostart, set_quit_on_close, set_hide_in_game
+        ])
+        .run(context)
+        .expect("the app could not start");
+}

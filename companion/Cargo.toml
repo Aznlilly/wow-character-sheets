@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["core", "app"]
+
+[workspace.package]
+# The versions people see are in app/tauri.conf.json, the addon and core/src/share.rs.
+# `versions check` raises those. This one stays.
+version = "0.0.0"
+edition = "2021"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+strip = true
+lto = "thin"

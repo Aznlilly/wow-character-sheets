@@ -1,0 +1,351 @@
+"use strict";
+const invoke = (name, args) => window.__TAURI__.core.invoke(name, args);
+
+const CLASS_COLORS = {
+  WARRIOR: "#d6a878", PALADIN: "#f48cba", HUNTER: "#abd473", ROGUE: "#fff468", PRIEST: "#ffffff",
+  SHAMAN: "#4d94ff", MAGE: "#3fc7eb", WARLOCK: "#a5a6f6", DRUID: "#ff9a3c",
+};
+const QUALITY = ["#9d9d9d", "#e8e8e8", "#3ddc47", "#4aa3ff", "#c57bff", "#ff9c33"];
+const QUALITY_NAMES = ["Poor", "Common", "Uncommon", "Rare", "Epic", "Legendary"];
+const SLOTS = {
+  1: "Head", 2: "Neck", 3: "Shoulder", 15: "Back", 5: "Chest", 4: "Shirt", 19: "Tabard", 9: "Wrist",
+  10: "Hands", 6: "Waist", 7: "Legs", 8: "Feet", 11: "Ring", 12: "Ring", 13: "Trinket", 14: "Trinket",
+  16: "Main hand", 17: "Off hand", 18: "Ranged",
+};
+const LEFT = [1, 2, 3, 15, 5, 4, 19, 9], RIGHT = [10, 6, 7, 8, 11, 12, 13, 14], WEAPONS = [16, 17, 18];
+/** The parts of a character that can be shared: key, name, and what it holds. */
+const PARTS = [
+  ["gear", "Gear", "What they wear, with item levels"],
+  ["bags", "Bags", "Everything they carry"],
+  ["bank", "Bank", "Everything in the bank"],
+  ["mail", "Mail", "Items waiting in the mail, never who sent them"],
+  ["professions", "Professions", "Which ones, and how high"],
+  ["recipes", "Recipes", "What they can make, with materials"],
+  ["gold", "Gold", "Each character's gold and the total"],
+];
+const partName = key => PARTS.find(p => p[0] === key)[1];
+const manyAccounts = () => state.accounts.length > 1;
+const accountName = id => state.accounts.find(a => a.id === id)?.name || "Unknown account";
+
+let state = null;
+// Where characters come from: first this computer, then each friend's sheet.
+let sources = [];
+let page = { name: "characters" };
+let query = "", tab = "gear";
+const filters = { person: "all", account: "", character: "", where: "", quality: "", profession: "", sort: "name", down: false, shown: 100 };
+let draft = null; // the choices for the sheet being edited, see sharing.js
+let busy = "", startsWithWindows = false;
+
+// ---- helpers. All text goes in as text, never as HTML: names, mail and friends' sheets are written by other people.
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+    else if (key === "style") for (const [k, v] of Object.entries(value)) el.style.setProperty(k, v);
+    else if (key === "value" || key === "checked" || key === "disabled" || key === "selected") el[key] = value;
+    else el.setAttribute(key, value === true ? "" : value);
+  }
+  el.append(...children.flat(9).filter(c => c !== null && c !== undefined && c !== false));
+  return el;
+}
+function svg(name, small) {
+  const make = (tag, attributes) => {
+    const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attributes)) el.setAttribute(key, value);
+    return el;
+  };
+  const el = make("svg", { viewBox: "0 0 24 24", class: small ? "icon s" : "icon", "aria-hidden": "true" });
+  el.append(...ICONS[name].map(([tag, attributes]) => make(tag, attributes)));
+  return el;
+}
+const button = (label, onclick, { kind = "", icon, disabled, title, id } = {}) =>
+  h("button", { class: `btn ${kind}`, onclick, disabled: !!disabled, title, "aria-label": label ? undefined : title, id }, icon && svg(icon, true), label);
+const toggle = (id, on, change, label, disabled) => h("input", { type: "checkbox", role: "switch", class: "switch", id, checked: on, disabled: !!disabled, "aria-label": label, onchange: e => change(e.target.checked) });
+/** One choice: what it is, what it does, and a switch at the end. */
+const option = (id, icon, title, help, on, change, disabled) => h("label", { class: "option" }, icon && svg(icon),
+  h("div", {}, h("h3", {}, title), help && h("p", {}, help)), toggle(id, on, change, title, disabled));
+const empty = (icon, title, text, action) => h("div", { class: "panel empty" }, svg(icon), h("h2", {}, title), text && h("p", {}, text), action);
+const heading = (title, text, ...actions) => h("header", { class: "head" }, h("div", {}, h("h1", {}, title), text && h("p", {}, text)), actions.length > 0 && h("div", { class: "row" }, actions));
+const fullName = c => c.surname ? `${c.name} ${c.surname}` : c.name;
+const classStyle = c => ({ "--class": CLASS_COLORS[c.classFile] || "#c9c4b8" });
+const item = (src, id) => src.data.items[id] || {};
+const itemName = (src, s) => s.name || item(src, s.id).name || `Item ${s.id}`;
+const qualityOf = (src, id) => item(src, id).quality ?? 1;
+const qualityStyle = (src, id) => ({ "--q": QUALITY[qualityOf(src, id)] || QUALITY[1] });
+const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+const initials = name => name.split(/\s+/).filter(w => /^[\p{Lu}\d]/u.test(w)).slice(0, 2).map(w => w[0]).join("") || "?";
+const shares = (src, c, part) => src.mine || (src.sections.includes(part) && !c.private.includes(part));
+/** What is known about one part of a character: "shown", "empty", "unrecorded" or "private". A friend can
+    share one character in several sheets, so `from` is the sheet that says the most. */
+function part(src, c, name) {
+  const states = everyone().filter(e => ident(e.src, e.c) === ident(src, c)).map(e => ({ from: e,
+    state: !shares(e.src, e.c, name) ? "private" : e.c.unrecorded.includes(name) ? "unrecorded" : isEmpty(e.c, name) ? "empty" : "shown" }));
+  // Of what is known, the newest copy counts: a friend can share a sheet and in the game too.
+  const rank = s => s.state === "private" ? 2 : s.state === "unrecorded" ? 1 : 0;
+  return states.sort((a, b) => rank(a) - rank(b) || seenAt(b.from.c) - seenAt(a.from.c))[0];
+}
+const seenAt = c => Math.max(0, ...Object.values(c.scanned));
+function isEmpty(c, name) {
+  if (name === "gear") return !Object.keys(c.gear).length;
+  if (name === "bags" || name === "bank") return c[name].every(bag => !Object.keys(bag.slots).length);
+  if (name === "mail") return !c.mail.length;
+  if (name === "professions") return !c.professions.length;
+  if (name === "recipes") return c.professions.every(p => !p.recipes.length);
+  return false;
+}
+const list = (words, and = "and") => words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} ${and} ${words.at(-1)}`;
+
+function ago(seconds) {
+  if (!seconds) return "never";
+  const s = Date.now() / 1000 - seconds;
+  const format = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
+  if (s < 60) return "just now";
+  if (s < 3600) return format.format(-Math.floor(s / 60), "minute");
+  if (s < 86400) return format.format(-Math.floor(s / 3600), "hour");
+  return format.format(-Math.floor(s / 86400), "day");
+}
+function money(copper) {
+  return `${Math.floor(copper / 10000).toLocaleString()}g ${Math.floor(copper / 100) % 100}s`;
+}
+let toastTimer;
+function toast(text, bad) {
+  const el = document.getElementById("toast");
+  el.textContent = text;
+  el.className = bad ? "on bad" : "on";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.className = ""; }, bad ? 9000 : 3500);
+}
+async function act(label, work, done) {
+  if (busy) return;
+  busy = label;
+  render();
+  try {
+    await work();
+    if (done) toast(done);
+  } catch (e) {
+    toast(String(e), true);
+  }
+  busy = "";
+  await refresh();
+}
+
+const tips = new WeakMap();
+function tile(src, stack, slotName) {
+  if (!stack) return h("div", { class: "tile empty", "aria-label": slotName ? `${slotName}: empty` : undefined });
+  const name = itemName(src, stack);
+  const el = h("div", { class: "tile", style: qualityStyle(src, stack.id), "aria-label": name },
+    initials(name), icon(src, stack), stack.count > 1 && h("span", { class: "n" }, stack.count));
+  tips.set(el, { src, stack, name });
+  return el;
+}
+const tooltip = (src, stack) => src.data.tooltips[stack.link] || src.data.tooltips[`item:${stack.id}`];
+/** What the game's own tooltip says, or the item's type until that's recorded. */
+function details(src, stack) {
+  const info = item(src, stack.id);
+  const lines = tooltip(src, stack);
+  if (!lines) return [h("div", { class: "dim" }, [info.type, info.subType].filter(Boolean).join(", "))];
+  const colored = color => color && { style: { color: `#${color}` } };
+  return lines.map(l => h("div", { class: "pair" }, h("span", colored(l.color), l.left), l.right && h("span", colored(l.rightColor), l.right)));
+}
+const tip = document.getElementById("tip");
+document.addEventListener("mousemove", e => {
+  const hover = tips.get(e.target.closest?.(".tile"));
+  if (!hover) { tip.style.display = "none"; return; }
+  const { src, stack, name } = hover, info = item(src, stack.id);
+  tip.replaceChildren(
+    h("div", { class: "q", style: qualityStyle(src, stack.id) }, name),
+    info.itemLevel > 1 && h("div", { class: "coin" }, `Item level ${info.itemLevel}`) || "",
+    ...details(src, stack),
+    stack.count > 1 ? h("div", {}, `${stack.count} in this stack`) : "");
+  tip.style.display = "block";
+  tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
+  tip.style.top = Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8) + "px";
+});
+
+// ---- pictures from Blizzard
+// What has no picture yet gets an error, so wait before asking again.
+const failed = new Map();
+function image(src) {
+  if (!src || Date.now() - (failed.get(src) || 0) < 3600e3) return null;
+  return h("img", { src, alt: "", referrerpolicy: "no-referrer",
+    onerror: e => { failed.set(src, Date.now()); e.target.remove(); } });
+}
+/** The whole figure without the empty space around it, which the app cuts off.
+    Undefined while it's on its way, null when the armory has none. */
+const figures = new Map();
+function figure(address) {
+  if (!address) return null;
+  const known = figures.get(address);
+  if (!known || known.old) {
+    figures.set(address, { ...known, old: false });
+    invoke("figure", { picture: address }).catch(() => null).then(shape => {
+      const changed = figures.get(address).shape !== shape;
+      figures.set(address, { shape });
+      if (changed) render();
+    });
+  }
+  return known?.shape;
+}
+function icon(src, stack) {
+  const number = item(src, stack.id).icon || stack.icon;
+  return image(number && `https://render.worldofwarcraft.com/forever-us/icons/56/${number}.jpg`);
+}
+const crest = (c, size = "") => h("span", { class: `crest ${size}`, style: classStyle(c) }, c.name[0], image(c.picture && `${c.picture}-avatar.jpg`));
+
+/** Gold of everyone given who shares it, counting each character once. Null when nobody does. */
+function gold(list) {
+  const each = new Map();
+  for (const { src, c } of list) {
+    const { state, from } = part(src, c, "gold");
+    if (state !== "private") each.set(ident(src, c), from.c.money);
+  }
+  return each.size ? [...each.values()].reduce((a, b) => a + b, 0) : null;
+}
+/** Characters under a heading per person and WoW account, with that account's gold. */
+function groups(list) {
+  return [...Map.groupBy(list, ({ src, c }) => accountKey(src, c)).values()].map(people => {
+    const { src, c } = people[0], account = accountLabel(src, c);
+    // Gold can be missing for some: say so instead of passing the rest off as everything.
+    return { src, account, people, gold: gold(people), partial: people.some(e => part(e.src, e.c, "gold").state === "private") };
+  });
+}
+
+// ---- everyone, everywhere
+const everyone = () => sources.flatMap(src => src.data.characters.map(c => ({ src, c })));
+/** Everyone once, also when a friend shares a character in several sheets. */
+const people = () => {
+  const newest = new Map();
+  for (const e of everyone()) {
+    const key = ident(e.src, e.c), other = newest.get(key);
+    if (!other || seenAt(e.c) > seenAt(other.c)) newest.set(key, e);
+  }
+  return [...newest.values()];
+};
+function find(guid) {
+  return everyone().find(e => e.c.guid === guid);
+}
+/** The WoW account a character is on, by the name its owner gave it. Empty when there's nothing to tell apart. */
+function accountLabel(src, c) {
+  if (src.mine) return manyAccounts() ? accountName(c.account) : "";
+  // Another sheet of the same friend may be the one that names the account.
+  return c.account || everyone().find(e => e.c.account && ident(e.src, e.c) === ident(src, c))?.c.account || "";
+}
+const accountKey = (src, c) => `${src.person}\n${accountLabel(src, c)}`;
+/** One key per character, also when a friend shares it in two sheets. */
+const ident = (src, c) => src.mine ? c.guid : `${src.person}\n${fullName(c)}`;
+const FILTERS = [["person", src => src.person], ["account", accountKey], ["character", ident]];
+/** Whether a character passes the person, account and character filters, up to one of them. */
+function inScope(src, c, upTo = "") {
+  for (const [name, key] of FILTERS) {
+    if (name === upTo) return true;
+    if (filters[name] && filters[name] !== "all" && filters[name] !== key(src, c)) return false;
+  }
+  return true;
+}
+/** Forgets a choice that no longer exists, such as a friend who was removed. */
+function checkScope() {
+  for (const [name, key] of FILTERS) {
+    if (filters[name] && filters[name] !== "all" && !everyone().some(({ src, c }) => key(src, c) === filters[name])) filters[name] = name === "person" ? "all" : "";
+  }
+}
+function* stacks(c) {
+  for (const s of Object.values(c.gear)) yield ["Wearing", s];
+  for (const bag of c.bags) for (const s of Object.values(bag.slots)) yield ["Bags", s];
+  for (const bag of c.bank) for (const s of Object.values(bag.slots)) yield ["Bank", s];
+  for (const m of c.mail) for (const s of m.items) yield ["Mail", s];
+}
+function matcher() {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return (...texts) => { const all = texts.filter(Boolean).join(" ").toLowerCase(); return words.every(w => all.includes(w)); };
+}
+const written = new WeakMap();
+/** Everything in an item's tooltip, so a search for "strength" finds it. */
+function tooltipText(src, s) {
+  const lines = tooltip(src, s);
+  if (!lines) return "";
+  if (!written.has(lines)) written.set(lines, lines.flatMap(l => [l.left, l.right]).filter(Boolean).join(" "));
+  return written.get(lines);
+}
+/** Items by name, with every place each one is. */
+function itemRows() {
+  const matches = matcher(), rows = new Map();
+  for (const { src, c } of everyone()) {
+    if (!inScope(src, c)) continue;
+    // Only the copy that counts, when a friend shares this in more than one way.
+    const counts = src.mine ? null : new Set([["Wearing", "gear"], ["Bags", "bags"], ["Bank", "bank"], ["Mail", "mail"]].filter(([, key]) => part(src, c, key).from.src === src).map(([where]) => where));
+    for (const [where, s] of stacks(c)) {
+      if (counts && !counts.has(where)) continue;
+      const info = item(src, s.id), name = itemName(src, s), quality = qualityOf(src, s.id);
+      if (filters.where && filters.where !== where) continue;
+      if (filters.quality !== "" && quality < Number(filters.quality)) continue;
+      if (!matches(name, info.type, info.subType, tooltipText(src, s))) continue;
+      const row = rows.get(name) || { name, src, id: s.id, link: s.link, quality, kind: info.subType || info.type || "", level: info.itemLevel || 0, total: 0, places: new Map() };
+      const at = ident(src, c) + where, place = row.places.get(at) || { src, c, where, count: 0 };
+      row.total += s.count;
+      place.count += s.count;
+      row.places.set(at, place);
+      rows.set(name, row);
+    }
+  }
+  return [...rows.values()];
+}
+/** Recipes by profession and name, with everyone who knows each one. */
+function recipeRows() {
+  const matches = matcher(), rows = new Map();
+  for (const { src, c } of everyone()) {
+    if (!inScope(src, c)) continue;
+    for (const p of c.professions) for (const id of p.recipes) {
+      const r = src.data.recipes[id];
+      if (!r || (filters.profession && filters.profession !== p.name) || !matches(r.name, p.name, materials(src, r))) continue;
+      const key = `${p.name}\n${r.name}`;
+      const row = rows.get(key) || { name: r.name, src, id: r.itemID, icon: r.icon, quality: qualityOf(src, r.itemID), profession: p.name, recipe: r, who: [] };
+      if (!row.who.some(w => ident(w.src, w.c) === ident(src, c))) row.who.push({ src, c });
+      rows.set(key, row);
+    }
+  }
+  return [...rows.values()];
+}
+function characterRows() {
+  const matches = matcher();
+  return people().filter(({ src, c }) => inScope(src, c) && matches(fullName(c), c.race, c.class, c.guild, c.faction, `level ${c.level}`))
+    .map(({ src, c }) => ({ name: fullName(c), src, c, quality: 0 }));
+}
+// Primary professions come first, then the ones anyone can learn.
+const SECONDARY = [185, 129, 356, "Cooking", "First Aid", "Fishing"];
+const secondary = p => SECONDARY.includes(p.id) || SECONDARY.includes(p.name);
+const professionOrder = (a, b) => secondary(a) - secondary(b) || a.name.localeCompare(b.name);
+const professionNames = list => [...new Map(list.map(p => [p.name, p])).values()].sort(professionOrder).map(p => p.name);
+function professionRows() {
+  const matches = matcher(), rows = new Map();
+  for (const { src, c } of everyone()) {
+    if (!inScope(src, c)) continue;
+    for (const p of c.professions) {
+      if (!matches(p.name)) continue;
+      const row = rows.get(p.name) || { id: p.id, name: p.name, quality: 0, who: [] };
+      if (!row.who.some(w => ident(w.src, w.c) === ident(src, c))) row.who.push({ src, c, rank: p.rank });
+      rows.set(p.name, row);
+    }
+  }
+  return [...rows.values()].sort(professionOrder).map(r => ({ ...r, who: r.who.sort((a, b) => b.rank - a.rank) }));
+}
+const materials = (src, r) => r.reagents.map(m => `${m.count} ${itemName(src, m)}`).join(", ");
+const about = c => [c.level > 0 && `Level ${c.level}`, c.race, c.class].filter(Boolean).join(" ");
+const openCharacter = c => go({ name: "character", guid: c.guid });
+/** Everyone who has or knows something: a few names, and the rest behind a button. */
+function chips(list, draw, most = 6) {
+  const box = h("div", { class: "chips" }), extra = list.length - most;
+  const show = all => box.replaceChildren(...(all ? list : list.slice(0, most)).map(draw), ...(all ? [] : [h("button", { class: "chip off", onclick: () => show(true) }, `${extra} more`)]));
+  show(extra < 2);
+  return box;
+}
+/** Where one item is, with each character once: "Bags 20, Bank 4". */
+function holders(row) {
+  const by = Map.groupBy(row.places.values(), p => ident(p.src, p.c));
+  return [...by.values()].map(places => ({ ...places[0], text: places.map(p => p.where + (p.count > 1 ? ` ${p.count.toLocaleString()}` : "")).join(", ") }));
+}
+/** A character's name that leads to them, with where or how something belongs to them. */
+function chip({ src, c }, text) {
+  return h("button", { class: "chip", style: classStyle(c), title: [accountLabel(src, c), !src.mine && `Shared by ${src.name}`].filter(Boolean).join(". ") || undefined, onclick: () => openCharacter(c) },
+    h("b", {}, fullName(c)), text, !src.mine && h("span", { class: "faint" }, src.name));
+}
