@@ -37,6 +37,14 @@ pub struct LiveFriend {
     pub data: Data,
 }
 
+impl LiveFriend {
+    /// Whose gear can be seen, so whose picture can be too.
+    pub fn dressed(&self) -> impl Iterator<Item = &Character> {
+        let shared = self.own || self.sections.contains(&"gear");
+        self.data.characters.iter().filter(move |c| shared && !c.private.iter().any(|p| p == "gear"))
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Line {
     pub left: String,
@@ -72,6 +80,7 @@ pub struct Character {
     #[serde(rename = "mailTotal")]
     pub mail_total: i64,
     pub professions: Vec<Profession>,
+    pub progress: Vec<Milestone>,
     /// The parts of `PARTS` the addon hasn't seen yet. Without this, a bank nobody
     /// opened would look like an empty one.
     pub unrecorded: Vec<String>,
@@ -83,7 +92,76 @@ pub struct Character {
 }
 
 /// The parts of a character that are recorded, shared and shown on their own.
-pub const PARTS: [&str; 6] = ["gear", "bags", "bank", "mail", "professions", "recipes"];
+pub const PARTS: [&str; 7] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress"];
+
+/// A raid, door or boss that takes a key or a quest, and how far a character is. The
+/// addon decides all of it, so new ones show up here without a new app.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Milestone {
+    pub name: String,
+    /// What has to be carried, or done.
+    pub key: String,
+    /// One of `PROGRESS_GROUPS`.
+    pub group: String,
+    /// One of `PROGRESS_STATES`.
+    pub state: String,
+    /// Quests or bosses done, out of how many. 0 of 0 when there is nothing to count.
+    pub step: i64,
+    pub steps: i64,
+    /// The next quest, or where to find the key.
+    pub note: Option<String>,
+    pub icon: Option<i64>,
+    /// One person who has it is enough for the group.
+    pub one: bool,
+    /// The key is in the bank. Only known for the person's own characters.
+    pub bank: bool,
+    /// Raid bosses beaten in the week that ends at `reset`.
+    pub week: Option<i64>,
+    pub reset: Option<i64>,
+}
+
+/// The groups in their order, with their names. `ns.PROGRESS_GROUPS` in the addon.
+pub const PROGRESS_GROUPS: [(&str, &str); 9] = [
+    ("boss", "Raid progress"),
+    ("raid", "Raid attunements"),
+    ("door", "Dungeon doors"),
+    ("shortcut", "Wings and shortcuts"),
+    ("summon", "Boss summons"),
+    ("unlock", "Riding and unlocks"),
+    ("class", "Class quests"),
+    ("dungeon", "Dungeon quests"),
+    ("later", "Not open yet"),
+];
+
+/// How far along someone is, the furthest first, with the words in the sheets.
+/// Friends' apps read those back.
+pub const PROGRESS_STATES: [(&str, &str); 4] = [("ready", "Ready"), ("missing", "Key missing"), ("started", "Started"), ("none", "Not started")];
+
+/// What "ready" is called for things that aren't a key.
+pub const DONE: &str = "Done";
+
+impl Milestone {
+    /// Nothing done yet. Friends only see what was started.
+    pub fn is_untouched(&self) -> bool {
+        self.state == "none"
+    }
+
+    /// Something with a key, or that lets someone in.
+    pub fn is_key(&self) -> bool {
+        matches!(self.group.as_str(), "raid" | "door" | "shortcut" | "summon" | "later")
+    }
+
+    pub fn state_name(&self) -> &'static str {
+        if self.state == "ready" && !self.is_key() {
+            return DONE;
+        }
+        PROGRESS_STATES.iter().find(|(key, _)| *key == self.state).map_or("Not started", |(_, name)| name)
+    }
+
+    pub fn group_name(&self) -> &'static str {
+        PROGRESS_GROUPS.iter().find(|(key, _)| *key == self.group).map_or("More", |(_, name)| name)
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Container {
@@ -176,6 +254,7 @@ impl Character {
             "bank" => no_stacks(&self.bank),
             "mail" => self.mail.iter().all(|m| m.items.is_empty()),
             "professions" => self.professions.is_empty(),
+            "progress" => self.progress.is_empty(),
             _ => self.professions.iter().all(|p| p.recipes.is_empty()),
         }
     }
@@ -481,6 +560,27 @@ fn character(guid: &str, name: String, v: &Value) -> Character {
             })
             .collect(),
         professions,
+        progress: v
+            .get("progress")
+            .numbered()
+            .filter_map(|(_, a)| {
+                let state = a.get("state").str().unwrap_or_default();
+                Some(Milestone {
+                    name: a.get("name").str()?,
+                    key: a.get("key").str().unwrap_or_default(),
+                    group: a.get("group").str().unwrap_or_default(),
+                    state: if PROGRESS_STATES.iter().any(|(key, _)| *key == state) { state } else { "none".into() },
+                    step: a.get("step").int().unwrap_or(0),
+                    steps: a.get("steps").int().unwrap_or(0),
+                    note: a.get("note").str().filter(|n| !n.is_empty()),
+                    icon: a.get("icon").int(),
+                    one: a.get("one").truthy(),
+                    bank: a.get("bank").truthy(),
+                    week: a.get("week").int(),
+                    reset: a.get("reset").int(),
+                })
+            })
+            .collect(),
         unrecorded: Vec::new(),
         private: Vec::new(),
         scanned: v

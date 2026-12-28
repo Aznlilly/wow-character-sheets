@@ -9,7 +9,7 @@ ns.SLOTS = {
 	{ 13, "Trinket 1" }, { 14, "Trinket 2" }, { 16, "Main hand" }, { 17, "Off hand" }, { 18, "Ranged" },
 }
 
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress" }
 
 function ns.FullName(char)
 	return char.surname and (char.name .. " " .. char.surname) or char.name or "?"
@@ -127,6 +127,7 @@ function ns.Entries(everything)
 				end
 				entry.friend = entry.friend or source.friend
 				local figure = char.figure or (source.figures and source.figures[id] and source.figures[id].figure)
+					or source.mine and ns.shared and ns.shared.figures and ns.shared.figures[id]
 				if figure and (not entry.figure or at > entry.figureAt) then
 					entry.figure, entry.figureAt = figure, at
 				end
@@ -313,11 +314,11 @@ end
 local PLACES = { gear = "Wearing", bags = "Bags", bank = "Bank", mail = "Mail" }
 
 -- filter: person, account (needs person), character (an entry's key) and kind
--- ("gear", "bags", "bank", "mail", "items", "recipes", "characters" or nil).
+-- ("gear", "bags", "bank", "mail", "items", "recipes", "progress", "characters" or nil).
 -- Friends' items have no real item ids, so results are grouped by name.
 function ns.Search(text, filter)
 	local words, kind = Words(text), filter.kind
-	local characters, items, recipes = {}, {}, {}
+	local characters, items, recipes, progress = {}, {}, {}, {}
 	local itemsByName, recipesByName = {}, {}
 
 	local function add(list, byName, name, entry, source, stack, recipe)
@@ -378,6 +379,11 @@ function ns.Search(text, filter)
 			end
 		end
 	end
+	if kind == nil or kind == "progress" then
+		progress = ns.Progress(ns.Entries(), function(entry, row)
+			return ns.InFilter(entry, filter) and Matches(words, row.name .. " " .. (row.key or ""))
+		end)
+	end
 	local function byName(a, b)
 		if a.name ~= b.name then
 			return a.name < b.name
@@ -386,7 +392,59 @@ function ns.Search(text, filter)
 	end
 	table.sort(items, byName)
 	table.sort(recipes, byName)
-	return { characters = characters, items = items, recipes = recipes }
+	return { characters = characters, items = items, recipes = recipes, progress = progress }
+end
+
+local GROUP_ORDER = {}
+for order, group in ipairs(ns.PROGRESS_GROUPS) do
+	GROUP_ORDER[group[1]] = order
+end
+local STATES = { ready = 1, missing = 2, started = 3, none = 4 }
+
+-- Everything someone has progress with, in order, each with everyone it was recorded
+-- for: whoever is ready first, and then whoever is furthest.
+function ns.Progress(entries, wanted)
+	local list, byName = {}, {}
+	for _, entry in ipairs(entries) do
+		for _, row in ipairs(entry.parts.progress and entry.parts.progress.data or {}) do
+			if not wanted or wanted(entry, row) then
+				local id = (row.group or "") .. "/" .. row.name
+				local found = byName[id]
+				if not found then
+					found = { name = row.name, key = row.key, group = row.group, one = row.one, icon = row.icon, owners = {}, ready = 0, begun = 0 }
+					byName[id] = found
+					list[#list + 1] = found
+				end
+				found.icon = found.icon or row.icon
+				found.owners[#found.owners + 1] = { entry = entry, row = row, at = #found.owners }
+				found.ready = found.ready + (row.state == "ready" and 1 or 0)
+				found.begun = found.begun + (row.state ~= "none" and 1 or 0)
+			end
+		end
+	end
+	for _, found in ipairs(list) do
+		table.sort(found.owners, function(a, b)
+			local one, other = STATES[a.row.state] or 4, STATES[b.row.state] or 4
+			if one ~= other then
+				return one < other
+			elseif a.row.step ~= b.row.step then
+				return a.row.step > b.row.step
+			end
+			return a.at < b.at
+		end)
+	end
+	table.sort(list, function(a, b)
+		local one, other = GROUP_ORDER[a.group] or 99, GROUP_ORDER[b.group] or 99
+		if one ~= other then
+			return one < other
+		end
+		one, other = ns.ProgressOrder(a.group, a.name), ns.ProgressOrder(b.group, b.name)
+		if one ~= other then
+			return one < other
+		end
+		return a.name < b.name
+	end)
+	return list
 end
 
 -- "Bags 20, Bank 5"

@@ -18,6 +18,13 @@ function choice(name)
 		if (l.text or l.heading) == name then return l end
 	end
 end
+-- Presses Apply, or Add for someone new.
+function apply()
+	local page = CharacterSheetsWindow.pages.friends
+	check("something waits to be applied", page.bar:IsShown())
+	page.apply:Click()
+	check("nothing waits any more", not page.bar:IsShown())
+end
 function start(guid, first, last, money)
 	Game.guid, Game.first, Game.last, Game.money = guid, first, last, money
 	Fire("PLAYER_ENTERING_WORLD", true, false)

@@ -56,19 +56,20 @@ const HOW = {
   bank: "Open the bank on this character, then log out.",
   mail: "Open a mailbox on this character, then log out.",
   professions: "Log in on this character to record its professions.",
+  progress: "Log in on this character to record its progress.",
 };
-const NOTHING = { gear: "Nothing equipped", bags: "The bags are empty", bank: "The bank is empty", mail: "No mail", professions: "No professions learned" };
+const NOTHING = { gear: "Nothing equipped", bags: "The bags are empty", bank: "The bank is empty", mail: "No mail", professions: "No professions learned", progress: "Nothing started yet" };
 function characterPage({ src, c }) {
   const known = Object.fromEntries(PARTS.map(([key]) => [key, part(src, c, key)]));
   const open = key => known[key].state !== "private";
   // Recipes are listed under their profession, so either one opens that tab.
-  const tabs = PARTS.slice(0, 5).filter(([key]) => open(key) || (key === "professions" && open("recipes")));
+  const tabs = PARTS.filter(([key]) => key !== "recipes" && key !== "gold").filter(([key]) => open(key) || (key === "professions" && open("recipes")));
   const hidden = PARTS.filter(([key]) => !open(key)).map(([, label]) => label.toLowerCase());
   const shown = tabs.some(([key]) => key === tab) ? tab : tabs[0]?.[0];
   const worn = known.gear.from;
   const levels = Object.entries(worn.c.gear).filter(([slot]) => slot !== "4" && slot !== "19").map(([, s]) => item(worn.src, s.id).itemLevel || 0);
   const average = levels.length ? Math.round(levels.reduce((a, b) => a + b, 0) / levels.length) : 0;
-  const draw = { gear, bags: (s, c) => containers(s, c, "bags"), bank: (s, c) => containers(s, c, "bank"), mail };
+  const draw = { gear, bags: (s, c) => containers(s, c, "bags"), bank: (s, c) => containers(s, c, "bank"), mail, progress };
   const unrecorded = what => empty(what, "Not recorded yet", src.mine ? HOW[what] : `${src.name} shares this, but hasn't recorded it on this character yet.`);
   const body = () => {
     if (shown === "professions") return professions(src, known, unrecorded);
@@ -125,6 +126,18 @@ function mail(src, c) {
       m.money > 0 && h("span", { class: "coin" }, money(m.money)), m.expiresAt && h("span", { class: "dim small" }, `Expires ${new Date(m.expiresAt * 1000).toLocaleDateString()}`)),
     m.items.length > 0 && h("div", { class: "bags" }, m.items.map(s => tile(src, s))))),
   hidden > 0 && h("p", { class: "dim small" }, `${plural(hidden, "more message")} waiting. The game shows them once you take some out.`)];
+}
+const progressIcon = p => p.icon ? h("div", { class: "tile" }, image(`https://render.worldofwarcraft.com/forever-us/icons/56/${p.icon}.jpg`)) : null;
+/** What nobody began takes one line, except for keys, which tell what to do. */
+function progressGroup([title, rows, group], begun, draw) {
+  const short = ["boss", "dungeon", "later"].includes(group), rest = short ? rows.filter(r => !begun(r)) : [], shown = short ? rows.filter(begun) : rows;
+  return h("section", {}, h("h2", {}, title), shown.length > 0 && h("div", { class: "hits" }, shown.map(draw)),
+    rest.length > 0 && h("p", { class: "faint small" }, `${group === "later" ? "Not open in the game yet" : "Not started"}: ${list(rest.map(r => r.name))}.`));
+}
+function progress(src, c) {
+  return byProgressGroup(c.progress).map(group => progressGroup(group, p => p.state !== "none", p => h("div", { class: p.state === "none" ? "line off" : "line" }, progressIcon(p),
+    h("div", { class: "grow" }, h("b", {}, p.name), h("div", { class: "faint small" }, [p.key, thisWeek(p), p.state !== "ready" && p.note, p.bank && "In the bank", isKey(p) && p.one && "One in the group is enough"].filter(Boolean).join(". "))),
+    h("span", { style: { flex: "none" }, class: p.state === "ready" ? "ok small" : p.state === "missing" ? "error small" : "dim small" }, progressText(p)))));
 }
 /** Everyone who knows each recipe, by profession and name. */
 function knownBy() {
@@ -256,12 +269,23 @@ function recipesPage() {
     names.length > 1 && choose("Profession", "profession", [["", "Any profession"], ...names.map(p => [p, p])]), clearFilters()), list);
 }
 
+function progressPage() {
+  const line = r => h("div", { class: "line" }, progressIcon(r), h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, r.key)), progressChips(r));
+  const [list, update] = live(() => {
+    const rows = progressRows();
+    return rows.length ? h("section", { class: "panel stack" }, byProgressGroup(rows).map(group => progressGroup(group, r => r.who.length > 0, line)))
+      : nothingFound("progress", ["progress"], "progress");
+  });
+  return h("div", { class: "page" }, heading("Progress", "Who can enter what, and how far everyone is."), h("div", { class: "tools" }, searchBox("Raid, key, quest or name", update), scopePicks(), clearFilters()), list);
+}
+const progressChips = r => r.who.length ? chips(r.who, w => chip(w, w.p.state === "ready" ? (isKey(w.p) ? "ready" : "done") : progressText(w.p).toLowerCase()), 4) : h("div", { class: "chips" }, h("span", { class: "faint small" }, "Nobody yet"));
+
 // ---- everything at once
 const SOME = 6;
 function searchPage() {
   const keep = { ...filters };
   Object.assign(filters, { where: "", quality: "", profession: "" });
-  const found = { characters: characterRows(), professions: professionRows(), items: itemRows(), recipes: recipeRows() };
+  const found = { characters: characterRows(), professions: professionRows(), items: itemRows(), recipes: recipeRows(), progress: progressRows() };
   Object.assign(filters, keep);
   // Matches in the name come before matches in a tooltip or a list of materials.
   const matches = matcher();
@@ -279,6 +303,7 @@ function searchPage() {
       some("characters", "Characters", found.characters, ({ src, c }) => h("div", { class: "line" }, crest(c), h("div", {}, h("div", { class: "named", style: classStyle(c) }, h("b", {}, fullName(c))), h("div", { class: "faint small" }, about(c))), h("div", { class: "chips" }, chip({ src, c }, "Open")))),
       some("items", "Items", found.items, r => h("div", { class: "line" }, things(r), h("div", {}, h("div", { class: "q", style: qualityStyle(r.src, r.id) }, r.name), h("div", { class: "faint small" }, [r.kind, r.total > 1 && `${r.total.toLocaleString()} in all`].filter(Boolean).join(", "))), chips(holders(r), p => chip(p, p.text), 4)), true),
       some("recipes", "Recipes", found.recipes, r => h("div", { class: "line" }, things(r), h("div", {}, h("div", { class: "q", style: qualityStyle(r.src, r.id) }, r.name), h("div", { class: "faint small" }, `${r.profession}: ${materials(r.src, r.recipe)}`)), chips(r.who, w => chip(w), 4)), true),
+      some("progress", "Progress", found.progress, r => h("div", { class: "line" }, progressIcon(r) || h("div", { class: "tile" }, svg("progress")), h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, r.key)), progressChips(r)), true),
       some("professions", "Professions", found.professions, r => h("div", { class: "line" }, h("div", { class: "tile" }, svg("professions")), h("div", {}, h("b", {}, r.name)), chips(r.who, w => chip(w, w.rank || "")))),
     ]);
 }

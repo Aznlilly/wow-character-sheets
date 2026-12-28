@@ -11,6 +11,7 @@ local ROWS = {
 	{ key = "bank", label = "Bank", hint = "Open your bank" },
 	{ key = "mail", label = "Mail", hint = "Open a mailbox" },
 	{ key = "professions", label = "Professions", hint = "Recorded automatically" },
+	{ key = "progress", label = "Progress", hint = "Recorded automatically" },
 }
 
 local function CountItems(containers)
@@ -48,6 +49,12 @@ local function Describe(char, key)
 		return Plural(char.mail and char.mail.total or 0, "message")
 	elseif key == "professions" then
 		return CountKeys(char.professions) .. " known"
+	elseif key == "progress" then
+		local ready = 0
+		for _, row in ipairs(char.progress or {}) do
+			ready = ready + (row.state == "ready" and 1 or 0)
+		end
+		return ready .. " done"
 	end
 end
 
@@ -101,21 +108,23 @@ local NAV = {
 	{ key = "characters", label = "Characters", icon = "characters" },
 	{ key = "items", label = "Items", icon = "items" },
 	{ key = "recipes", label = "Recipes", icon = "recipes" },
+	{ key = "progress", label = "Progress", icon = "progress" },
 	{ key = "friends", label = "Sharing", icon = "friends" },
 	{ key = "settings", label = "Settings", icon = "settings" },
 }
 
--- What can be shown and shared of a character. The first five have a tab.
+-- What can be shown and shared of a character. Those with a tab have their own place
+-- on the character's page.
 local PARTS = {
-	{ key = "gear", label = "Gear", help = "What they wear, with item levels" },
-	{ key = "bags", label = "Bags", help = "Everything they carry" },
-	{ key = "bank", label = "Bank", help = "Everything in the bank" },
-	{ key = "mail", label = "Mail", help = "Items waiting in the mail, never who sent them" },
-	{ key = "professions", label = "Professions", help = "Which ones, and how high" },
+	{ key = "gear", label = "Gear", help = "What they wear, with item levels", tab = true },
+	{ key = "bags", label = "Bags", help = "Everything they carry", tab = true },
+	{ key = "bank", label = "Bank", help = "Everything in the bank", tab = true },
+	{ key = "mail", label = "Mail", help = "Items waiting in the mail, never who sent them", tab = true },
+	{ key = "professions", label = "Professions", help = "Which ones, and how high", tab = true },
 	{ key = "recipes", label = "Recipes", help = "What they can make, with materials" },
+	{ key = "progress", label = "Progress", help = "Raids, keys, class and dungeon quests, riding", tab = true },
 	{ key = "gold", label = "Gold", help = "Each character's gold and the total" },
 }
-local TABS = 5
 local MANY = 8 -- from here on, lists get a search field or are folded
 
 local WIDTH, HEIGHT, SIDE = 1010, 690, 216
@@ -212,6 +221,7 @@ local HOW = {
 	mail = "Open a mailbox on this character.",
 	professions = "Log in on this character to record its professions.",
 	recipes = "Open each profession's window on this character.",
+	progress = "Log in on this character to record its progress.",
 }
 local NOTHING = {
 	gear = "Nothing equipped",
@@ -219,6 +229,7 @@ local NOTHING = {
 	bank = "The bank is empty",
 	mail = "No mail",
 	professions = "No professions learned",
+	progress = "Nothing started yet",
 }
 
 local function NotRecorded(entry, part)
@@ -315,7 +326,8 @@ local function GearLines(entry, part)
 	return { {
 		doll = doll, char = entry.char, live = entry.mine and me ~= nil and entry.key == me.guid, figure = entry.figure,
 		-- Only the app can bring pictures of characters who aren't here.
-		missing = entry.mine and "You see them here while you play them." or nil,
+		missing = entry.mine and "You see them here while you play them." or not ns.shared and "The companion app adds their armory picture."
+			or (entry.char.level or 0) < 10 and "The armory shows characters from level 10." or "No armory picture yet.",
 	} }
 end
 
@@ -401,6 +413,96 @@ local function ProfessionLines(entry)
 	return lines
 end
 
+-- What each state is called, and its color. A key is ready to be used. Everything else
+-- is simply done.
+local STATES = { ready = { "Done", "good" }, missing = { "Key missing", "warn" }, started = { "Started", "text" }, none = { "Not started", "faint" } }
+local KEYS = { raid = true, door = true, shortcut = true, summon = true, later = true }
+
+local function ProgressText(row)
+	if row.state == "started" and row.steps > 1 then
+		return row.step .. " of " .. row.steps
+	elseif row.state == "ready" and KEYS[row.group] then
+		return "Ready"
+	elseif row.state == "none" and row.steps == 0 then
+		return "Not yet"
+	end
+	return (STATES[row.state] or STATES.none)[1]
+end
+
+-- A raid counts bosses that were ever beaten. This is about the current week, which is
+-- over when the raid resets, whether or not that character was played since.
+local function ThisWeek(row)
+	if row.group ~= "boss" then
+		return nil
+	elseif row.reset and row.reset > GetServerTime() then
+		return ("This week: %d of %d, until %s"):format(row.week or 0, row.steps, date("%b %d", row.reset))
+	end
+	return "This week: none"
+end
+
+-- Headings for the groups. In groups with a line below, what nobody has begun takes one
+-- line in all.
+local SHORT = { later = "Not open in the game yet: %s.", dungeon = "Not started: %s.", boss = "Not started: %s." }
+local function Grouped(lines, list, draw)
+	local groups = {}
+	for _, row in ipairs(list) do
+		groups[row.group or ""] = groups[row.group or ""] or {}
+		table.insert(groups[row.group or ""], row)
+	end
+	local function add(title, rows, short)
+		local rest = {}
+		lines[#lines + 1] = { heading = title }
+		for _, row in ipairs(rows) do
+			if short and row.begun == 0 then
+				rest[#rest + 1] = row.name
+			else
+				lines[#lines + 1] = draw(row)
+			end
+		end
+		if #rest > 0 then
+			lines[#lines + 1] = { note = short:format(List(rest)), wide = true }
+		end
+	end
+	for _, group in ipairs(ns.PROGRESS_GROUPS) do
+		if groups[group[1]] then
+			add(group[2], groups[group[1]], SHORT[group[1]])
+			groups[group[1]] = nil
+		end
+	end
+	-- From a newer version.
+	for _, rows in pairs(groups) do
+		add("More", rows)
+	end
+	return lines
+end
+
+local function ProgressLines(entry, part)
+	if #part.data == 0 then
+		return { { empty = "progress", text = NOTHING.progress } }
+	end
+	local whole = false
+	local lines = Grouped({}, ns.Progress({ entry }), function(found)
+		local row = found.owners[1].row
+		local notes = {}
+		for _, text in ipairs({ row.key or "", ThisWeek(row) or "", row.bank and "In the bank" or row.note or "" }) do
+			if text ~= "" then
+				notes[#notes + 1] = text
+			end
+		end
+		return {
+			icon = row.icon, text = row.name, sub = table.concat(notes, ".  "), short = not row.icon,
+			right = ProgressText(row), rightColor = C[(STATES[row.state] or STATES.none)[2]], color = row.state == "none" and C.dim or C.text,
+		}
+	end)
+	for _, row in ipairs(part.data) do
+		whole = whole or row.state == "none"
+	end
+	if not whole then
+		lines[#lines + 1] = { note = "Everything else isn't started.", wide = true }
+	end
+	return lines
+end
+
 local function IsOpen(entry, key)
 	if key == "gold" then
 		return entry.gold ~= nil
@@ -419,6 +521,8 @@ local function SectionLines(entry, which)
 		return GearLines(entry, part)
 	elseif which == "mail" then
 		return MailLines(entry, part)
+	elseif which == "progress" then
+		return ProgressLines(entry, part)
 	end
 	return BagLines(entry, part, which)
 end
@@ -525,20 +629,22 @@ function pages.character(parent)
 	end
 
 	local tabs = {}
-	for index = 1, TABS do
-		local info = PARTS[index]
-		local tab = CreateFrame("Button", nil, parent)
-		tab.back = skin.Box(tab, "raised")
-		tab.icon, tab.label = skin.Picture(tab, "icon-" .. info.key, 15), skin.Text(tab, "bold")
-		tab.icon:SetPoint("LEFT", 12, 0)
-		tab.label:SetPoint("LEFT", 34, 0)
-		tab.label:SetText(info.label)
-		tab:SetSize(math.ceil(tab.label:GetStringWidth()) + 48, 32)
-		tab:SetScript("OnClick", function()
-			section = info.key
-			ns.RefreshWindow()
-		end)
-		tabs[index], tabs[info.key] = tab, tab
+	for _, info in ipairs(PARTS) do
+		-- The others are shown on another tab, or at the top.
+		if info.tab then
+			local tab = CreateFrame("Button", nil, parent)
+			tab.back = skin.Box(tab, "raised")
+			tab.icon, tab.label = skin.Picture(tab, "icon-" .. info.key, 15), skin.Text(tab, "bold")
+			tab.icon:SetPoint("LEFT", 12, 0)
+			tab.label:SetPoint("LEFT", 34, 0)
+			tab.label:SetText(info.label)
+			tab:SetSize(math.ceil(tab.label:GetStringWidth()) + 48, 32)
+			tab:SetScript("OnClick", function()
+				section = info.key
+				ns.RefreshWindow()
+			end)
+			tabs[info.key] = tab
+		end
 	end
 	local detail = skin.List(parent, MAIN)
 	detail:SetPoint("TOPLEFT", 0, -148)
@@ -588,30 +694,30 @@ function pages.character(parent)
 		selected = entry.key
 		-- Only parts that are shared get a tab. The rest is named at the bottom.
 		local shown, first, x, private = nil, nil, 0, {}
-		for index, info in ipairs(PARTS) do
-			local open = IsOpen(entry, info.key)
+		for _, info in ipairs(PARTS) do
+			local open, tab = IsOpen(entry, info.key), tabs[info.key]
 			if not open then
 				private[#private + 1] = info.label:lower()
 			end
-			if tabs[index] then
+			if tab then
 				-- Recipes are listed under their profession.
 				open = open or (info.key == "professions" and IsOpen(entry, "recipes"))
-				tabs[index]:SetShown(open)
+				tab:SetShown(open)
 				if open then
-					tabs[index]:ClearAllPoints()
-					tabs[index]:SetPoint("TOPLEFT", x, -100)
-					x = x + tabs[index]:GetWidth() + 4
+					tab:ClearAllPoints()
+					tab:SetPoint("TOPLEFT", x, -100)
+					x = x + tab:GetWidth() + 4
 					first = first or info.key
 					shown = info.key == section and section or shown
 				end
 			end
 		end
 		shown = shown or first
-		for index = 1, TABS do
-			local on = PARTS[index].key == shown
-			tabs[index].back:SetAlpha(on and 1 or 0)
-			skin.Paint(tabs[index].icon, on and C.text or C.dim)
-			skin.Paint(tabs[index].label, on and C.text or C.dim)
+		for key, tab in pairs(tabs) do
+			local on = key == shown
+			tab.back:SetAlpha(on and 1 or 0)
+			skin.Paint(tab.icon, on and C.text or C.dim)
+			skin.Paint(tab.label, on and C.text or C.dim)
 		end
 		local less = #private > 0 and not entry.mine and shown ~= nil
 		hidden:SetText(less and (entry.person .. " doesn't share " .. List(private, "or") .. ".") or "")
@@ -730,7 +836,7 @@ end
 -- "Mira Vale Bags 20, Bank 5", with the name in its class color.
 local function OwnerLine(owner)
 	local entry, places = owner.entry, ns.PlacesText(owner.places)
-	return skin.Colored(ns.FullName(entry.char), skin.ClassColor(entry.char)) .. (entry.mine and "" or (" (" .. entry.person .. ")")) .. (places ~= "" and (" " .. places) or "")
+	return skin.Colored(ns.FullName(entry.char), skin.ClassColor(entry.char)) .. ((entry.mine or entry.person == ns.FullName(entry.char)) and "" or (" (" .. entry.person .. ")")) .. (places ~= "" and (" " .. places) or "")
 end
 
 -- As many as fit in this many letters, then how many more. The tooltip has them all.
@@ -770,7 +876,7 @@ local function OpenOwner(owner)
 end
 
 local KIND_PARTS = {
-	items = { "gear", "bags", "bank", "mail" }, gear = { "gear" }, bags = { "bags" }, bank = { "bank" }, mail = { "mail" }, recipes = { "recipes" },
+	items = { "gear", "bags", "bank", "mail" }, gear = { "gear" }, bags = { "bags" }, bank = { "bank" }, mail = { "mail" }, recipes = { "recipes" }, progress = { "progress" },
 }
 
 -- A friend who doesn't share something isn't the same as nothing matching.
@@ -796,6 +902,54 @@ local function NothingFound()
 		return "Not recorded yet", "Play with the addon on, and open the bank, the mailbox and each profession once."
 	end
 	return "Nothing matches", "Try fewer words, or part of a name."
+end
+
+-- Who is ready, and how far the others are.
+local function ProgressOwner(owner)
+	local entry, row = owner.entry, owner.row
+	return skin.Colored(ns.FullName(entry.char), skin.ClassColor(entry.char)) .. ((entry.mine or entry.person == ns.FullName(entry.char)) and "" or (" (" .. entry.person .. ")"))
+		.. (row.state == "ready" and "" or " " .. (row.state == "started" and row.steps > 1 and row.step .. "/" .. row.steps or ProgressText(row):lower()))
+end
+
+local function ProgressLine(found)
+	local texts, used, more = {}, 0, 0
+	for _, owner in ipairs(found.owners) do
+		if owner.row.state ~= "none" then
+			local text = ProgressOwner(owner)
+			used = used + #text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "") + 4
+			if #texts > 0 and used > 92 then
+				more = more + 1
+			else
+				texts[#texts + 1] = text
+			end
+		end
+	end
+	if more > 0 then
+		texts[#texts + 1] = "+" .. more .. " more"
+	end
+	return {
+		icon = found.icon, short = not found.icon, text = found.name, color = found.begun == 0 and C.dim or nil,
+		sub = #texts > 0 and table.concat(texts, "    ") or "Nobody yet",
+		right = KEYS[found.group] and found.ready .. " ready" or found.ready > 0 and found.ready .. " done" or "", rightColor = found.ready > 0 and C.good or C.faint,
+		tip = function(frame)
+			GameTooltip:SetOwner(frame, "ANCHOR_RIGHT")
+			GameTooltip:SetText(found.name)
+			GameTooltip:AddLine(found.key, unpack(C.gold))
+			if KEYS[found.group] then
+				GameTooltip:AddLine(found.one and "One person with it is enough for the group." or "Everyone needs their own.", 1, 1, 1, true)
+			end
+			GameTooltip:AddLine(" ")
+			for index, owner in ipairs(found.owners) do
+				if index > 25 then
+					GameTooltip:AddLine("and " .. #found.owners - 25 .. " more", 1, 1, 1)
+					break
+				end
+				GameTooltip:AddDoubleLine(skin.Colored(ns.FullName(owner.entry.char), skin.ClassColor(owner.entry.char)), ProgressText(owner.row) .. (owner.row.group == "boss" and ".  " .. ThisWeek(owner.row) or ""), 1, 1, 1, 1, 1, 1)
+			end
+			GameTooltip:Show()
+		end,
+		click = function() OpenCharacter(found.owners[1].entry, "progress") end,
+	}
 end
 
 local SOME = 5 -- of each kind, when everything is searched
@@ -848,6 +1002,11 @@ local function FoundLines()
 			click = function() OpenOwner(row.owners[1]) end,
 		}
 	end)
+	if everything then
+		Section("Progress", found.progress, "progress", ProgressLine)
+	else
+		Grouped(lines, found.progress, ProgressLine)
+	end
 	if #lines == 0 then
 		local title, help = NothingFound()
 		return { { empty = "search", text = title, sub = help } }
@@ -855,7 +1014,7 @@ local function FoundLines()
 	return lines
 end
 
--- kind: "items", "recipes", or nil for everything.
+-- kind: "items", "recipes", "progress", or nil for everything.
 local function Finder(parent, title, kind)
 	local dropdowns = {
 		skin.Dropdown(parent, 170, FillWho, ns.RefreshWindow),
@@ -888,22 +1047,148 @@ local function Finder(parent, title, kind)
 		end
 		clear:SetShown(query ~= "" and kind ~= nil or filter.person ~= nil or filter.character ~= nil or (kind == "items" and (filter.where or "items") ~= "items"))
 		local lines = FoundLines()
-		count:SetText(kind and not lines[1].empty and #lines or "")
+		count:SetText(kind and kind ~= "progress" and not lines[1].empty and #lines or "")
 		skin.Fill(list, lines, table.concat({ query, tostring(filter.person), tostring(filter.account), tostring(filter.character), tostring(filter.kind) }, "\n"))
 	end
 end
 
 function pages.items(parent) return Finder(parent, "Items", "items") end
 function pages.recipes(parent) return Finder(parent, "Recipes", "recipes") end
+function pages.progress(parent) return Finder(parent, "Progress", "progress") end
 function pages.search(parent) return Finder(parent, "Results") end
 
 -- ---- Friends
 
 local openFriend, sure
 
+-- Nothing on this page goes out before it is confirmed. Until then the choices are kept
+-- in a draft: it looks like the friend, with a choice of its own. A /reload drops it.
+local drafts = setmetatable({}, { __mode = "k" })
+-- Someone who was typed in and not added yet.
+local newFriend
+
+local function Equal(a, b)
+	if type(a) ~= "table" or type(b) ~= "table" then
+		return (a or false) == (b or false)
+	end
+	for key, value in pairs(a) do
+		if not Equal(value, b[key]) then
+			return false
+		end
+	end
+	for key, value in pairs(b) do
+		if a[key] == nil and not Equal(value, nil) then
+			return false
+		end
+	end
+	return true
+end
+
+-- What someone set up for a friend, or in a draft.
+local function Setup(friend)
+	return { choice = ns.Copy(friend.choice), sheet = friend.sheet, kind = friend.kind }
+end
+
+local function IsChanged(draft)
+	return not Equal(Setup(draft), Setup(draft.of))
+end
+
+-- Something else changed the choice meanwhile, such as the question about a new
+-- character. The draft would undo that.
+local function IsOutdated(draft)
+	return not Equal(draft.from, Setup(draft.of))
+end
+
+local function Draft(friend)
+	local draft = drafts[friend]
+	if not draft or IsOutdated(draft) then
+		draft = setmetatable({ of = friend, from = Setup(friend), choice = ns.Copy(friend.choice), sheet = friend.sheet or false, kind = friend.kind or false }, { __index = friend })
+		drafts[friend] = draft
+	end
+	return draft
+end
+
+local function HasDraft(friend)
+	local draft = drafts[friend]
+	return draft ~= nil and not IsOutdated(draft) and IsChanged(draft)
+end
+
+local function Apply(friend)
+	local draft = Draft(friend)
+	drafts[friend] = nil
+	friend.choice, friend.sheet = ns.Copy(draft.choice), draft.sheet or nil
+	if friend == newFriend then
+		friend.kind = draft.kind or nil
+		newFriend = nil
+		ns.Invite(friend)
+	else
+		-- First what they get, so that nothing goes out by the old choice.
+		ns.Chose(friend)
+		ns.SetKind(friend, draft.kind or nil)
+	end
+end
+
+-- "They'll also see gold and bank."
+local function Changes(draft)
+	local friend, person = draft.of, ns.FriendName(draft.of)
+	if draft.kind == "own" and friend.kind ~= "own" then
+		return "Everything on this account goes to that one, once it says the same."
+	end
+	local before, partsBefore = ns.WhatTheySee(friend)
+	local after, partsAfter = ns.WhatTheySee(draft)
+	local more, less, some, texts = {}, {}, {}, {}
+	for _, info in ipairs(PARTS) do
+		local old, new = partsBefore[info.key], partsAfter[info.key]
+		if new and not old then
+			more[#more + 1] = info.label:lower()
+		elseif old and not new then
+			less[#less + 1] = info.label:lower()
+		elseif old and new then
+			for key in pairs(after) do
+				if before[key] and (old[key] or false) ~= (new[key] or false) then
+					some[#some + 1] = info.label:lower()
+					break
+				end
+			end
+		end
+	end
+	local function people(from, without)
+		local names = {}
+		for _, entry in ipairs(ns.MyEntries()) do
+			if from[entry.key] and not without[entry.key] then
+				names[#names + 1] = ns.FullName(entry.char)
+			end
+		end
+		return #names > 2 and #names .. " characters" or #names > 0 and List(names) or nil
+	end
+	local added, gone = people(after, before), people(before, after)
+	if added then
+		texts[#texts + 1] = person .. " will also see " .. added .. "."
+	end
+	if #more > 0 then
+		texts[#texts + 1] = (added and "Also shares " or person .. " will also see ") .. List(more) .. "."
+	end
+	if gone then
+		texts[#texts + 1] = "No longer shares " .. gone .. "."
+	end
+	if #less > 0 then
+		texts[#texts + 1] = "No longer shares " .. List(less) .. "."
+	end
+	if #some > 0 then
+		texts[#texts + 1] = "Changes " .. List(some) .. " for some characters."
+	end
+	if (draft.choice.auto or false) ~= (friend.choice.auto or false) then
+		texts[#texts + 1] = draft.choice.auto and "New characters are shared by themselves." or "You're asked about new characters."
+	end
+	if (draft.choice.accountNames or false) ~= (friend.choice.accountNames or false) then
+		texts[#texts + 1] = draft.choice.accountNames and "Shows WoW account names." or "Hides WoW account names."
+	end
+	return #texts > 0 and table.concat(texts, " ") or "They keep seeing the same."
+end
+
 -- Someone chose something for the friend that is open.
 local function Chosen()
-	ns.Chose(openFriend)
+	ns.RefreshWindow()
 end
 
 -- What each account shares can only differ once there is more than one, and it is
@@ -933,14 +1218,18 @@ local function SetPerAccount(choice, accounts, on)
 	Chosen()
 end
 
-local function WhoLines(lines, choice, accounts)
+local function WhoLines(lines, draft, accounts)
+	local choice = draft.choice
 	local function People(accountKey)
 		local picks = {}
 		for _, entry in ipairs(ns.MyEntries()) do
 			if accountKey == nil or entry.accountKey == accountKey then
 				picks[#picks + 1] = {
-					crest = entry.char, text = ns.FullName(entry.char), color = skin.ClassColor(entry.char), on = ns.IsShared(openFriend, entry),
-					click = function() ns.ShareCharacter(openFriend, entry, not ns.IsShared(openFriend, entry)) end,
+					crest = entry.char, text = ns.FullName(entry.char), color = skin.ClassColor(entry.char), on = ns.IsShared(draft, entry),
+					click = function()
+						ns.SetShared(draft, entry, not ns.IsShared(draft, entry))
+						Chosen()
+					end,
 				}
 			end
 		end
@@ -1045,10 +1334,10 @@ function pages.friends(parent)
 	local problem = skin.Text(parent, "small", "bad")
 	problem:SetPoint("RIGHT", box, "LEFT", -12, 0)
 	local function add(name)
-		local friend, why = ns.AddFriend(name)
+		local friend, why, new = ns.NewFriend(name)
 		problem:SetText(why or "")
 		if friend then
-			openFriend = friend
+			openFriend, newFriend = friend, new and friend or newFriend
 			box:SetText("")
 			box:ClearFocus()
 		end
@@ -1089,6 +1378,7 @@ function pages.friends(parent)
 		if sure ~= openFriend then
 			sure = openFriend
 		else
+			drafts[openFriend] = nil
 			ns.RemoveFriend(openFriend)
 			openFriend, sure = nil, nil
 		end
@@ -1113,7 +1403,9 @@ function pages.friends(parent)
 			if label ~= openFriend.label and (label or openFriend.added) ~= (openFriend.label or openFriend.added) then
 				openFriend.label = label
 				openFriend.changed = GetServerTime()
-				ns.QueuePush()
+				if openFriend ~= newFriend then
+					ns.QueuePush()
+				end
 			end
 		end
 		ns.RefreshWindow()
@@ -1123,7 +1415,7 @@ function pages.friends(parent)
 			return
 		end
 		local function option(text, sheet)
-			add_(text, function() return openFriend.sheet == sheet end, function() openFriend.sheet = sheet end)
+			add_(text, function() return (Draft(openFriend).sheet or nil) == sheet end, function() Draft(openFriend).sheet = sheet or false end)
 		end
 		option("What I choose here", nil)
 		for _, sheet in ipairs(ns.shared and ns.shared.sheets or {}) do
@@ -1133,7 +1425,33 @@ function pages.friends(parent)
 	like:SetPoint("TOPLEFT", inside / 2 + 5, -94)
 	local choices = skin.List(detail, inside)
 	choices:SetPoint("TOPLEFT", 0, -136)
-	choices:SetPoint("BOTTOMLEFT")
+	-- What was chosen and doesn't count yet.
+	local bar = CreateFrame("Frame", nil, detail)
+	bar:SetPoint("BOTTOMLEFT", 0, 6)
+	bar:SetPoint("BOTTOMRIGHT", -22, 6)
+	bar:SetHeight(58)
+	skin.Box(bar, "panel")
+	local apply = skin.Button(bar, "Apply", "main", function()
+		Apply(openFriend)
+		ns.RefreshWindow()
+	end)
+	apply:SetPoint("RIGHT", -12, 0)
+	local cancel = skin.Button(bar, "Cancel", "quiet", function()
+		drafts[openFriend] = nil
+		if openFriend == newFriend then
+			openFriend, newFriend = nil, nil
+		end
+		ns.RefreshWindow()
+	end)
+	cancel:SetPoint("RIGHT", apply, "LEFT", -6, 0)
+	local barTitle, barText = skin.Text(bar, "bold"), skin.Text(bar, "small", "dim")
+	barTitle:SetPoint("TOPLEFT", 14, -7)
+	barText:SetPoint("TOPLEFT", 14, -24)
+	barText:SetPoint("TOPRIGHT", -200, -24)
+	barText:SetHeight(30)
+	barText:SetWordWrap(true)
+	barText:SetJustifyV("TOP")
+	parent.bar, parent.apply, parent.cancel, parent.barText = bar, apply, cancel, barText
 	-- Two accounts of one owner get everything, so there is only a name to choose.
 	local myName = skin.Field(detail, "This account")
 	myName:SetPoint("TOPLEFT", inside / 2 + 5, -94)
@@ -1153,20 +1471,33 @@ function pages.friends(parent)
 
 	local function RequestLines(lines)
 		for key, from in pairs(ns.db.requests) do
-			if #lines == 0 then
-				lines[1] = { heading = "Want to share", small = true }
+			-- Whoever is being added is in the list below already.
+			if not (newFriend and newFriend.added:lower() == key) then
+				if #lines == 0 then
+					lines[1] = { heading = "Want to share", small = true }
+				end
+				lines[#lines + 1] = { text = from, sub = "Added you", dot = "warn" }
+				lines[#lines + 1] = { buttons = {
+					{ text = "Add back", kind = "main", click = function() add(from) end },
+					{ text = "Ignore", kind = "quiet", click = function() ns.DismissRequest(key) end },
+				} }
 			end
-			lines[#lines + 1] = { text = from, sub = "Added you", dot = "warn" }
-			lines[#lines + 1] = { buttons = {
-				{ text = "Add back", kind = "main", click = function() add(from) end },
-				{ text = "Ignore", kind = "quiet", click = function() ns.DismissRequest(key) end },
-			} }
 		end
 		return lines
 	end
 
 	return function()
-		local friends, known = ns.db.friends, false
+		local friends, known = {}, false
+		for _, friend in ipairs(ns.db.friends) do
+			friends[#friends + 1] = friend
+			-- Their other account added them meanwhile.
+			if newFriend and friend.added:lower() == newFriend.added:lower() then
+				openFriend, newFriend = openFriend == newFriend and friend or openFriend, nil
+			end
+		end
+		if newFriend then
+			table.insert(friends, 1, newFriend)
+		end
 		for _, friend in ipairs(friends) do
 			known = known or friend == openFriend
 		end
@@ -1196,7 +1527,7 @@ function pages.friends(parent)
 				known[#known + 1] = ns.FullName(char)
 			end
 			if table.concat(known, "\n"):lower():find(wanted, 1, true) then
-				ordered[#ordered + 1] = { friend = friend, name = known[1]:lower(), rank = ns.IsConnected(friend) and 0 or friend.linked and 1 or 2 }
+				ordered[#ordered + 1] = { friend = friend, name = known[1]:lower(), rank = friend == newFriend and -1 or ns.IsConnected(friend) and 0 or friend.linked and 1 or 2 }
 			end
 		end
 		table.sort(ordered, function(a, b)
@@ -1224,8 +1555,8 @@ function pages.friends(parent)
 			end
 			local connected = ns.IsConnected(friend)
 			lines[#lines + 1] = {
-				text = ns.FriendName(friend), sub = connected and "Live" or friend.linked and "Offline" or friend.kind == "own" and "Add it there too" or "Waiting for them",
-				dot = connected and "good" or friend.linked and "faint" or "warn", active = friend == openFriend,
+				text = ns.FriendName(friend), sub = friend == newFriend and "Not added yet" or HasDraft(friend) and "Not applied yet" or connected and "Live" or friend.linked and "Offline" or friend.kind == "own" and "Add it there too" or "Waiting for them",
+				dot = (friend == newFriend or HasDraft(friend)) and "warn" or connected and "good" or friend.linked and "faint" or "warn", active = friend == openFriend,
 				click = function()
 					openFriend = friend
 					ns.RefreshWindow()
@@ -1237,13 +1568,24 @@ function pages.friends(parent)
 		end
 		skin.Fill(list, lines, "friends")
 
-		local friend = openFriend
-		local person, fromSheet = ns.FriendName(friend)
+		local new = openFriend == newFriend
+		-- From here on it is about the draft.
+		local friend = Draft(openFriend)
+		local waiting = new or IsChanged(friend)
+		local person, fromSheet = ns.FriendName(openFriend)
 		title:SetText(person)
-		status:SetText(ns.FriendStatus(friend))
-		skin.Paint(dot, ns.IsConnected(friend) and C.good or friend.linked and C.faint or C.warn)
-		remove:Label(sure == friend and "Really remove?" or "Remove")
-		local own, whole = friend.kind == "own", ns.IsOwn(friend)
+		status:SetText(new and "Not added yet. Choose what they get, and then add them." or ns.FriendStatus(openFriend))
+		bar:SetShown(waiting)
+		choices:SetPoint("BOTTOMLEFT", 0, waiting and 70 or 0)
+		if waiting then
+			barTitle:SetText(new and "Nothing is sent yet" or "Not applied yet")
+			barText:SetText(new and (friend.kind == "own" and "Everything on this account goes to that one, once it says the same." or "They get what is turned on here, once they add you too.") or Changes(friend))
+			apply:Label(new and "Add" or "Apply")
+		end
+		skin.Paint(dot, not new and ns.IsConnected(openFriend) and C.good or friend.linked and C.faint or C.warn)
+		remove:SetShown(not new)
+		remove:Label(sure == openFriend and "Really remove?" or "Remove")
+		local own, whole = friend.kind == "own", not new and ns.IsOwn(friend)
 		nameLabel:SetText(own and "What do you call that account?" or "What do you call them?")
 		likeLabel:SetText(own and "What do you call this account?" or "What do they get?")
 		like:SetShown(not own)
@@ -1255,7 +1597,7 @@ function pages.friends(parent)
 			myName:SetText(mine or "")
 		end
 		if own then
-			fromSheet = select(2, ns.OtherAccountName(friend))
+			fromSheet = select(2, ns.OtherAccountName(openFriend))
 		end
 		like:GenerateMenu()
 		-- With a sheet, the name comes from the companion app.
@@ -1266,8 +1608,15 @@ function pages.friends(parent)
 		end
 
 		lines = { { heading = "Who is this?", segments = {
-			{ text = "A friend", on = not own, click = function() ns.SetKind(friend, "friend") end },
-			{ text = "My other account", on = own, click = function() ns.SetKind(friend, "own") end },
+			{ text = "A friend", on = not own, click = function()
+				-- Back to how it was, which can also be that nobody said.
+				friend.kind = friend.of.kind == "own" and "friend" or friend.of.kind or false
+				Chosen()
+			end },
+			{ text = "My other account", on = own, click = function()
+				friend.kind = "own"
+				Chosen()
+			end },
 		} } }
 		if friend.recognized == "own" then
 			lines[#lines + 1] = { note = "The game says this is one of your own accounts." }
@@ -1278,17 +1627,17 @@ function pages.friends(parent)
 			lines[#lines + 1] = { note = "These two accounts share everything with each other. Both count as yours in lists, gold and searches." }
 			lines[#lines + 1] = { note = "Your friends don't see that you have this account, unless you turn it on for them." }
 			lines[#lines + 1] = { note = "They catch up whenever both are online at the same time." }
-			skin.Fill(choices, lines, friend)
+			skin.Fill(choices, lines, openFriend)
 			return
 		elseif own then
 			lines[#lines + 1] = { note = "Choose “My other account” there too, and they share everything. Until then, it only gets what you turn on for a friend. New ones start with professions and recipes." }
-			skin.Fill(choices, lines, friend)
+			skin.Fill(choices, lines, openFriend)
 			return
-		elseif friend.theirKind == "own" and not friend.kind then
-			lines[#lines + 1] = { note = person .. " says this is your other WoW account. Only say yes if you own both. Each then gets everything, with gold and mail." }
+		elseif not new and not friend.kind and (friend.theirKind == "own" or friend.recognized == "own") then
+			lines[#lines + 1] = { note = (friend.theirKind == "own" and person .. " says this is your other WoW account. " or "Do you want to share everything with it? ") .. "Only say yes if you own both. Each then gets everything, with gold and mail." }
 			lines[#lines + 1] = { buttons = {
-				{ text = "Yes, it's mine", kind = "main", click = function() ns.SetKind(friend, "own") end },
-				{ text = "No, a friend", kind = "quiet", click = function() ns.SetKind(friend, "friend") end },
+				{ text = "Yes, it's mine", kind = "main", click = function() ns.SetKind(openFriend, "own") end },
+				{ text = "No, a friend", kind = "quiet", click = function() ns.SetKind(openFriend, "friend") end },
 			} }
 		end
 		local choice = ns.Choice(friend)
@@ -1304,16 +1653,16 @@ function pages.friends(parent)
 				or "That sheet isn't there any more, so nothing is sent. Choose something else above." }
 		else
 			local accounts = ns.MyAccounts()
-			WhoLines(lines, friend.choice, accounts)
+			WhoLines(lines, friend, accounts)
 			WhatLines(lines, friend.choice, accounts)
 		end
 		local others = {}
 		for _, other in ipairs(friends) do
-			if other ~= friend and other.kind ~= "own" then
+			if other ~= openFriend and other ~= newFriend and other.kind ~= "own" then
 				others[#others + 1] = { friend = other, text = ns.FriendName(other), on = false }
 			end
 		end
-		if #others > 0 then
+		if #others > 0 and not waiting then
 			lines[#lines + 1] = { text = "Use the same choices for others.", buttons = { { text = "Copy to…", click = function()
 				ns.Pick({
 					title = "Copy " .. person .. "'s choices", text = "The friends you pick see the same characters and parts. What you chose for them before is replaced.", rows = others,
@@ -1321,7 +1670,7 @@ function pages.friends(parent)
 					done = function()
 						for _, row in ipairs(others) do
 							if row.on then
-								ns.CopyChoice(friend, row.friend)
+								ns.CopyChoice(openFriend, row.friend)
 							end
 						end
 					end,
@@ -1337,7 +1686,7 @@ function pages.friends(parent)
 		if fromSheet then
 			lines[#lines + 1] = { note = person .. " also shares a sheet with you. They count as one friend, and the newest data is shown." }
 		end
-		skin.Fill(choices, lines, friend)
+		skin.Fill(choices, lines, openFriend)
 	end
 end
 
@@ -1692,6 +2041,8 @@ function ns.RefreshWindow()
 	end
 end
 
+local SEARCHED = { items = true, recipes = true, progress = true, search = true }
+
 local function CreateSearch(parent)
 	local search = skin.Field(parent, "Search everything", "search")
 	search:SetPoint("TOPLEFT", 12, -54)
@@ -1706,10 +2057,10 @@ local function CreateSearch(parent)
 		C_Timer.After(0.2, function()
 			waiting = false
 			query = self:GetText()
-			-- On Items and Recipes it searches there. Anywhere else, everything.
+			-- On pages that are lists it searches there. Anywhere else, everything.
 			if query == "" and page == "search" then
 				ns.OpenWindow("characters")
-			elseif query ~= "" and page ~= "items" and page ~= "recipes" and page ~= "search" then
+			elseif query ~= "" and not SEARCHED[page] then
 				filter = {}
 				ns.OpenWindow("search")
 			else
@@ -1769,7 +2120,7 @@ local function CreateWindow()
 		button:SetScript("OnEnter", function(self) skin.Paint(self.label, C.text) end)
 		button:SetScript("OnLeave", function(self) skin.Paint(self.label, info.key == page and C.text or C.dim) end)
 		button:SetScript("OnClick", function()
-			if info.key ~= "items" and info.key ~= "recipes" then
+			if not SEARCHED[info.key] then
 				query = ""
 			end
 			ns.OpenWindow(info.key)
@@ -1777,12 +2128,12 @@ local function CreateWindow()
 		f.nav[info.key] = button
 	end
 	local top, bottom = skin.Rule(side), skin.Rule(side)
-	top:SetPoint("TOPLEFT", 0, -274)
-	top:SetPoint("TOPRIGHT", 0, -274)
+	top:SetPoint("TOPLEFT", 0, -308)
+	top:SetPoint("TOPRIGHT", 0, -308)
 	bottom:SetPoint("BOTTOMLEFT", 0, 46)
 	bottom:SetPoint("BOTTOMRIGHT", 0, 46)
 	f.roster = skin.List(side, SIDE - 32)
-	f.roster:SetPoint("TOPLEFT", 12, -278)
+	f.roster:SetPoint("TOPLEFT", 12, -312)
 	f.roster:SetPoint("BOTTOMLEFT", 12, 50)
 	f.status = CreateFrame("Button", nil, side)
 	f.status:SetPoint("BOTTOMLEFT", 12, 8)

@@ -1,8 +1,8 @@
 //! Reads a sheet this app published on a friend's computer back into characters.
 //! People can edit their sheets, so columns are found by name and anything
 //! unexpected is skipped.
-use crate::model::{is_secondary, picture_from_link, Character, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PARTS};
-use crate::share::{read_time, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, QUALITIES, SLOTS, TAB_IDS};
+use crate::model::{is_secondary, picture_from_link, Milestone, Character, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
+use crate::share::{read_time, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, QUALITIES, SLOTS, TAB_IDS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -167,7 +167,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     }
     let states = table(6);
     for (part, tab, column) in
-        PARTS.iter().zip([1, 2, 2, 2, 3, 4]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes"]).map(|((p, t), c)| (*p, t, c))
+        PARTS.iter().zip([1, 2, 2, 2, 3, 4, 7]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress"]).map(|((p, t), c)| (*p, t, c))
     {
         let Some(contents) = table(tab) else { continue };
         let shared = match &states {
@@ -259,6 +259,32 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
                 rank: t.int(row, "Skill"),
                 max_rank: t.int(row, "Maximum"),
                 recipes: Vec::new(),
+            });
+        }
+    }
+
+    if let Some(t) = table(7) {
+        for row in t.rows {
+            let (Some(who), Some(name)) = (t.text(row, "Character"), t.text(row, "What")) else { continue };
+            let Some(&who) = index.get(&who) else { continue };
+            // The words back to what the addon calls them.
+            let known = |names: &[(&str, &str)], column: &str| {
+                let text = t.text(row, column);
+                names.iter().find(|(_, name)| Some(*name) == text.as_deref()).map(|(key, _)| key.to_string())
+            };
+            characters[who].progress.push(Milestone {
+                name,
+                key: t.text(row, "Details").unwrap_or_default(),
+                group: known(&PROGRESS_GROUPS, "Kind").unwrap_or_default(),
+                state: known(&PROGRESS_STATES, "Status").or_else(|| (t.text(row, "Status").as_deref() == Some(DONE)).then(|| "ready".into())).unwrap_or_else(|| "none".into()),
+                step: t.int(row, "Done"),
+                steps: t.int(row, "Out of"),
+                note: t.text(row, "Next"),
+                icon: t.number(row, "Icon").map(|n| n as i64),
+                one: t.text(row, "Who needs it").as_deref() == Some(ONE_NEEDS_IT),
+                bank: false,
+                week: t.number(row, "Done this week").map(|n| n as i64),
+                reset: t.text(row, "Week ends").and_then(|time| read_time(&time)),
             });
         }
     }

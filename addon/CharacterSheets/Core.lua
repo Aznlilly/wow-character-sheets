@@ -1,7 +1,7 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.12.0"
+ns.version = "0.13.0"
 ns.schema = 1 -- how the saved data is laid out
 -- What brings older saved data up to date: ns.upgrades[1] turns layout 1 into 2,
 -- and so on. Whoever raises ns.schema adds a step here. The companion app reads the
@@ -157,12 +157,21 @@ function handlers.ADDON_LOADED(name)
 	end
 end
 
+-- The answer comes with UPDATE_INSTANCE_INFO.
+local function AskRaids()
+	if RequestRaidInfo then
+		RequestRaidInfo()
+	end
+end
+
 function handlers.PLAYER_ENTERING_WORLD()
 	leaving = false
 	ns.Queue("character", 2)
 	ns.Queue("gear", 2)
 	ns.Queue("bags", 2)
 	ns.Queue("professions", 3)
+	ns.Queue("progress", 4)
+	AskRaids()
 	if ns.keptAside and not ns.toldAside then
 		ns.toldAside = true
 		C_Timer.After(5, function() ns.Print(ns.AsideText() .. " Nothing was lost, but nothing new is saved either.") end)
@@ -177,7 +186,15 @@ function handlers.PLAYER_LEVEL_UP() ns.Queue("character", 1) end
 function handlers.PLAYER_MONEY() ns.Queue("character", 0.1) end
 function handlers.PLAYER_GUILD_UPDATE() ns.Queue("character", 1) end
 function handlers.PLAYER_EQUIPMENT_CHANGED() ns.Queue("gear") end
-function handlers.SKILL_LINES_CHANGED() ns.Queue("professions", 1) end
+function handlers.QUEST_ACCEPTED() ns.Queue("progress", 1) end
+function handlers.QUEST_TURNED_IN() ns.Queue("progress", 1) end
+function handlers.UPDATE_INSTANCE_INFO() ns.Queue("progress", 1) end
+function handlers.BOSS_KILL() C_Timer.After(5, AskRaids) end
+function handlers.UPDATE_FACTION() ns.Queue("progress", 10) end
+function handlers.SKILL_LINES_CHANGED()
+	ns.Queue("professions", 1)
+	ns.Queue("progress", 3)
+end
 
 -- Bank contents are only readable while the bank is open, so these scans run
 -- immediately instead of being queued.
@@ -204,6 +221,8 @@ handlers.BANK_TABS_CHANGED = BankChanged
 
 function handlers.BAG_UPDATE_DELAYED()
 	ns.Queue("bags")
+	-- After the bags, because it looks for keys in them.
+	ns.Queue("progress", 3)
 	BankChanged()
 end
 
@@ -236,7 +255,7 @@ end
 function handlers.PLAYER_LOGOUT()
 	leaving = true
 	local char = ns.Character()
-	for _, section in ipairs({ "character", "gear", "bags" }) do
+	for _, section in ipairs({ "character", "gear", "bags", "progress" }) do
 		if char and current[section] == char.guid then
 			char.scanned[section] = GetServerTime()
 		end

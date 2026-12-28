@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 /// The version of the sheets this app makes: which tabs and columns they have, and
 /// how they look. `versions check` raises it when any of that changes, and existing
 /// sheets are then laid out again.
-pub const LAYOUT: u32 = 8;
+pub const LAYOUT: u32 = 9;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -41,6 +41,7 @@ pub struct Share {
     pub mail: bool,
     pub professions: bool,
     pub recipes: bool,
+    pub progress: bool,
     /// Each character's gold, with totals for the characters in this sheet only.
     pub gold: bool,
     /// WoW accounts that share something else than the choices above: their
@@ -112,6 +113,7 @@ impl Share {
             "mail" => self.mail,
             "professions" => self.professions,
             "recipes" => self.recipes,
+            "progress" => self.progress,
             "gold" => self.gold,
             _ => false,
         }
@@ -148,7 +150,7 @@ pub struct Tab {
 }
 
 /// Every tab id this app may create. A tab that is no longer wanted is removed.
-pub const TAB_IDS: [i64; 7] = [71001, 71002, 71003, 71004, 71005, 71006, 71007];
+pub const TAB_IDS: [i64; 8] = [71001, 71002, 71003, 71004, 71005, 71006, 71007, 71008];
 
 pub const SLOTS: [(i64, &str); 19] = [
     (1, "Head"), (2, "Neck"), (3, "Shoulder"), (15, "Back"), (5, "Chest"), (4, "Shirt"), (19, "Tabard"),
@@ -184,6 +186,9 @@ pub const EMPTY: &str = "Shared, but empty";
 pub const NOT_RECORDED: &str = "Not recorded yet";
 pub const NOT_SHARED: &str = "Not shared";
 
+pub const ONE_NEEDS_IT: &str = "One in the group";
+const ALL_NEED_IT: &str = "Everyone";
+
 fn text(s: impl Into<String>) -> Cell {
     Cell::Text(s.into())
 }
@@ -195,7 +200,7 @@ fn number(n: i64) -> Cell {
 }
 
 /// "2026-12-27 17:05 UTC", which people can read and friends' apps can too.
-fn time(at: i64) -> String {
+pub(crate) fn time(at: i64) -> String {
     if at <= 0 {
         return String::new();
     }
@@ -412,6 +417,34 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
         });
     }
 
+    if any("progress") {
+        let rows = having("progress")
+            .flat_map(|c| c.progress.iter().filter(|a| !a.is_untouched()).map(move |a| (c, a)))
+            .map(|(c, a)| {
+                vec![
+                    text(c.full_name()),
+                    text(a.group_name()),
+                    text(&a.name),
+                    text(a.state_name()),
+                    if a.steps > 0 { number(a.step) } else { text("") },
+                    if a.steps > 0 { number(a.steps) } else { text("") },
+                    a.week.map_or(text(""), number),
+                    text(a.reset.map(time).unwrap_or_default()),
+                    optional(&a.note),
+                    text(&a.key),
+                    text(if !a.is_key() { "" } else if a.one { ONE_NEEDS_IT } else { ALL_NEED_IT }),
+                    a.icon.map_or(text(""), number),
+                ]
+            })
+            .collect();
+        tabs.push(Tab {
+            id: TAB_IDS[7],
+            title: "Progress",
+            header: vec!["Character", "Kind", "What", "Status", "Done", "Out of", "Done this week", "Week ends", "Next", "Details", "Who needs it", "Icon"],
+            rows,
+        });
+    }
+
     if having("gold").count() > 1 {
         let gold = |copper: i64| Cell::Number(copper as f64 / 10_000.0);
         let mut accounts: BTreeMap<&str, i64> = BTreeMap::new();
@@ -440,7 +473,7 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
     tabs.push(Tab {
         id: TAB_IDS[6],
         title: "What's shared",
-        header: vec!["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Gold", "Last recorded", SHEET_VERSION],
+        header: vec!["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Gold", "Last recorded", SHEET_VERSION],
         rows: chosen
             .iter()
             .map(|c| {

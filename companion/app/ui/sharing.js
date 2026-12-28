@@ -71,11 +71,32 @@ function newInSheets() {
     });
 }
 const leftOut = new Set();
-const sheetPicks = c => state.shares.length > 0 && h("div", { class: "row" }, h("span", { class: "stamp" }, "In your sheets"), h("div", { class: "pickers" }, state.shares.map(s => {
-  const on = inSheet(s, c);
-  return h("button", { class: "pick", id: `in-${s.id}`, style: classStyle(c), "aria-pressed": String(on), disabled: !!busy, title: on ? "Take out of this sheet" : toDraft(s).on.has(c.account) ? "Add to this sheet" : "Add to this sheet. Nobody else on this WoW account is in it",
-    onclick: () => act("pick", () => saveInSheets([s], c, !on), on ? `Taken out of ${s.name}.` : `Added to ${s.name}.`) }, svg("sheet", true), s.name);
-})));
+// Sheets that were clicked on a character's page, and don't count before Apply.
+let picked = null;
+function sheetPicks(c) {
+  if (!state.shares.length) return null;
+  const chosen = picked?.guid === c.guid ? picked.sheets : new Map();
+  const click = s => {
+    chosen.has(s.id) ? chosen.delete(s.id) : chosen.set(s.id, !inSheet(s, c));
+    picked = { guid: c.guid, sheets: chosen };
+    render();
+  };
+  const changed = yes => state.shares.filter(s => chosen.get(s.id) === yes && inSheet(s, c) !== yes), into = changed(true), out = changed(false), names = sheets => list(sheets.map(s => s.name));
+  const apply = () => act("pick", async () => {
+    if (into.length) await saveInSheets(into, c, true);
+    if (out.length) await saveInSheets(out, c, false);
+    picked = null;
+  }, `${fullName(c)}: sheets updated.`);
+  return h("div", { class: "stack", style: { gap: "10px" } },
+    h("div", { class: "row" }, h("span", { class: "stamp" }, "In your sheets"), h("div", { class: "pickers" }, state.shares.map(s => {
+      const on = chosen.get(s.id) ?? inSheet(s, c);
+      return h("button", { class: "pick", id: `in-${s.id}`, style: classStyle(c), "aria-pressed": String(on), disabled: !!busy, title: on ? "Take out of this sheet" : toDraft(s).on.has(c.account) ? "Add to this sheet" : "Add to this sheet. Nobody else on this WoW account is in it",
+        onclick: () => click(s) }, svg("sheet", true), s.name);
+    }))),
+    into.length + out.length > 0 && h("div", { class: "note" }, h("div", { class: "grow" }, h("b", {}, "Not applied yet"),
+      h("p", { class: "dim small" }, [into.length && `Adds ${fullName(c)} to ${names(into)}.`, out.length && `Takes ${fullName(c)} out of ${names(out)}.`].filter(Boolean).join(" "))),
+      button("Cancel", () => { picked = null; render(); }, { kind: "quiet", disabled: busy }), button("Apply", apply, { kind: "main", id: "apply-sheets", disabled: busy })));
+}
 const TEMPLATES = [
   ["lock", "Just for me", "Every character with everything on it.", () => newDraft("My characters", PARTS.map(([key]) => key), state.accounts.map(a => a.id), { accountNames: manyAccounts(), newCharacters: true, newAccounts: true })],
   ["professions", "What I can craft", "Professions and recipes, for friends or a guild.", () => newDraft("What I can craft", ["professions", "recipes"], firstAccount())],
@@ -195,6 +216,11 @@ function editor() {
     if (state.signedIn) for (const id of ids) await invoke("publish", { id });
   }, state.signedIn ? "The sheet is up to date." : "Saved. Sign in to Google to create it.");
   askPreview();
+  // An existing sheet only changes with Apply, and only when something is different.
+  const before = d.id && state.shares.find(s => s.id === d.id), same = before && JSON.stringify(toShare(d)) === JSON.stringify(toShare(toDraft(before)));
+  const showing = share => PARTS.filter(([key]) => share[key] || Object.values(share.own).some(parts => parts.includes(key))).map(([, label]) => label.toLowerCase());
+  const now = before && !same && showing(toShare(d)), then = before && showing(toShare(toDraft(before)));
+  const more = now && now.filter(l => !then.includes(l)), less = now && then.filter(l => !now.includes(l));
 
   const characters = h("section", { class: "panel stack" }, h("h2", {}, "Who's in it"),
     many ? state.accounts.map(a => h("div", { class: "stack", style: { gap: "10px" } },
@@ -220,7 +246,7 @@ function editor() {
   return h("div", { class: "page" },
     h("header", { class: "row" }, button("", () => { draft = null; render(); }, { kind: "quiet square", icon: "left", title: "Back to sheets" }), h("h1", { class: "grow" }, d.id ? "Edit sheet" : "New sheet"),
       button("Cancel", () => { draft = null; render(); }, { kind: "quiet" }),
-      button(busy === "save" ? "Saving…" : !state.signedIn ? "Save" : d.sheetId ? "Save and update" : d.separate && on.length > 1 ? `Create ${on.length} sheets` : "Create sheet", save, { kind: "main", disabled: busy, id: "save" })),
+      button(busy === "save" ? "Saving…" : d.id ? "Apply" : !state.signedIn ? "Save" : d.separate && on.length > 1 ? `Create ${on.length} sheets` : "Create sheet", save, { kind: "main", disabled: busy || same, id: "save" })),
     h("div", { class: "editor" },
       h("div", { class: "stack" },
         h("section", { class: "panel stack" }, h("label", { class: "field" }, h("span", {}, "Name"), h("input", { type: "text", class: "text", id: "sheet-name", value: d.name, maxlength: 100, placeholder: "For example: Raid gear",
@@ -231,7 +257,10 @@ function editor() {
         d.sheetId && h("p", { class: "faint small" }, "What you turn off is removed from the sheet. People who can edit it can still find it in Google's version history."),
         d.id && h("div", {}, button("Stop updating and remove from this app", () => { const id = d.id; draft = null; act("remove", () => invoke("remove_share", { id }), "Removed here. The sheet itself is still in your Google Drive."); }, { kind: "quiet danger", icon: "trash", disabled: busy }))),
       h("div", { class: "stack" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "What people will see")), paper(),
-        h("p", { class: "faint small" }, "New sheets are private. To share one, open it in Google and press Share."))));
+        h("p", { class: "faint small" }, "New sheets are private. To share one, open it in Google and press Share."))),
+    now && h("div", { class: "note pending" }, h("div", { class: "grow" }, h("b", {}, "Not applied yet"), h("p", { class: "dim small" },
+      [more.length > 0 && `People with this sheet will also see ${list(more)}.`, less.length > 0 && `It no longer shows ${list(less)}.`, !more.length && !less.length && "The sheet changes when you press Apply."].filter(Boolean).join(" "))),
+      button("Cancel", () => { draft = null; render(); }, { kind: "quiet", disabled: busy }), button(busy === "save" ? "Saving…" : "Apply", save, { kind: "main", id: "apply", disabled: busy })));
 }
 
 // ---- friends

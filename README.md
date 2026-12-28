@@ -1,6 +1,6 @@
 # Character Sheets
 
-An addon and a Windows app for World of Warcraft: Forever. You and your friends see each other's characters next to your own: gear, bags, bank, mail, professions, recipes and gold. Add each other once in the game, choose what each friend gets, and search across everyone to find who has an item or can make it. Friends you never meet online can get a Google Sheet that keeps itself up to date.
+An addon and a Windows app for World of Warcraft: Forever. You and your friends see each other's characters next to your own: gear, bags, bank, mail, professions, recipes, progress and gold. Add each other once in the game, choose what each friend gets, and search across everyone to find who has an item or can make it. Friends you never meet online can get a Google Sheet that keeps itself up to date.
 
 **[Website and download](https://wow-character-sheets.pixelhumble.com)** · [What changed](CHANGELOG.md)
 
@@ -21,5 +21,7 @@ Install [Rust](https://rustup.rs) and run `build.cmd`. The app and the addon end
 ## Nothing secret or personal
 
 Git checks every commit and push for keys, email addresses, personal folders, real character ids, and the names of characters, friends and accounts found on the computer (`companion/core/src/bin/privacy.rs`). `build.cmd` turns this on. GitHub checks once more before the website goes online, without the names, since it can't know them.
+
+Quest and item numbers for the Progress page were looked up in the [Questie database](https://github.com/Questie/QuestieDB).
 
 A free fan project, not affiliated with or endorsed by Blizzard Entertainment or Google.

@@ -5,7 +5,8 @@ function go(next) {
   page = next;
   draft = null;
   adding = false;
-  if (next.name !== "search" && next.name !== "items" && next.name !== "recipes") query = "";
+  if (next.name !== "search" && next.name !== "items" && next.name !== "recipes" && next.name !== "progress") query = "";
+  picked = null;
   Object.assign(filters, { sort: "name", down: false, shown: 100 });
   render();
   const main = document.getElementById("main");
@@ -33,7 +34,7 @@ function sidebar() {
     h("label", { class: "find" }, svg("search"), h("input", { type: "search", id: "find", placeholder: "Search everything", "aria-label": "Search everything", value: query,
       oninput: e => { query = e.target.value; if (query.trim()) { page = { name: "search" }; draft = null; } else if (page.name === "search") page = { name: "characters" }; drawMain(); },
       onkeydown: e => { if (e.key === "Escape" && query) { query = ""; go({ name: "characters" }); } } }), h("kbd", {}, "Ctrl K")),
-    h("nav", {}, nav("characters", "characters", "Characters"), nav("items", "items", "Items"), nav("recipes", "recipes", "Recipes"),
+    h("nav", {}, nav("characters", "characters", "Characters"), nav("items", "items", "Items"), nav("recipes", "recipes", "Recipes"), nav("progress", "progress", "Progress"),
       nav("sheets", "sheet", "Sheets", Object.keys(state.shareErrors).length ? alarm("A sheet couldn't be updated") : count(state.shares.length)),
       nav("friends", "friends", "Friends", state.friends.some(f => f.error) ? alarm("A friend's sheet can't be opened") : count(friends))),
     h("div", { class: "roster" }, mine.map((g, i) => fold(`mine-${i}`, g.account || "My characters", g.people, true)),
@@ -128,7 +129,7 @@ function drawMain() {
   drawn = key;
   main.replaceChildren(...[
     state.dataError && page.name !== "settings" && page.name !== "welcome" && h("div", { class: "note error", style: { "margin-bottom": "20px" } }, svg("warn"), state.dataError),
-    character ? characterPage(character) : { characters: charactersPage, items: itemsPage, recipes: recipesPage, search: searchPage, sheets: sheetsPage, friends: friendsPage, settings: settingsPage, welcome: welcomePage }[page.name](),
+    character ? characterPage(character) : { characters: charactersPage, items: itemsPage, recipes: recipesPage, progress: progressPage, search: searchPage, sheets: sheetsPage, friends: friendsPage, settings: settingsPage, welcome: welcomePage }[page.name](),
   ].filter(Boolean));
   main.scrollTop = scrolled;
 }

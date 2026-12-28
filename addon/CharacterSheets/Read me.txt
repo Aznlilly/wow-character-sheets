@@ -10,7 +10,7 @@ INSTALL
 SHARE WITH FRIENDS
 - In the window, choose Sharing and add a friend's character name, first and last. They add yours.
 - For your own second WoW account, add one of its characters, then choose "My other account" on both accounts.
-- Choose which characters and which parts each friend sees.
+- Choose which characters and which parts each friend sees, then press Apply.
 - You both need to be online at the same time to exchange news. What you received stays.
 
 USE

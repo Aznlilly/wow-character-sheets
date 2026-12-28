@@ -21,6 +21,7 @@ const PARTS = [
   ["mail", "Mail", "Items waiting in the mail, never who sent them"],
   ["professions", "Professions", "Which ones, and how high"],
   ["recipes", "Recipes", "What they can make, with materials"],
+  ["progress", "Progress", "Raids, keys, class and dungeon quests, riding"],
   ["gold", "Gold", "Each character's gold and the total"],
 ];
 const partName = key => PARTS.find(p => p[0] === key)[1];
@@ -96,6 +97,7 @@ function isEmpty(c, name) {
   if (name === "mail") return !c.mail.length;
   if (name === "professions") return !c.professions.length;
   if (name === "recipes") return c.professions.every(p => !p.recipes.length);
+  if (name === "progress") return !c.progress.length;
   return false;
 }
 const list = (words, and = "and") => words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} ${and} ${words.at(-1)}`;
@@ -310,6 +312,45 @@ function recipeRows() {
   }
   return [...rows.values()];
 }
+// The groups of the addon, in its order. The ones with a key say "Ready" instead of "Done".
+const PROGRESS_GROUPS = [["boss", "Raid progress"], ["raid", "Raid attunements"], ["door", "Dungeon doors"], ["shortcut", "Wings and shortcuts"], ["summon", "Boss summons"],
+  ["unlock", "Riding and unlocks"], ["class", "Class quests"], ["dungeon", "Dungeon quests"], ["later", "Not open yet"]];
+const isKey = p => ["raid", "door", "shortcut", "summon", "later"].includes(p.group);
+const PROGRESS_RANK = ["ready", "missing", "started", "none"];
+function progressText(p) {
+  if (p.state === "started" && p.steps > 1) return `${p.step} of ${p.steps}`;
+  if (p.state === "ready") return isKey(p) ? "Ready" : "Done";
+  return p.state === "missing" ? "Key missing" : p.state === "started" ? "Started" : "Not started";
+}
+/** Raids count bosses that were ever beaten. The week ends when the raid resets, played or not. */
+const thisWeek = p => p.group !== "boss" ? "" : p.reset * 1000 > Date.now()
+  ? `This week: ${p.week} of ${p.steps}, until ${new Date(p.reset * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" })}` : "This week: none";
+/** Everything to reach, with how far each character is. Friends only send what they started. */
+function progressRows() {
+  const matches = matcher(), rows = new Map(), asked = new Set();
+  for (const { src, c } of everyone()) {
+    if (!inScope(src, c) || asked.has(ident(src, c))) continue;
+    asked.add(ident(src, c));
+    const { state, from } = part(src, c, "progress");
+    if (state !== "shown") continue;
+    for (const p of from.c.progress) {
+      const key = `${p.group}\n${p.name}`;
+      const row = rows.get(key) || { ...p, quality: 1, who: [] };
+      row.icon ??= p.icon;
+      if (p.state !== "none") row.who.push({ src, c, p });
+      rows.set(key, row);
+    }
+  }
+  const found = [...rows.values()].filter(r => matches(r.name, r.key, PROGRESS_GROUPS.find(g => g[0] === r.group)?.[1], ...r.who.map(w => fullName(w.c))));
+  for (const r of found) r.who.sort((a, b) => PROGRESS_RANK.indexOf(a.p.state) - PROGRESS_RANK.indexOf(b.p.state) || b.p.step - a.p.step);
+  return found;
+}
+/** The rows under their headings. Groups of a newer addon come last. */
+function byProgressGroup(rows) {
+  const known = PROGRESS_GROUPS.map(([key, title]) => [title, rows.filter(r => r.group === key), key]);
+  return [...known, ["More", rows.filter(r => !PROGRESS_GROUPS.some(g => g[0] === r.group)), ""]].filter(([, list]) => list.length);
+}
+
 function characterRows() {
   const matches = matcher();
   return people().filter(({ src, c }) => inScope(src, c) && matches(fullName(c), c.race, c.class, c.guild, c.faction, `level ${c.level}`))

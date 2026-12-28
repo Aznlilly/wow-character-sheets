@@ -1,12 +1,12 @@
 //! The sheet tabs made to be looked at, with portraits, figures and item icons.
 //! The plain tabs hold the same data for sorting, and friends' apps read those.
-use crate::model::{is_secondary, Character, Data, Stack, FULL_PICTURE};
+use crate::model::{is_secondary, Milestone, Character, Data, Stack, FULL_PICTURE, PROGRESS_GROUPS, PROGRESS_STATES};
 use crate::share::{Share, LAYOUT, SLOTS};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Every tab id used here, in the order of the tabs.
-pub const CANVAS_IDS: [i64; 4] = [71101, 71102, 71103, 71104];
+pub const CANVAS_IDS: [i64; 5] = [71101, 71102, 71103, 71104, 71105];
 
 /// A tab where every spot has its own place and look, instead of rows of data.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -226,6 +226,10 @@ pub fn canvases(data: &Data, share: &Share, names: &BTreeMap<String, String>) ->
     }
     if chosen.iter().any(|c| shows(c, "professions") || shows(c, "recipes")) {
         out.push(crafting(data, &chosen, &shows));
+    }
+    let known: Vec<&Character> = chosen.iter().copied().filter(|c| shows(c, "progress")).collect();
+    if !known.is_empty() {
+        out.push(progress(&known));
     }
     out
 }
@@ -509,6 +513,86 @@ fn crafting(data: &Data, chosen: &[&Character], shows: &dyn Fn(&Character, &str)
                 let materials: Vec<String> = recipe.reagents.iter().map(|r| format!("{} {}", r.count, data.item_name(r))).collect();
                 page.text(below, 2 + i * 3, 1, format!("  {}", materials.join(", ")), 8, DIM);
             }
+        }
+    }
+    page.done()
+}
+
+/// Who can enter what, and how far everyone is with raids, quests and unlocks.
+fn progress(people: &[&Character]) -> Canvas {
+    let mut page = Canvas::new(4, "Progress", &[24, 46, 290, 20, 330, 20, 330, 20, 80, 24]);
+    page.heading("Progress", 4);
+    // In the order of the addon, which every character follows.
+    let mut all: Vec<(&Milestone, Vec<(&Character, &Milestone)>)> = Vec::new();
+    for c in people {
+        for a in &c.progress {
+            match all.iter_mut().find(|(first, _)| (&first.group, &first.name) == (&a.group, &a.name)) {
+                Some((_, owners)) => owners.push((c, a)),
+                None => all.push((a, vec![(c, a)])),
+            }
+        }
+    }
+    let groups = PROGRESS_GROUPS.iter().map(|(_, name)| *name).chain(["More"]);
+    for group in groups {
+        let rows: Vec<_> = all.iter().filter(|(a, owners)| a.group_name() == group && owners.iter().any(|(_, o)| !o.is_untouched())).collect();
+        if rows.is_empty() {
+            continue;
+        }
+        page.row(10);
+        let row = page.row(40);
+        for (column, columns, title, size, color) in [(1, 2, group, 18, TEXT), (4, 1, if rows[0].0.is_key() { "Ready" } else { "Done" }, 10, DIM), (6, 1, "On the way", 10, DIM)] {
+            let spot = page.text(row, column, columns, title, size, color);
+            (spot.display, spot.down) = (size > 10, 1);
+        }
+        for (a, owners) in rows {
+            let (row, below) = (page.row(22), page.row(20));
+            page.row(10);
+            let picture = match a.icon.or_else(|| owners.iter().find_map(|(_, o)| o.icon)) {
+                Some(icon) => Content::Picture(format!("https://render.worldofwarcraft.com/forever-us/icons/56/{icon}.jpg")),
+                None => Content::Text(String::new()),
+            };
+            if !matches!(&picture, Content::Text(_)) {
+                let spot = page.put(row, 1, 2, 1, picture);
+                (spot.fill, spot.across, spot.color) = (Some(TILE), 1, DIM);
+            }
+            let spot = page.text(row, 2, 1, format!("  {}", a.name), 10, TEXT);
+            (spot.bold, spot.down) = (true, 2);
+            page.text(below, 2, 1, format!("  {}{}", a.key, if a.one { ", one is enough" } else { "" }), 8, DIM).down = 0;
+            let ready: Vec<&Character> = owners.iter().filter(|(_, o)| o.state == "ready").map(|(c, _)| *c).collect();
+            if !ready.is_empty() {
+                let spot = page.put(row, 4, 2, 1, Content::Colored(who(&ready, 48)));
+                (spot.bold, spot.size) = (true, 9);
+                spot.note = Some(format!("{}\n{}", if a.is_key() { "Ready" } else { "Done" }, ready.iter().map(|c| c.full_name()).collect::<Vec<_>>().join("\n")));
+            }
+            let place = |o: &Milestone| PROGRESS_STATES.iter().position(|(key, _)| *key == o.state).unwrap_or(9);
+            let mut begun: Vec<_> = owners.iter().filter(|(_, o)| o.state == "missing" || o.state == "started").collect();
+            begun.sort_by_key(|(_, o)| (place(o), -o.step));
+            if !begun.is_empty() {
+                let far = |o: &Milestone| match o.state.as_str() {
+                    "started" if o.steps > 1 => format!(" {} of {}", o.step, o.steps),
+                    _ => format!(" {}", o.state_name().to_lowercase()),
+                };
+                let (mut pieces, mut used) = (Vec::new(), 0);
+                for (at, (c, o)) in begun.iter().enumerate() {
+                    used += c.full_name().chars().count() + far(o).len() + 2;
+                    if at > 0 && used > 48 {
+                        pieces.push((format!("  +{} more", begun.len() - at), DIM));
+                        break;
+                    }
+                    if at > 0 {
+                        pieces.push((", ".into(), DIM));
+                    }
+                    pieces.extend([(c.full_name(), class_color(c)), (far(o), DIM)]);
+                }
+                let spot = page.put(row, 6, 2, 1, Content::Colored(pieces));
+                spot.size = 9;
+                spot.note = Some(begun.iter().map(|(c, o)| {
+                    let week = o.week.zip(o.reset).map(|(week, reset)| format!("\n  {week} in the week until {}", crate::share::time(reset))).unwrap_or_default();
+                    format!("{}{}{week}{}", c.full_name(), far(o), o.note.as_ref().map(|n| format!("\n  {n}")).unwrap_or_default())
+                }).collect::<Vec<_>>().join("\n"));
+            }
+            let spot = page.put(row, 8, 2, 1, Content::Text(format!("{} of {}", ready.len(), owners.len())));
+            (spot.across, spot.color) = (2, if ready.is_empty() { DIM } else { 0x3FD65B });
         }
     }
     page.done()

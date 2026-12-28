@@ -31,7 +31,7 @@ fn sample() -> Data {
 fn everything() -> Share {
     Share {
         scope: Scope::All, gear: true, bags: true, bank: true, mail: true,
-        professions: true, recipes: true, gold: true, ..Default::default()
+        professions: true, recipes: true, progress: true, gold: true, ..Default::default()
     }
 }
 
@@ -131,7 +131,7 @@ fn sheets_saved_by_the_first_version_keep_their_choice() {
 fn full_share_uses_special_names_and_totals_stacks() {
     let data = sample();
     let out = tabs(&data, &everything());
-    assert_eq!(out.len(), 7);
+    assert_eq!(out.len(), 8);
     assert!(format!("{:?}", out[1]).contains("Robe of the Owl"));
     for tab in &out {
         assert!(tab.rows.iter().all(|r| r.len() == tab.header.len()), "{}", tab.title);
@@ -340,7 +340,7 @@ fn a_friends_sheet_reads_back_as_published() {
     mine.tooltips.insert("enchanted".into(), vec![line("Main Hand", Some("Sword")), line("Enchanted: +3 Strength", None)]);
     mine.tooltips.insert(format!("item:{id}"), vec![line("Main Hand", Some("Sword"))]);
     let shared = friends::read("SHEET", &as_sheet(&mine, &everything())).unwrap();
-    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes"], "all but the account names");
+    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes", "progress"], "all but the account names");
     assert_eq!(shared.data.characters.len(), 4);
     assert_eq!(shared.data.tooltip(&shared.data.characters[0].gear[&16]), mine.tooltip(&mine.characters[0].gear[&16]));
     // Publishing what was read gives the same sheet again, so nothing was lost.
@@ -549,7 +549,7 @@ fn times_survive_the_sheet() {
         let sheet = as_sheet(&data, &everything());
         assert_eq!(friends::read("S", &sheet).unwrap().data.characters[0].last_seen(), at);
         if at == 1_798_391_100 {
-            assert_eq!(sheet.tabs[&71007][1][8], "2026-12-27 17:05 UTC");
+            assert_eq!(sheet.tabs[&71007][1][9], "2026-12-27 17:05 UTC");
         }
     }
     for wrong in ["", "yesterday", "2026-13-01 00:00 UTC", "2026-12-27 17:05"] {
@@ -672,7 +672,7 @@ fn each_account_can_share_something_else() {
     assert!(!serde_json::to_string(&sheet.tabs).unwrap().contains("99.0"));
     let shared = friends::read("S", &sheet).unwrap();
     let find = |name: &str| shared.data.characters.iter().find(|c| c.full_name() == name).unwrap();
-    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "gold"]);
+    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "progress", "gold"]);
     assert!(find(&first).private.is_empty());
     let figures = BTreeSet::new();
     let source = |sections| handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(sections), live: false, figures: &figures };
@@ -732,7 +732,7 @@ fn sheets_hide_what_only_apps_read() {
         .flat_map(|t| t.header.iter().enumerate().filter(|(_, h)| ["Icon", "Picture", "Sheet version"].contains(h)).map(|(i, _)| (t.id, i as i64)))
         .collect();
     assert_eq!(hidden, expected);
-    assert_eq!(hidden.len(), 5);
+    assert_eq!(hidden.len(), 6);
 }
 
 #[test]
@@ -776,6 +776,23 @@ fn drawn_tabs_follow_the_same_choices() {
     assert!(without.iter().any(|r| r["deleteSheet"]["sheetId"] == 71102));
     if let Ok(path) = std::env::var("LAYOUT") {
         data.characters[0].name = "Bram".into();
+        let crafts = data.characters.iter().flat_map(|c| c.professions.clone()).filter(|p| !p.recipes.is_empty()).collect::<Vec<_>>();
+        for c in &mut data.characters {
+            for p in &mut c.professions {
+                p.recipes = crafts.iter().filter(|o| o.name == p.name).flat_map(|o| o.recipes.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+            }
+        }
+        data.characters[2].professions = crafts.clone();
+        data.characters[3].professions.extend(crafts.iter().filter(|p| p.name == "Tailoring").cloned());
+        for (at, c) in data.characters.iter_mut().enumerate() {
+            let far = |group, name, step: i64, steps: i64| milestone(group, name, if step >= steps { "ready" } else if step > 0 { "started" } else { "none" }, step.min(steps), steps);
+            let at = at as i64;
+            c.progress = vec![far("boss", "Barrow Deeps", 9 - 2 * at, 9), far("raid", "Onyxia's Lair", 16 - 5 * at, 16), far("door", "Scholomance", 5 - at, 5), far("dungeon", "Scholomance", 3 + 4 * (at % 2), 7)];
+            c.progress[1].icon = Some(133);
+            c.progress[2].one = true;
+            c.unrecorded.retain(|p| p != "progress");
+            c.scanned.insert("progress".into(), 1_798_300_000);
+        }
         let share = Share { account_names: true, ..everything() };
         std::fs::write(path, serde_json::to_string(&(requests(&BTreeSet::new(), &tabs(&data, &share), &drawn(&data, &share), ','), drawn(&data, &share))).unwrap()).unwrap();
     }
@@ -1093,4 +1110,53 @@ fn a_new_program_takes_the_place_of_the_old_one() {
     updates::tidy(&program);
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+fn milestone(group: &str, name: &str, state: &str, step: i64, steps: i64) -> sheets_core::model::Milestone {
+    sheets_core::model::Milestone { group: group.into(), name: name.into(), state: state.into(), step, steps, key: "Details".into(), ..Default::default() }
+}
+
+#[test]
+fn progress_goes_through_a_sheet() {
+    let mut data = sample();
+    let mut raid = milestone("boss", "Barrow Deeps", "started", 4, 9);
+    (raid.week, raid.reset) = (Some(2), Some(1_798_390_800));
+    let mut key = milestone("raid", "Onyxia's Lair", "ready", 16, 16);
+    (key.icon, key.bank) = (Some(133), true);
+    let mut door = milestone("door", "Scholomance", "started", 1, 5);
+    (door.one, door.note) = (true, Some("Next is “Barov”".into()));
+    let quests = milestone("dungeon", "Scholomance", "ready", 7, 7);
+    data.characters[0].progress = vec![raid.clone(), key.clone(), door.clone(), milestone("class", "Epic mount", "none", 0, 0), quests.clone()];
+    data.characters.iter_mut().for_each(|c| { c.scanned.insert("progress".into(), 1_798_300_000); c.unrecorded.retain(|p| p != "progress"); });
+    let shared = friends::read("S", &as_sheet(&data, &everything())).unwrap();
+    // What wasn't started isn't in a sheet, and neither is where a key lies.
+    key.bank = false;
+    let read = &shared.data.characters.iter().find(|c| c.full_name() == data.characters[0].full_name()).unwrap().progress;
+    assert_eq!(format!("{read:?}"), format!("{:?}", [raid, key, door, quests]));
+    let page = format!("{:?}", drawn(&data, &everything()));
+    assert!(page.contains("Raid progress") && page.contains("Dungeon quests") && page.contains("2 in the week until 2026-12-27 17:00 UTC"));
+    // It stays out unless it was chosen, and the sheet says so.
+    let without = as_sheet(&data, &Share { progress: false, ..everything() });
+    let text = serde_json::to_string(&without.tabs).unwrap();
+    assert!(!text.contains("Barrow Deeps") && !format!("{:?}", drawn(&data, &Share { progress: false, ..everything() })).contains("Barrow Deeps"));
+    let shared = friends::read("S", &without).unwrap();
+    assert!(!shared.sections.contains(&"progress") && shared.data.characters.iter().all(|c| c.progress.is_empty()));
+    // Nobody shares it before choosing to.
+    assert!(!serde_json::from_str::<Share>(r#"{"scope":"all","gear":true}"#).unwrap().progress);
+}
+
+#[test]
+fn friends_in_the_game_have_pictures_when_they_share_gear() {
+    let read = |parts: &str, private: &str| {
+        let lua = format!(r#"CharacterSheetsDB = {{ ["schema"] = 1, ["characters"] = {{}}, ["friends"] = {{ {{ ["added"] = "Pip Lark", ["parts"] = {{ {parts} }},
+            ["characters"] = {{ ["Player-1-018A"] = {{ ["name"] = "Pip", ["level"] = 12, ["region"] = "US", ["private"] = {{ {private} }} }} }} }} }} }}"#);
+        Data::from_lua(lua.as_bytes()).unwrap().friends.remove(0)
+    };
+    let friend = read(r#""gear""#, "");
+    assert!(friend.dressed().next().unwrap().picture.as_deref().unwrap().ends_with("/forever-us/character/1/138/394"));
+    assert_eq!(read(r#""bags""#, "").dressed().count(), 0);
+    assert_eq!(read(r#""gear""#, r#"["gear"] = true"#).dressed().count(), 0);
+    let known = BTreeSet::from(["us-1-394".to_string()]);
+    assert!(handoff::own_figures(friend.dressed(), &known).contains(r#"ns.shared.figures={["Player-1-018A"]="us-1-394",}"#));
+    assert!(handoff::own_figures(friend.dressed(), &BTreeSet::new()).contains("figures={}"));
 }

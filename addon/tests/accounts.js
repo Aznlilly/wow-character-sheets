@@ -148,7 +148,7 @@ module.exports = ({ friend, one, two, settle, names, online, log }) => {
     A(`NS.RemoveFriend(NS.db.friends[1]); Players = { ["Player-9-00F2"] = { name = "Wren Vale", ${about} } }; NS.AddFriend("Wren Vale")`);
     F(`for i = #NS.db.friends, 1, -1 do NS.RemoveFriend(NS.db.friends[i]) end; NS.AddFriend("Pip Oakhollow")`);
     settle();
-    A(`local f = NS.db.friends[1]; check("the game says who it is, ${i}", tostring(f.recognized) == "${kind}" and tostring(f.kind) == "${kind === "own" ? "own" : "nil"}" and not NS.IsOwn(f))`);
+    A(`local f = NS.db.friends[1]; check("the game says who it is, ${i}", tostring(f.recognized) == "${kind}" and f.kind == nil and not NS.IsOwn(f))`);
   });
   all.forEach(run => run(`check("no errors", NS.errors.sync == nil); NS.OpenWindow("settings"); NS.OpenWindow("recorded"); print(passed .. " checks passed with two accounts")`));
 };

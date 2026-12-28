@@ -23,6 +23,16 @@ module.exports = ({ a, b, settle, sent, names, online, mailbox, dropOne }) => {
     local page = CharacterSheetsWindow.pages.friends
     check("on the Friends page", page:IsShown() and lines(page.none):find("Mira Vale/Added you", 1, true))
     page.none.lines[3].buttons[1].click()
+    check("nobody is added before it is confirmed", #NS.db.friends == 0 and NS.db.requests["mira vale"] and page.bar:IsShown() and page.apply.label:GetText() == "Add")
+    choice("Gold").switches[1].set(true)
+    page.cancel:Click()
+    check("cancel forgets them", #NS.db.friends == 0 and not page.detail:IsShown())
+    page.none.lines[3].buttons[1].click()
+    check("and what was chosen", not choice("Gold").switches[1].on)`);
+  const early = sent.b;
+  settle();
+  if (sent.b !== early) throw new Error("Someone new was told before they were added");
+  B(`apply()
     check("answering adds them", #NS.db.friends == 1 and next(NS.db.requests) == nil)`);
   settle();
   A(`local f, char = NS.db.friends[1], theirs("Player-9-000B")
@@ -36,7 +46,24 @@ module.exports = ({ a, b, settle, sent, names, online, mailbox, dropOne }) => {
   // Player a chooses more.
   A(`SlashCmdList.CHARACTERSHEETS("friends")
     local page = CharacterSheetsWindow.pages.friends
-    for _, name in ipairs({ "Gear", "Bags", "Bank", "Gold" }) do choice(name).switches[1].set(true) end`);
+    for _, name in ipairs({ "Gear", "Bags", "Bank", "Gold" }) do choice(name).switches[1].set(true) end
+    check("the choice waits", choice("Gold").switches[1].on and not NS.db.friends[1].choice.gold and page.bar:IsShown())
+    check("and says what it does", page.barText:GetText() == "pip oakhollow will also see gear, bags, bank and gold.")`);
+  const unapplied = sent.a;
+  settle();
+  if (sent.a !== unapplied) throw new Error("Something was sent before Apply");
+  B(`check("nothing arrives before Apply", theirs("Player-9-000A").money == nil and theirs("Player-9-000A").bags == nil)`);
+  A(`Game.money = Game.money + 1; Fire("PLAYER_MONEY")`);
+  settle();
+  B(`check("also not with the next change", theirs("Player-9-000A").money == nil)`);
+  A(`Game.money = Game.money - 1; Fire("PLAYER_MONEY")
+    local page = CharacterSheetsWindow.pages.friends
+    page.cancel:Click()
+    check("cancel puts it back", not choice("Gold").switches[1].on and not page.bar:IsShown())
+    choice("Gold").switches[1].set(true); choice("Gold").switches[1].set(false)
+    check("back to the same is no change", not page.bar:IsShown())
+    for _, name in ipairs({ "Gear", "Bags", "Bank", "Gold" }) do choice(name).switches[1].set(true) end
+    apply()`);
   settle();
   B(`local f, char = NS.db.friends[1], theirs("Player-9-000A")
     check("bags, gear and gold", char.bags[1].slots[4].id == 102 and char.bags[1].size == 16 and char.gear[16].id == 101 and char.money == 12345)
@@ -116,6 +143,7 @@ module.exports = ({ a, b, settle, sent, names, online, mailbox, dropOne }) => {
     CharacterSheetsWindow.nav.friends:Click()
     check("another account is off until it is chosen", choice(accounts[1].name).switches[1].on and not choice(accountName).switches[1].on and not choice("What they see").segments)
     choice(accountName).switches[1].set(true)
+    check("not before Apply", not (f.choice.own and f.choice.own[accounts[2].key])); apply()
     check("then it is the same as the others", f.choice.own[accounts[2].key] == true and #choice("Professions").switches == 1)
     choice("What they see").segments[2].click()
     check("or each has its own", #choice("Professions").switches == 2 and choice("Professions").switches[2].on)
@@ -124,6 +152,7 @@ module.exports = ({ a, b, settle, sent, names, online, mailbox, dropOne }) => {
     choice(accountName).switches[1].set(true)
     check("an account that comes back starts like the others", choice("Professions").switches[2].on and not choice("Gold").switches[2].on)
     for name, on in pairs({ Professions = false, Recipes = false, Gold = true }) do choice(name).switches[2].set(on) end
+    apply()
     check("only that account changed", f.choice.professions and not f.choice.gold and f.choice.own[accounts[2].key].gold and not f.choice.own[accounts[2].key].professions)`);
   settle();
   A(`local f = NS.db.friends[1]; local bram, pip = theirs("Player-1-0001"), theirs("Player-9-000B")
@@ -132,7 +161,7 @@ module.exports = ({ a, b, settle, sent, names, online, mailbox, dropOne }) => {
       if e.char == bram then check("private there", NS.State(e, "professions") == "private") end
       if e.char == pip then check("and gold here", e.gold == nil) end
     end`);
-  B(`choice(accountName).switches[1].set(false)`);
+  B(`choice(accountName).switches[1].set(false); apply()`);
   settle();
   A(`check("an account can stay out", theirs("Player-1-0001") == nil and theirs("Player-9-000B"))`);
   // Everything that goes out is the same as from someone with a single account.
@@ -211,7 +240,7 @@ module.exports = ({ a, b, settle, sent, names, online, mailbox, dropOne }) => {
     for _, e in ipairs(NS.Entries()) do if e.char.name == "Mira" then seen[#seen + 1] = e end end
     check("one friend, by the name in the app", #seen == 1 and seen[1].person == "Mimi")
     check("newest first, and the sheet fills the gaps", seen[1].gold == 777 and seen[1].char.level == 22 and seen[1].parts.gear.data[16] and NS.State(seen[1], "mail") == "shown")
-    NS.shared.sources[#NS.shared.sources].characters.x.at = 1900000000
+    NS.shared.sources[#NS.shared.sources].characters.x.at = 1800000200
     for _, e in ipairs(NS.Entries()) do if e.char.name == "Mira" then check("a newer sheet wins", e.gold == 1 and e.parts.gear.data[16] == nil and NS.State(e, "bags") == "shown") end end
     CharacterSheetsWindow.nav.friends:Click()
     check("and the page says so", lines(CharacterSheetsWindow.pages.friends.choices):find("also shares a sheet", 1, true))

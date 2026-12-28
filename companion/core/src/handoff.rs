@@ -144,6 +144,20 @@ fn character(c: &Character, source: &Source) -> String {
         });
         t.raw("recipes", &list(known));
     }
+    if has("progress") {
+        t.raw("progress", &list(c.progress.iter().map(|a| {
+            let mut t = Table::default();
+            t.text("name", Some(&a.name)).text("key", Some(&a.key)).text("group", Some(&a.group)).text("state", Some(&a.state));
+            t.number("step", Some(a.step)).number("steps", Some(a.steps)).text("note", a.note.as_deref()).number("icon", a.icon);
+            t.number("week", a.week).number("reset", a.reset);
+            for (key, on) in [("one", a.one), ("bank", a.bank)] {
+                if on {
+                    t.raw(key, "true");
+                }
+            }
+            t.end()
+        })));
+    }
     let waiting = PARTS.iter().filter(|p| shares(p) && !c.recorded(p));
     t.raw("unrecorded", &list(waiting.map(|p| format!("{p}=true"))));
     t.end()
@@ -230,6 +244,12 @@ fn sheet(share: &Share, mine: &Data) -> String {
         t.raw("known", &list(known.map(|c| format!("[{}]=true", quoted(&c.guid)))));
     }
     t.end()
+}
+
+/// Pictures of characters the addon knows by itself, which only the app can fetch.
+pub fn own_figures<'a>(characters: impl Iterator<Item = &'a Character>, in_game: &BTreeSet<String>) -> String {
+    let known = characters.filter_map(|c| Some((c, c.picture.as_deref().and_then(figure::file_name).filter(|f| in_game.contains(f))?)));
+    format!("ns.shared.figures={}\n", list(known.map(|(c, figure)| format!("[{}]={}", quoted(&c.guid), quoted(&figure)))))
 }
 
 /// `at` is when this was written, in seconds since 1970.

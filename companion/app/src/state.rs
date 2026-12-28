@@ -160,7 +160,13 @@ impl Inner {
                 sources.push(handoff::Source { friend: Some(name), account: None, account_id: None, data: &friend.data, sections: Some(&friend.sections), live: true, figures });
             }
         }
-        let written = locate::write_shared(game, &handoff::lua(&sources, &self.settings.shares, &self.data, now()));
+        let mut text = handoff::lua(&sources, &self.settings.shares, &self.data, now());
+        if !self.settings.hide_in_game {
+            // An own account that is played on another computer.
+            let own = live.iter().filter(|(_, f, _)| f.own).flat_map(|(_, f, _)| f.dressed());
+            text += &handoff::own_figures(own, figures);
+        }
+        let written = locate::write_shared(game, &text);
         // The game may be reading the file right now, so a failure is tried again.
         self.hand_off_at = written.is_err().then(|| Instant::now() + Duration::from_secs(30));
     }
@@ -192,7 +198,9 @@ impl Inner {
         let mine = self.data.characters.iter();
         let friends = self.shared.values().filter(|s| s.sections.contains(&"gear")).flat_map(|s| &s.data.characters);
         let shown = friends.filter(|c| !c.private.iter().any(|p| p == "gear"));
-        mine.chain(shown).filter_map(|c| c.picture.clone()).collect()
+        let live = self.live_friends();
+        let live = live.iter().flat_map(|(_, friend, _)| friend.dressed());
+        mine.chain(shown).chain(live).filter_map(|c| c.picture.clone()).collect()
     }
 
     fn saved_at(&self) -> Option<i64> {

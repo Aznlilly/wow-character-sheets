@@ -13,6 +13,24 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+
+## Sheet 9 (2026-12-27)
+
+- New: a Progress tab with pictures and a plain one, when you choose to share it.
+
+## Addon 0.13.0 (2026-12-27)
+
+- New: Progress. It records raid bosses, keys and attunements, class quests, dungeon quests, riding and unlocks for each character. You choose who sees it, and nobody does until then.
+- New: what you change on the Sharing page only counts after you press Apply. Someone new isn't told anything before you add them.
+- Fix: your other account isn't given everything by itself any more. The Sharing page asks first.
+- Fix: a friend with the same name as their character isn't named twice.
+
+## App 0.14.0 (2026-12-27)
+
+- New: a Progress page and tab, with raid bosses, keys and attunements, class quests, dungeon quests, riding and unlocks for you and your friends.
+- New: changes to a sheet wait until you press Apply, also when you add or remove a character on its own page.
+- Fix: friends who only share in the game get their armory picture in the addon too, and so does your own account on another PC.
+
 ## App 0.13.0 (2026-12-27)
 
 - New: the addon goes into the game by itself when it isn't there yet, and is made whole again when files are missing. If you take it out, it stays out until you press Install.

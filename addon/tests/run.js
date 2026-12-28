@@ -5,7 +5,7 @@ const dir = path.join(__dirname, "..", "CharacterSheets");
 const read = (...parts) => fs.readFileSync(path.join(...parts), "utf8");
 
 /** One player's game with the addon loaded. */
-function client({ shared }) {
+function client({ shared, from = dir }) {
   const L = lauxlib.luaL_newstate();
   lualib.luaL_openlibs(L);
   const load = (src, name) => {
@@ -32,11 +32,11 @@ function client({ shared }) {
   };
   run(read(__dirname, "client.lua"), "client.lua");
   run("NS = {}", "ns");
-  const files = read(dir, "CharacterSheets.toc").split("\n").map(s => s.trim()).filter(s => s && !s.startsWith("#"));
+  const files = read(from, "CharacterSheets.toc").split("\n").map(s => s.trim()).filter(s => s && !s.startsWith("#"));
   for (const f of files) {
     // The companion app writes this one, so its own tests made the copy used here.
     if (f === "Shared.lua" && !shared) continue;
-    load(f === "Shared.lua" ? read(__dirname, "shared.lua") : read(dir, f), f);
+    load(f === "Shared.lua" ? read(__dirname, "shared.lua") : read(from, f), f);
     lua.lua_pushstring(L, to_luastring("CharacterSheets"));
     lua.lua_getglobal(L, to_luastring("NS"));
     call(2);
@@ -45,24 +45,28 @@ function client({ shared }) {
 }
 
 
-/** Players who can whisper each other: { name: [character, app's file there] }. */
+/** Players who can whisper each other: { name: [character, app's file there, addon folder] }. */
 function world(people) {
   const players = {}, names = {}, online = {}, sent = {}, mailbox = [], log = [];
   let drop = 0;
-  for (const [me, [name, shared]] of Object.entries(people)) {
-    const p = players[me] = client({ shared });
+  const wire = { change: message => [message] }; // what becomes of a message on its way
+  for (const [me, [name, shared, from]] of Object.entries(people)) {
+    const p = players[me] = client({ shared, from });
     Object.assign(names, { [me]: name });
     Object.assign(online, { [me]: true });
     sent[me] = 0;
-    p.give("Deflate", text => Buffer.from(zlib.deflateRawSync(text).toString("base64")));
-    p.give("Inflate", text => zlib.inflateRawSync(Buffer.from(text.toString(), "base64")));
+    p.give("Deflate", text => zlib.deflateRawSync(text));
+    p.give("Inflate", text => zlib.inflateRawSync(text));
+    p.give("ToBase64", text => Buffer.from(text.toString("base64")));
+    p.give("FromBase64", text => Buffer.from(text.toString(), "base64"));
     p.give("Whisper", (prefix, text, target) => {
       const to = Object.keys(names).find(k => k !== me && online[k] && names[k].toLowerCase() === target.toString().toLowerCase());
       log.push({ from: me, name: names[me], to: target.toString(), text: text.toString() });
       if (!to) return 12;
+      if (wire.refuse?.(text)) return 2;
       sent[me]++;
-      if (drop > 0 && /^U/.test(text.toString()) && drop-- === 1) return 0;
-      mailbox.push([to, prefix, text, names[me]]);
+      if (drop > 0 && /^[UD]/i.test(text.toString()) && drop-- === 1) return 0;
+      for (const out of wire.change(text)) mailbox.push([to, prefix, out, names[me]]);
       return 0;
     });
     p.run(read(__dirname, "player.lua"), "player.lua");
@@ -76,7 +80,7 @@ function world(people) {
     }
     throw new Error("The addons never stop talking");
   };
-  return { ...players, settle, deliver, sent, names, online, log, dropOne: () => { drop = 1; } };
+  return { ...players, settle, deliver, sent, names, online, log, wire, dropOne: () => { drop = 1; } };
 }
 if (process.argv[2] === "crowd") {
   require("./crowd.js")(world, +process.argv[3] || 25, process.argv[4] === "basic");
@@ -84,4 +88,6 @@ if (process.argv[2] === "crowd") {
 }
 client({ shared: true }).run(read(__dirname, "tests.lua"), "tests.lua");
 require("./sync.js")(world({ a: ["Mira Vale", false], b: ["Pip Oakhollow", true] }));
+require("./conflicts.js")(world);
+require("./progress.js")(world);
 require("./accounts.js")(world({ friend: ["Mira Vale", false], one: ["Pip Oakhollow", false], two: ["Bram Moss", false] }));

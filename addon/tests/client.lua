@@ -4,7 +4,7 @@ Game = {
 	timers = {}, containers = {}, gear = {}, inbox = {}, professions = {}, linked = false, visible = {},
 }
 Enum = {
-	BagIndex = { Backpack = 0, ReagentBag = 5 },
+	BagIndex = { Keyring = -1, Backpack = 0, ReagentBag = 5 },
 	BankType = { Character = 0, Guild = 1, Account = 2 },
 	CraftingReagentType = { Basic = 1 },
 	TooltipDataLineType = { SellPrice = 11, ItemLevel = 31 },
@@ -173,8 +173,8 @@ C_EncodingUtil = {
 	DeserializeCBOR = function(text) return assert(load("return " .. text, "message", "t", {}))() end,
 	CompressString = function(text) return Deflate and Deflate(text) or text end,
 	DecompressString = function(text) return Inflate and Inflate(text) or text end,
-	EncodeBase64 = function(text) return text end,
-	DecodeBase64 = function(text) return text end,
+	EncodeBase64 = function(text) return ToBase64 and ToBase64(text) or text end,
+	DecodeBase64 = function(text) return FromBase64 and FromBase64(text) or text end,
 }
 
 SECRET = {}
@@ -195,7 +195,8 @@ function GetMoney() return Game.money end
 function GetGuildInfo() return nil end
 function GetCurrentRegionName() return "US" end
 function GetRealmName() return "" end
-function GetServerTime() return 1800000000 end
+ServerTime = 1800000000
+function GetServerTime() return ServerTime end
 function GetBuildInfo() return "1.60.1", "71619", "", 16001 end
 C_GameRules = { IsHardcoreActive = function() return false end }
 C_Item = {
@@ -203,8 +204,31 @@ C_Item = {
 		if Uncached[id] then return nil end
 		return names[id], Link(id), 1, 10, 5, "Trade Goods", "Metal", 20, "", 5000 + id, 25, 7, 7
 	end,
+	GetItemCount = function(id) local n = 0; for bag = 0, 5 do for _, s in pairs(Game.containers[bag] or {}) do if type(s) == "table" and s.itemID == id then n = n + s.stackCount end end end return n end,
 	GetItemInfoInstant = function(id) return id, "Trade Goods", "Metal", "", 5000 + id, 7, 7 end,
 }
+Game.quests, Game.active, Game.standing = {}, {}, {}
+C_QuestLog = {
+	IsQuestFlaggedCompleted = function(id) return Game.quests[id] == true end,
+	IsOnQuest = function(id) return Game.active[id] == true end,
+	IsQuestFlaggedCompletedOnAccount = function() error("this tells about other characters") end,
+}
+C_Reputation = { GetFactionDataByID = function(id) return Game.standing[id] and { reaction = Game.standing[id] } or nil end }
+-- Raids of this week: { name, seconds left, { boss = beaten } }.
+Game.raids, Game.riding, Game.specs = {}, 0, 1
+function RequestRaidInfo() end
+function GetNumSavedInstances() return #Game.raids end
+function GetSavedInstanceInfo(index)
+	local raid, beaten = Game.raids[index], 0
+	for _, boss in ipairs(raid[3]) do beaten = beaten + (boss[2] and 1 or 0) end
+	return raid[1], 1, raid[2], 1, raid[2] > 0, false, 0, raid[4] ~= false, 40, "Normal", #raid[3], beaten
+end
+function GetSavedInstanceEncounterInfo(index, boss)
+	local found = Game.raids[index][3][boss]
+	return found[1], nil, found[2]
+end
+C_SkillInfo = { GetSkillLineInfoByID = function(id) return id == 762 and Game.riding > 0 and { rank = Game.riding } or nil end }
+function GetNumSpecGroups() return Game.specs end
 C_TooltipInfo = { GetHyperlink = function(link)
 	local id = tonumber(link:match("^item:(%d+)"))
 	if Uncached[id] then return { lines = { { leftText = "Retrieving item information" } } } end

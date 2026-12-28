@@ -16,7 +16,7 @@ local PIECE = 225 -- the game allows 255 bytes, and each piece carries a header
 local DENSE = 240 -- the same without base64, which makes everything a third longer
 local BATCH = 6000
 local MOST_PIECES, MOST_CHARACTERS, MOST_REQUESTS = 600, 60, 20
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "gold" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "gold" }
 local IS_PART = {}
 for _, part in ipairs(PARTS) do
 	IS_PART[part] = true
@@ -174,6 +174,12 @@ function ns.AccountChoice(choice, accountKey)
 	return own
 end
 
+local NOTHING = { own = { me = false } }
+local EVERYTHING = { own = {} }
+for _, part in ipairs(PARTS) do
+	EVERYTHING[part] = true
+end
+
 -- The table that holds the parts shared of one character, or nil when it isn't
 -- shared. In a sheet's choice, `own` goes by character.
 local function Allowed(choice, guid, accountKey)
@@ -208,7 +214,26 @@ end
 
 -- Adds one character to what a friend sees, or takes it out. Only that one: when
 -- its account wasn't shared yet, the others on it stay out.
-function ns.ShareCharacter(friend, entry, on)
+-- What someone gets: which characters, and which parts of which character.
+function ns.WhatTheySee(friend)
+	local choice, characters, parts = ns.Choice(friend), {}, {}
+	for _, entry in ipairs(ns.MyEntries()) do
+		local allowed = ns.IsOwn(friend) and EVERYTHING or choice and Allowed(choice, entry.key, entry.accountKey)
+		if allowed then
+			characters[entry.key] = true
+			for _, part in ipairs(PARTS) do
+				if allowed[part] then
+					parts[part] = parts[part] or {}
+					parts[part][entry.key] = true
+				end
+			end
+		end
+	end
+	return characters, parts
+end
+
+-- Only changes the choice. Nothing goes out before ns.Chose.
+function ns.SetShared(friend, entry, on)
 	local choice = friend.choice
 	choice.seen = choice.seen or {}
 	if on and not ns.AccountChoice(choice, entry.accountKey) then
@@ -220,6 +245,10 @@ function ns.ShareCharacter(friend, entry, on)
 		choice.own[entry.accountKey] = true
 	end
 	choice.seen[entry.key], choice.skip[entry.key] = true, not on or nil
+end
+
+function ns.ShareCharacter(friend, entry, on)
+	ns.SetShared(friend, entry, on)
 	ns.Chose(friend)
 end
 
@@ -269,18 +298,19 @@ function ns.AddToSheet(sheet, guid, on)
 end
 
 -- Gives other friends the same choices as this one: who and what they see.
-function ns.CopyChoice(from, to)
-	local function copy(value)
-		if type(value) ~= "table" then
-			return value
-		end
-		local out = {}
-		for key, inner in pairs(value) do
-			out[key] = copy(inner)
-		end
-		return out
+function ns.Copy(value)
+	if type(value) ~= "table" then
+		return value
 	end
-	to.choice, to.sheet = copy(from.choice), from.sheet
+	local out = {}
+	for key, inner in pairs(value) do
+		out[key] = ns.Copy(inner)
+	end
+	return out
+end
+
+function ns.CopyChoice(from, to)
+	to.choice, to.sheet = ns.Copy(from.choice), from.sheet or nil
 	ns.Chose(to)
 end
 
@@ -380,6 +410,20 @@ function PACK.recipes(_, entry)
 	end
 	return out
 end
+-- Only what was begun: the rest isn't started, and would only cost messages. Not where
+-- a key is either, because the bank is a choice of its own.
+function PACK.progress(found)
+	local out = {}
+	for _, row in ipairs(found.data) do
+		if row.state ~= "none" then
+			out[#out + 1] = {
+				row.name, row.key or "", row.group or "", row.state, row.step or 0, row.steps or 0, row.note or "", row.icon or 0, row.one and 1 or 0,
+				row.week or 0, row.reset or 0,
+			}
+		end
+	end
+	return out
+end
 
 local function Info(entry, accountNames)
 	local char = entry.char
@@ -390,12 +434,6 @@ local function Info(entry, accountNames)
 end
 
 local RowsSince
-
-local NOTHING = { own = { me = false } }
-local EVERYTHING = { own = {} }
-for _, part in ipairs(PARTS) do
-	EVERYTHING[part] = true
-end
 
 -- A part as one flat list of rows. A bag or a profession becomes a row of its own,
 -- which starts with false, followed by what is in it.
@@ -545,7 +583,9 @@ local function Shareable(friend)
 			end
 			add("info", accountNames and "named" or "", function() return Info(entry, accountNames) end)
 			for _, part in ipairs(PARTS) do
-				if not allowed[part] then
+				if part == "progress" and not Peer(friend).takesProgress then
+					-- An addon from before there were any would only keep asking what it is.
+				elseif not allowed[part] then
 					private[#private + 1] = part
 				else
 					used[part] = true
@@ -921,11 +961,13 @@ local function SendKind(friend)
 end
 
 -- Older addons pass over messages they don't know, these included. "C:1" says that
--- this one reads changed rows and dense messages.
+-- this one reads changed rows and dense messages, and "N:" names a part that not every
+-- version has.
 local function SendVersion(friend)
 	local peer = Peer(friend)
 	peer.queue[#peer.queue + 1] = "V:" .. ns.version
 	peer.queue[#peer.queue + 1] = "C:1"
+	peer.queue[#peer.queue + 1] = "N:progress"
 	Wake(0.1)
 end
 
@@ -1018,7 +1060,9 @@ function ns.FriendName(friend)
 	return sheet or friend.label or friend.added, sheet ~= nil
 end
 
-function ns.AddFriend(name)
+-- Someone to share with, who doesn't get anything and isn't told before ns.Invite.
+-- Returns whoever was already added by that name.
+function ns.NewFriend(name)
 	name = name:gsub("%s+", " "):gsub("^ ", ""):gsub(" $", ""):gsub("|", "")
 	local me = MyName()
 	if name == "" or #name > 60 then
@@ -1038,12 +1082,23 @@ function ns.AddFriend(name)
 		parts = {}, characters = {}, recipes = {}, sums = {},
 	}
 	ns.MarkSeen(friend.choice)
+	return friend, nil, true
+end
+
+function ns.Invite(friend)
 	table.insert(ns.db.friends, friend)
-	ns.db.requests[Key(name)] = nil
+	ns.db.requests[Key(friend.added)] = nil
 	ns.QueuePush()
 	ns.Greet(friend)
 	Changed()
-	return friend
+end
+
+function ns.AddFriend(name)
+	local friend, why, new = ns.NewFriend(name)
+	if new then
+		ns.Invite(friend)
+	end
+	return friend, why
 end
 
 local function Forget(friend)
@@ -1233,6 +1288,20 @@ function READ.recipes(char, data, friend)
 		char.recipes[index] = { name = profession, known = known }
 	end
 end
+local STATES = { ready = true, missing = true, started = true, none = true }
+function READ.progress(char, data)
+	char.progress = {}
+	for _, row in ipairs(Rows(data, 200)) do
+		local name, icon, reset = Text(row[1]), Number(row[8]), Number(row[11])
+		if name then
+			char.progress[#char.progress + 1] = {
+				name = name, key = Text(row[2]), group = Text(row[3], 20), state = STATES[row[4]] and row[4] or "none",
+				step = Number(row[5], 1000), steps = Number(row[6], 1000), note = Text(row[7], 200), icon = icon > 0 and icon or nil, one = row[9] == 1 or nil,
+				week = reset > 0 and Number(row[10], 1000) or nil, reset = reset > 0 and reset or nil,
+			}
+		end
+	end
+end
 
 local GAME_FIELD = { gold = "money" }
 
@@ -1399,9 +1468,6 @@ local function ReadUnits(friend, content)
 	friend.at = GetServerTime()
 	Tidy(friend)
 	friend.recognized = Recognize(friend) or friend.recognized
-	if friend.recognized == "own" and not friend.kind then
-		ns.SetKind(friend, "own")
-	end
 end
 
 local function ReadHave(friend, content)
@@ -1639,7 +1705,7 @@ local function Greeted(name, kind, secret, theirSecret)
 	-- A new greeting means a new start on their side, also after a crash.
 	peer.name, peer.online = name, true
 	peer.have, peer.outline, peer.incoming, peer.queue = nil, nil, nil, {}
-	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended = nil, nil, nil, nil, nil, nil
+	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress = nil, nil, nil, nil, nil, nil, nil, nil
 	friend.theirSecret, friend.linked, friend.last = theirSecret, true, name
 	for _, list in ipairs({ hellos, guesses }) do
 		for index = #list, 1, -1 do
@@ -1705,6 +1771,8 @@ local function Received(prefix, text, channel, sender)
 				Changed()
 			elseif text == "C:1" then
 				peer.rows = true
+			elseif text == "N:progress" then
+				peer.takesProgress = true
 			elseif text == "P:1" then
 				if not peer.plain then
 					peer.plain = true
