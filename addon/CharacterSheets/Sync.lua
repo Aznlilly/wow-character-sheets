@@ -16,7 +16,7 @@ local PIECE = 225 -- the game allows 255 bytes, and each piece carries a header
 local DENSE = 240 -- the same without base64, which makes everything a third longer
 local BATCH = 6000
 local MOST_PIECES, MOST_CHARACTERS, MOST_REQUESTS = 600, 60, 20
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "legacy", "challenges", "gold" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "gold" }
 local IS_PART = {}
 for _, part in ipairs(PARTS) do
 	IS_PART[part] = true
@@ -445,10 +445,13 @@ function PACK.progress(found, _, short)
 end
 
 -- The words for what a talent does stay out, because the other game has them too.
-function PACK.legacy(found)
+local function PackTrees(found, sets)
 	local out = {}
 	for _, tree in ipairs(found.data) do
 		local row = { tree.id or 0, tree.name, tree.spent or 0 }
+		if sets then
+			row[4] = { tree.set or 1, tree.active and 1 or 0, tree.icon or 0 }
+		end
 		for _, talent in ipairs(tree.talents) do
 			row[#row + 1] = { talent.id or 0, talent.entry or 0, talent.name, talent.rank, talent.max, talent.icon or 0, talent.x or 0, talent.y or 0 }
 		end
@@ -458,6 +461,19 @@ function PACK.legacy(found)
 end
 
 -- The other game knows every challenge by its number.
+function PACK.talents(found)
+	return PackTrees(found, true)
+end
+function PACK.legacy(found)
+	return PackTrees(found)
+end
+function PACK.reputation(found)
+	local out = {}
+	for _, row in ipairs(found.data) do
+		out[#out + 1] = { row.id or 0, row.name, row.group or "", row.standing or 4, row.label or "", row.value or 0, row.most or 0 }
+	end
+	return out
+end
 function PACK.challenges(found)
 	local out = { { 0, found.data.points or 0, found.data.most or 0 } }
 	for _, done in ipairs(found.data.done) do
@@ -626,7 +642,8 @@ local function Shareable(friend)
 			end
 			add("info", accountNames and "named" or "", function() return Info(entry, accountNames) end)
 			for _, part in ipairs(PARTS) do
-				if part == "progress" and not Peer(friend).takesProgress or (part == "legacy" or part == "challenges") and not Peer(friend).takesLegacy then
+				if part == "progress" and not Peer(friend).takesProgress or (part == "legacy" or part == "challenges") and not Peer(friend).takesLegacy
+					or (part == "talents" or part == "reputation") and not Peer(friend).takesTalents then
 					-- An addon from before there were any would only keep asking what it is.
 				elseif not allowed[part] then
 					private[#private + 1] = part
@@ -1059,6 +1076,7 @@ local function SendVersion(friend)
 	peer.queue[#peer.queue + 1] = "N:progress"
 	peer.queue[#peer.queue + 1] = "N:deeds"
 	peer.queue[#peer.queue + 1] = "N:legacy"
+	peer.queue[#peer.queue + 1] = "N:talents"
 	Wake(0.1)
 end
 
@@ -1440,13 +1458,18 @@ function READ.progress(char, data)
 	end
 end
 
-function READ.legacy(char, data)
-	char.legacy = {}
+local function ReadTrees(data, sets)
+	local trees = {}
 	for _, row in ipairs(Rows(data, 10)) do
 		local name = Text(row[2])
 		if name then
 			local tree = { id = Number(row[1]), name = name, spent = Number(row[3], 1000), talents = {} }
-			for index = 4, math.min(#row, 63) do
+			local about = sets and type(row[4]) == "table" and row[4]
+			if about then
+				local icon = Number(about[3])
+				tree.set, tree.active, tree.icon = math.max(Number(about[1], 10), 1), about[2] == 1 or nil, icon > 0 and icon or nil
+			end
+			for index = about and 5 or 4, math.min(#row, 63) do
 				local talent = type(row[index]) == "table" and row[index] or {}
 				local rank, entry, icon = Number(talent[4], 100), Number(talent[2]), Number(talent[6])
 				if Text(talent[3]) and rank > 0 then
@@ -1456,7 +1479,26 @@ function READ.legacy(char, data)
 					}
 				end
 			end
-			char.legacy[#char.legacy + 1] = tree
+			trees[#trees + 1] = tree
+		end
+	end
+	return trees
+end
+function READ.talents(char, data)
+	char.talents = ReadTrees(data, true)
+end
+function READ.legacy(char, data)
+	char.legacy = ReadTrees(data)
+end
+function READ.reputation(char, data)
+	char.reputation = {}
+	for _, row in ipairs(Rows(data, 200)) do
+		local name = Text(row[2])
+		if name then
+			char.reputation[#char.reputation + 1] = {
+				id = Number(row[1]), name = name, group = Text(row[3]) or "", standing = math.max(Number(row[4], 8), 1), label = Text(row[5]) or "",
+				value = Number(row[6], 1000000), most = Number(row[7], 1000000),
+			}
 		end
 	end
 end
@@ -1876,7 +1918,7 @@ local function Greeted(name, kind, secret, theirSecret)
 	-- A new greeting means a new start on their side, also after a crash.
 	peer.name, peer.online = name, true
 	peer.have, peer.outline, peer.incoming, peer.queue = nil, nil, nil, {}
-	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds, peer.takesLegacy = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds, peer.takesLegacy, peer.takesTalents = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	friend.theirSecret, friend.linked, friend.last = theirSecret, true, name
 	for _, list in ipairs({ hellos, guesses }) do
 		for index = #list, 1, -1 do
@@ -1954,6 +1996,8 @@ local function Received(prefix, text, channel, sender)
 				peer.takesDeeds = true
 			elseif text == "N:legacy" then
 				peer.takesLegacy = true
+			elseif text == "N:talents" then
+				peer.takesTalents = true
 			elseif text == "P:1" then
 				if not peer.plain then
 					peer.plain = true

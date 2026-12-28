@@ -28,7 +28,7 @@ local function Same(a, b)
 	return true
 end
 
-local function Filled(text)
+function ns.Filled(text)
 	text = ns.Clean(text)
 	return type(text) == "string" and text ~= "" and text or nil
 end
@@ -39,11 +39,11 @@ function ns.TalentText(entryID, rank)
 		return nil
 	end
 	local ok, text = pcall(C_Traits.GetTraitDescription, entryID, math.max(rank or 1, 1))
-	return ok and Filled(text) or nil
+	return ok and ns.Filled(text) or nil
 end
 
 -- One place in a tree, or nil when there is nothing to show there.
-local function Talent(config, id)
+function ns.Talent(config, id)
 	local node = C_Traits.GetNodeInfo(config, id)
 	if not node or (node.ID or 0) == 0 then
 		return nil
@@ -59,18 +59,28 @@ local function Talent(config, id)
 		return nil
 	end
 	local spell = about.spellID and C_Spell and C_Spell.GetSpellInfo and C_Spell.GetSpellInfo(about.spellID)
-	local name = Filled(about.overrideName) or spell and Filled(spell.name)
+	local name = ns.Filled(about.overrideName) or spell and ns.Filled(spell.name)
 	if not name then
 		return nil
 	end
 	return {
 		id = id, entry = entryID, name = name, icon = about.overrideIcon or spell and spell.iconID or nil, rank = rank,
 		max = math.max(ns.Clean(node.maxRanks) or 1, 1), x = ns.Clean(node.posX) or 0, y = ns.Clean(node.posY) or 0,
-		about = Filled(about.overrideDescription) or ns.TalentText(entryID, rank),
+		about = ns.Filled(about.overrideDescription) or ns.TalentText(entryID, rank),
 	}
 end
 
-local function Ranks(trees)
+-- The same place in a tree nobody has points in.
+function ns.EmptyPlace(talent)
+	local place = {}
+	for key, value in pairs(talent) do
+		place[key] = value
+	end
+	place.rank, place.about = 0, talent.rank > 1 and ns.TalentText(talent.entry, 1) or talent.about
+	return place
+end
+
+function ns.Ranks(trees)
 	local ranks = 0
 	for _, tree in ipairs(trees or {}) do
 		for _, talent in ipairs(tree.talents) do
@@ -83,7 +93,7 @@ end
 local fewer = {}
 -- Points and challenges stay. Less than before can mean that the game hasn't loaded
 -- them yet, so it takes a second look.
-local function Believe(section, before, now)
+function ns.Believe(section, before, now)
 	if now < before and not fewer[section] then
 		fewer[section] = true
 		ns.Queue(section, 5)
@@ -94,7 +104,7 @@ local function Believe(section, before, now)
 end
 
 local seen = {}
-local function Store(char, section, value)
+function ns.Store(char, section, value)
 	if seen[section] == char.guid and Same(char[section], value) then
 		return nil
 	end
@@ -115,22 +125,17 @@ function ns.scans.legacy(char)
 			if C_Traits.ConfigHasStagedChanges(config) then
 				return nil
 			end
-			local name = Filled(_G[info[2]]) or info[3]
+			local name = ns.Filled(_G[info[2]]) or info[3]
 			local tree, shape = { id = id, name = name, talents = {} }, { id = id, name = name, talents = {} }
 			local ranks = 0
 			for _, node in ipairs(C_Traits.GetTreeNodes(id) or {}) do
-				local talent = Talent(config, node)
+				local talent = ns.Talent(config, node)
 				if talent then
 					if talent.rank > 0 then
 						ranks = ranks + talent.rank
 						tree.talents[#tree.talents + 1] = talent
 					end
-					local place = {}
-					for key, value in pairs(talent) do
-						place[key] = value
-					end
-					place.rank, place.about = 0, talent.rank > 1 and ns.TalentText(talent.entry, 1) or talent.about
-					shape.talents[#shape.talents + 1] = place
+					shape.talents[#shape.talents + 1] = ns.EmptyPlace(talent)
 				end
 			end
 			-- Only what is spent here. The same answer also tells how many points are left,
@@ -142,12 +147,12 @@ function ns.scans.legacy(char)
 			end
 		end
 	end
-	if #spent == 0 or not Believe("legacy", Ranks(char.legacy), Ranks(spent)) then
+	if #spent == 0 or not ns.Believe("legacy", ns.Ranks(char.legacy), ns.Ranks(spent)) then
 		return nil
 	end
 	-- How the trees look is the same for everyone, so it's kept once and never shared.
 	ns.db.legacyTrees = whole
-	return Store(char, "legacy", spent)
+	return ns.Store(char, "legacy", spent)
 end
 
 -- ---- Challenges
@@ -164,11 +169,11 @@ function ns.scans.challenges(char)
 	local function add(category, ...)
 		-- The game would also say which character finished it. That name isn't kept.
 		local id, name, _, completed, _, _, _, about, _, icon, _, guild, mine = ...
-		if not id or known[id] or guild or not Filled(name) then
+		if not id or known[id] or guild or not ns.Filled(name) then
 			return
 		end
 		order = order + 1
-		known[id] = { name = name, category = category, order = order, points = Earned(id), icon = ns.Clean(icon), about = Filled(about) }
+		known[id] = { name = name, category = category, order = order, points = Earned(id), icon = ns.Clean(icon), about = ns.Filled(about) }
 		if ns.Clean(completed) then
 			done[#done + 1] = { id = id, mine = ns.Clean(mine) and true or nil }
 		end
@@ -179,30 +184,30 @@ function ns.scans.challenges(char)
 		end
 	end
 	for _, category in ipairs(GetCategoryList() or {}) do
-		local name = Filled((GetCategoryInfo(category)))
+		local name = ns.Filled((GetCategoryInfo(category)))
 		for index = 1, name and GetCategoryNumAchievements(category) or 0 do
 			add(name, GetAchievementInfo(category, index))
 		end
 	end
-	if order == 0 or not Believe("challenges", char.challenges and #char.challenges.done or 0, #done) then
+	if order == 0 or not ns.Believe("challenges", char.challenges and #char.challenges.done or 0, #done) then
 		return nil
 	end
 	ns.db.challenges = known
 	local all = C_Traits and C_Traits.GetMaxAvailableTraitCurrency and ns.Clean(C_Traits.GetMaxAvailableTraitCurrency(POINTS, false))
-	return Store(char, "challenges", { points = ns.Clean(C_MajorFactions.GetCurrentRenownLevel(LEVELS)) or 0, most = all, done = done })
+	return ns.Store(char, "challenges", { points = ns.Clean(C_MajorFactions.GetCurrentRenownLevel(LEVELS)) or 0, most = all, done = done })
 end
 
 -- ---- For the window
 
 -- Every tree with all of its talents in reading order, also those without points. A
 -- friend only sends the ones with points, and this game knows how the trees look.
-function ns.LegacyTrees(trees)
+function ns.WholeTrees(trees, shapes)
 	local out, byID = {}, {}
 	for _, tree in ipairs(trees or {}) do
 		byID[tree.id] = tree
 	end
 	local function add(shape, tree)
-		local whole, taken = { name = shape.name, spent = tree and tree.spent or 0, talents = {} }, {}
+		local whole, taken = { name = shape.name, icon = shape.icon, spent = tree and tree.spent or 0, talents = {} }, {}
 		for _, talent in ipairs(tree and tree.talents or {}) do
 			taken[talent.id], whole.talents[#whole.talents + 1] = true, talent
 		end
@@ -221,7 +226,7 @@ function ns.LegacyTrees(trees)
 		end)
 		out[#out + 1] = whole
 	end
-	for _, shape in ipairs(ns.db.legacyTrees or {}) do
+	for _, shape in ipairs(shapes or {}) do
 		add(shape, byID[shape.id])
 		byID[shape.id] = nil
 	end
@@ -231,6 +236,10 @@ function ns.LegacyTrees(trees)
 		end
 	end
 	return out
+end
+
+function ns.LegacyTrees(trees)
+	return ns.WholeTrees(trees, ns.db.legacyTrees)
 end
 
 -- What is known about a finished challenge. A sheet brings its own words, and of what

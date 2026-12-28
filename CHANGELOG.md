@@ -8,12 +8,31 @@ The app, the addon and the sheets each have their own version. Write what change
 
 
 
+
 ### Addon
+
 
 
 
 ### Sheet
 
+
+
+## Sheet 12 (2026-12-27)
+
+- New: tabs for Talents and Reputation, only in sheets where you turn them on.
+
+## Addon 0.18.0 (2026-12-27)
+
+- New: talents. Each character shows the three trees of its class and where the points are, also for a second set. It is its own sharing choice, and off for everyone you already share with.
+- New: reputation. Each faction with its standing and how far along it is, as a sharing choice of its own. Reputation that counts for a whole account is left out, so nothing hints at other characters.
+- New: search finds talents and factions, and shows who has them.
+
+## App 0.19.0 (2026-12-27)
+
+- New: talents. Each character shows the three trees of its class and where the points are, also for a second set. It is its own sharing choice, and off for everyone you already share with.
+- New: reputation. Each faction with its standing and how far along it is, as a sharing choice of its own. Reputation that counts for a whole account is left out, so nothing hints at other characters.
+- New: search finds talents and factions, and shows who has them.
 
 ## Sheet 11 (2026-12-27)
 

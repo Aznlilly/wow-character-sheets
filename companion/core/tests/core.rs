@@ -32,7 +32,7 @@ fn sample() -> Data {
 fn everything() -> Share {
     Share {
         scope: Scope::All, gear: true, bags: true, bank: true, mail: true,
-        professions: true, recipes: true, progress: true, legacy: true, challenges: true, gold: true, ..Default::default()
+        professions: true, recipes: true, progress: true, talents: true, reputation: true, legacy: true, challenges: true, gold: true, ..Default::default()
     }
 }
 
@@ -132,7 +132,7 @@ fn sheets_saved_by_the_first_version_keep_their_choice() {
 fn full_share_uses_special_names_and_totals_stacks() {
     let data = sample();
     let out = tabs(&data, &everything());
-    assert_eq!(out.len(), 10);
+    assert_eq!(out.len(), 12);
     assert!(format!("{:?}", out[1]).contains("Robe of the Owl"));
     for tab in &out {
         assert!(tab.rows.iter().all(|r| r.len() == tab.header.len()), "{}", tab.title);
@@ -341,7 +341,7 @@ fn a_friends_sheet_reads_back_as_published() {
     mine.tooltips.insert("enchanted".into(), vec![line("Main Hand", Some("Sword")), line("Enchanted: +3 Strength", None)]);
     mine.tooltips.insert(format!("item:{id}"), vec![line("Main Hand", Some("Sword"))]);
     let shared = friends::read("SHEET", &as_sheet(&mine, &everything())).unwrap();
-    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "legacy", "challenges"], "all but the account names");
+    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges"], "all but the account names");
     assert_eq!(shared.data.characters.len(), 4);
     assert_eq!(shared.data.tooltip(&shared.data.characters[0].gear[&16]), mine.tooltip(&mine.characters[0].gear[&16]));
     // Publishing what was read gives the same sheet again, so nothing was lost.
@@ -550,7 +550,7 @@ fn times_survive_the_sheet() {
         let sheet = as_sheet(&data, &everything());
         assert_eq!(friends::read("S", &sheet).unwrap().data.characters[0].last_seen(), at);
         if at == 1_798_391_100 {
-            assert_eq!(sheet.tabs[&71007][1][11], "2026-12-27 17:05 UTC");
+            assert_eq!(sheet.tabs[&71007][1][13], "2026-12-27 17:05 UTC");
         }
     }
     for wrong in ["", "yesterday", "2026-13-01 00:00 UTC", "2026-12-27 17:05"] {
@@ -673,7 +673,7 @@ fn each_account_can_share_something_else() {
     assert!(!serde_json::to_string(&sheet.tabs).unwrap().contains("99.0"));
     let shared = friends::read("S", &sheet).unwrap();
     let find = |name: &str| shared.data.characters.iter().find(|c| c.full_name() == name).unwrap();
-    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "progress", "legacy", "challenges", "gold"]);
+    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "gold"]);
     assert!(find(&first).private.is_empty());
     let figures = BTreeSet::new();
     let source = |sections| handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(sections), live: false, figures: &figures };
@@ -733,7 +733,7 @@ fn sheets_hide_what_only_apps_read() {
         .flat_map(|t| t.header.iter().enumerate().filter(|(_, h)| ["Icon", "Picture", "Place", "Sheet version"].contains(h)).map(|(i, _)| (t.id, i as i64)))
         .collect();
     assert_eq!(hidden, expected);
-    assert_eq!(hidden.len(), 9);
+    assert_eq!(hidden.len(), 12);
 }
 
 #[test]
@@ -1286,6 +1286,57 @@ fn talents_alone_say_nothing_about_the_whole_account() {
     // Nobody shares either before choosing to.
     let old = serde_json::from_str::<Share>(r#"{"scope":"all","gear":true,"progress":true}"#).unwrap();
     assert!(!old.legacy && !old.challenges);
+}
+
+const TALENTS: &str = r#"CharacterSheetsDB = { ["schema"] = 1,
+["talentTrees"] = { ["WARRIOR"] = { { ["id"] = 11, ["name"] = "Arms", ["icon"] = 5, ["spent"] = 0, ["talents"] = { { ["id"] = 1, ["name"] = "Deflection", ["rank"] = 0, ["max"] = 5 }, { ["id"] = 2, ["name"] = "Impale", ["rank"] = 0, ["max"] = 2 } } } } },
+["characters"] = {
+["Player-1-0A"] = { ["name"] = "Mira", ["surname"] = "Vale", ["level"] = 60, ["class"] = "Warrior", ["classFile"] = "WARRIOR", ["scanned"] = { ["talents"] = 1798300000, ["reputation"] = 1798300000 },
+  ["talents"] = {
+    { ["id"] = 11, ["name"] = "Arms", ["icon"] = 5, ["spent"] = 4, ["set"] = 1, ["talents"] = { { ["id"] = 1, ["entry"] = 9, ["name"] = "Deflection", ["icon"] = 77, ["rank"] = 4, ["max"] = 5, ["x"] = 600, ["y"] = 1200, ["about"] = "Parries." } } },
+    { ["id"] = 11, ["name"] = "Arms", ["icon"] = 5, ["spent"] = 2, ["set"] = 2, ["active"] = true, ["talents"] = { { ["id"] = 2, ["entry"] = 8, ["name"] = "Impale", ["icon"] = 78, ["rank"] = 2, ["max"] = 2, ["x"] = 600, ["y"] = 600 } } } },
+  ["reputation"] = { { ["id"] = 72, ["name"] = "Stormwind", ["group"] = "Alliance", ["standing"] = 6, ["label"] = "Honored", ["value"] = 4350, ["most"] = 12000 },
+    { ["id"] = 47, ["name"] = "Ironforge", ["group"] = "Alliance", ["standing"] = 8, ["label"] = "Exalted", ["value"] = 0, ["most"] = 0 } } },
+["Player-1-0B"] = { ["name"] = "Pip", ["surname"] = "Lark", ["level"] = 9 } } }"#;
+
+#[test]
+fn talents_and_reputation_go_through_a_sheet() {
+    let data = Data::from_lua(TALENTS.as_bytes()).unwrap();
+    assert_eq!(data.talents["WARRIOR"][0].talents.len(), 2);
+    let find = |data: &Data, name: &str| data.characters.iter().find(|c| c.name == name).unwrap().clone();
+    let own = find(&data, "Mira");
+    assert_eq!(own.talents.iter().map(|t| (t.set, t.active, t.spent)).collect::<Vec<_>>(), [(1, false, 4), (2, true, 2)]);
+    let shared = friends::read("S", &as_sheet(&data, &everything())).unwrap();
+    let read = find(&shared.data, "Mira");
+    assert_eq!(read.reputation, own.reputation);
+    let what = |c: &Character| {
+        let mut all: Vec<_> = c.talents.iter().map(|t| (t.set, t.active, t.name.clone(), t.spent, t.talents.clone())).collect();
+        all.sort_by_key(|t| t.0);
+        all
+    };
+    assert_eq!(what(&read), what(&own));
+    // Someone who wasn't recorded isn't someone without any.
+    let pip = find(&shared.data, "Pip");
+    assert!(!pip.recorded("talents") && !pip.recorded("reputation"));
+    let source = handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(&shared.sections), live: false, figures: &Default::default() };
+    let lua = handoff::lua(&[source], &[], &data, 1);
+    assert!(lua.contains("talents={{id=11,name=\"Arms\"") && lua.contains("reputation={{id=72,name=\"Stormwind\""), "{lua}");
+    let page = format!("{:?}", drawn(&data, &everything()));
+    assert!(page.contains("Impale") && page.contains("Other set, not in use") && page.contains("4,350 / 12,000") && page.contains("Exalted"));
+}
+
+#[test]
+fn talents_and_reputation_are_shared_one_by_one() {
+    let data = Data::from_lua(TALENTS.as_bytes()).unwrap();
+    for (share, there, gone) in [(Share { reputation: false, ..everything() }, "Impale", "Stormwind"), (Share { talents: false, ..everything() }, "Stormwind", "Impale")] {
+        let sheet = as_sheet(&data, &share);
+        let text = serde_json::to_string(&sheet.tabs).unwrap() + &format!("{:?}", drawn(&data, &share));
+        assert!(text.contains(there) && !text.contains(gone));
+        // Places without points come from this computer's own game and are never sent.
+        assert!(!friends::read("S", &sheet).unwrap().data.talents.contains_key("WARRIOR"));
+    }
+    let old = serde_json::from_str::<Share>(r#"{"scope":"all","gear":true,"progress":true,"legacy":true}"#).unwrap();
+    assert!(!old.talents && !old.reputation, "nobody shares either before choosing to");
 }
 
 #[test]

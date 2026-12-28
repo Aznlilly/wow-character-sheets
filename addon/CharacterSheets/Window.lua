@@ -13,6 +13,8 @@ local ROWS = {
 	{ key = "professions", label = "Professions", hint = "Recorded automatically" },
 	{ key = "progress", label = "Progress", hint = "Recorded automatically" },
 	-- Not every character has these yet, so they aren't asked for.
+	{ key = "talents", label = "Talents", later = true },
+	{ key = "reputation", label = "Reputation", later = true },
 	{ key = "legacy", label = "Legacy talents", later = true },
 	{ key = "challenges", label = "Legacy challenges", later = true },
 }
@@ -58,6 +60,11 @@ local function Describe(char, key)
 			ready = ready + (row.state == "ready" and 1 or 0)
 		end
 		return ready .. " done"
+	elseif key == "talents" then
+		local sets = ns.TalentSets(char, char.talents)
+		return sets[1] and sets[1].points or "None yet"
+	elseif key == "reputation" then
+		return Plural(#(char.reputation or {}), "faction")
 	elseif key == "legacy" then
 		local spent = 0
 		for _, tree in ipairs(char.legacy or {}) do
@@ -137,6 +144,8 @@ local PARTS = {
 	{ key = "professions", label = "Professions", help = "Which ones, and how high", tab = true },
 	{ key = "recipes", label = "Recipes", help = "What they can make, with materials" },
 	{ key = "progress", label = "Progress", help = "Raids, keys, class and dungeon quests, riding", tab = true },
+	{ key = "talents", label = "Talents", help = "Where the points of their class are", tab = true },
+	{ key = "reputation", label = "Reputation", help = "What each faction thinks of them", tab = true },
 	{ key = "legacy", label = "Legacy talents", help = "Their three trees, and where the points are", tab = "Legacy",
 		note = "All your characters earn points together, so many points on a low level can hint at others." },
 	{ key = "challenges", label = "Legacy challenges", help = "What is finished, and how many points were earned", note = WARNING, tone = "warn" },
@@ -244,6 +253,8 @@ local HOW = {
 	professions = "Log in on this character to record its professions.",
 	recipes = "Open each profession's window on this character.",
 	progress = "Log in on this character to record its progress.",
+	talents = "Log in on this character to record its talents.",
+	reputation = "Log in on this character to record its reputation.",
 	legacy = "Log in on this character to record its Legacy talents.",
 	challenges = "Log in on this character to record its Legacy challenges.",
 }
@@ -254,6 +265,8 @@ local NOTHING = {
 	mail = "No mail",
 	professions = "No professions learned",
 	progress = "Nothing started yet",
+	talents = "No talents yet",
+	reputation = "No factions known yet",
 	legacy = "No Legacy talents yet",
 }
 
@@ -647,6 +660,71 @@ local function TreeLine(tree)
 	return { tree = cells, rows = row, across = most }
 end
 
+local function AddTrees(lines, trees)
+	for _, tree in ipairs(trees) do
+		lines[#lines + 1] = { heading = tree.name, right = tree.spent == 0 and "No points" or Plural(tree.spent, "point"), plain = tree.spent == 0 }
+		if #tree.talents > 0 then
+			lines[#lines + 1] = TreeLine(tree)
+		end
+	end
+end
+
+local function TalentLines(entry, part)
+	local lines, sets = {}, ns.TalentSets(entry.char, part.data)
+	for _, set in ipairs(sets) do
+		if #sets > 1 then
+			-- The set in use is open. The other one opens with a click.
+			local key = entry.key .. "/talents/" .. set.set
+			local open = opened[key]
+			if open == nil then
+				open = set.active or false
+			end
+			lines[#lines + 1] = {
+				text = set.set == 1 and "First set" or "Second set", sub = set.active and "In use" or "Not in use", right = set.points, open = open, room = true,
+				click = function()
+					opened[key] = not open
+					ns.RefreshWindow()
+				end,
+			}
+			if open then
+				AddTrees(lines, set.trees)
+			end
+		else
+			AddTrees(lines, set.trees)
+		end
+	end
+	return #lines > 0 and lines or { { empty = "talents", text = NOTHING.talents } }
+end
+
+-- From hated to exalted.
+local STANDINGS = { C.bad, C.bad, C.warn, C.dim, C.good, C.good, C.good, C.gold }
+local function StandingText(one)
+	return one.label .. (one.most > 0 and ("   %s / %s"):format(BreakUpLargeNumbers(one.value), BreakUpLargeNumbers(one.most)) or "")
+end
+
+local function ReputationLines(part)
+	local lines, groups, byName = {}, {}, {}
+	for _, one in ipairs(part.data) do
+		local group = byName[one.group]
+		if not group then
+			group = { name = one.group }
+			byName[one.group], groups[#groups + 1] = group, group
+		end
+		group[#group + 1] = one
+	end
+	for _, group in ipairs(groups) do
+		lines[#lines + 1] = { heading = group.name ~= "" and group.name or "Other" }
+		for _, one in ipairs(group) do
+			local color = STANDINGS[one.standing] or C.dim
+			lines[#lines + 1] = {
+				bar = one.most > 0 and math.min(one.value / one.most, 1) or one.standing == 8 and 1 or 0, text = one.name, color = color,
+				right = skin.Colored(one.label, color) .. (one.most > 0 and ("   %s / %s"):format(BreakUpLargeNumbers(one.value), BreakUpLargeNumbers(one.most)) or ""),
+			}
+		end
+	end
+	return #lines > 0 and lines or { { empty = "reputation", text = NOTHING.reputation } }
+end
+
 local function ChallengeLines(lines, entry, part, place)
 	local data = part.data
 	lines[#lines + 1] = { heading = "Challenges", right = data.most and ("%d of %d points earned"):format(data.points, data.most) or Plural(data.points, "point") .. " earned" }
@@ -684,12 +762,7 @@ end
 local function LegacyLines(entry)
 	local lines, talents, challenges = {}, entry.parts.legacy, entry.parts.challenges
 	if talents then
-		for _, tree in ipairs(ns.LegacyTrees(talents.data)) do
-			lines[#lines + 1] = { heading = tree.name, right = tree.spent == 0 and "No points" or Plural(tree.spent, "point"), plain = tree.spent == 0 }
-			if #tree.talents > 0 then
-				lines[#lines + 1] = TreeLine(tree)
-			end
-		end
+		AddTrees(lines, ns.LegacyTrees(talents.data))
 	elseif not challenges then
 		return NotRecorded(entry, IsOpen(entry, "legacy") and "legacy" or "challenges")
 	elseif ns.State(entry, "legacy") == "private" then
@@ -716,6 +789,10 @@ local function SectionLines(entry, which)
 		return MailLines(entry, part)
 	elseif which == "progress" then
 		return ProgressLines(entry, part)
+	elseif which == "talents" then
+		return TalentLines(entry, part)
+	elseif which == "reputation" then
+		return ReputationLines(part)
 	end
 	return BagLines(entry, part, which)
 end
@@ -850,9 +927,7 @@ function pages.character(parent)
 			tab.back = skin.Box(tab, "raised")
 			tab.icon, tab.label = skin.Picture(tab, "icon-" .. info.key, 15), skin.Text(tab, "bold")
 			tab.icon:SetPoint("LEFT", 12, 0)
-			tab.label:SetPoint("LEFT", 34, 0)
 			tab.label:SetText(info.tab == true and info.label or info.tab)
-			tab:SetSize(math.ceil(tab.label:GetStringWidth()) + 48, 32)
 			tab:SetScript("OnClick", function()
 				section = info.key
 				ns.RefreshWindow()
@@ -910,7 +985,7 @@ function pages.character(parent)
 		end
 		selected = entry.key
 		-- Only parts that are shared get a tab. The rest is named at the bottom.
-		local shown, first, x, private = nil, nil, 0, {}
+		local shown, first, x, private, row = nil, nil, 0, {}, {}
 		for _, info in ipairs(PARTS) do
 			local open, tab = IsOpen(entry, info.key), tabs[info.key]
 			if not open then
@@ -921,9 +996,7 @@ function pages.character(parent)
 				open = open or (WITH[info.key] ~= nil and IsOpen(entry, WITH[info.key]))
 				tab:SetShown(open)
 				if open then
-					tab:ClearAllPoints()
-					tab:SetPoint("TOPLEFT", x, -100)
-					x = x + tab:GetWidth() + 4
+					row[#row + 1], x = tab, x + math.ceil(tab.label:GetStringWidth()) + 52
 					first = first or info.key
 					shown = info.key == section and section or shown
 				end
@@ -954,6 +1027,21 @@ function pages.character(parent)
 			end
 		end
 		seenBy:Label(#names == 0 and "Not shared" or #names == 1 and #names[1] < 16 and "Shared with " .. names[1] or "Shared with " .. #names)
+		-- With many tabs there is no room for their pictures next to that button.
+		local pictures = x <= MAIN - (seenBy:IsShown() and seenBy:GetWidth() + 30 or 0)
+		x = 0
+		for _, tab in ipairs(row) do
+			tab.icon:SetShown(pictures)
+			tab.label:ClearAllPoints()
+			tab.label:SetPoint("LEFT", pictures and 34 or 10, 0)
+			tab:SetSize(math.ceil(tab.label:GetStringWidth()) + (pictures and 48 or 20), 32)
+			tab:ClearAllPoints()
+			tab:SetPoint("TOPLEFT", x, -100)
+			x = x + tab:GetWidth() + (pictures and 4 or 1)
+		end
+		if seenBy:IsShown() and #names == 1 and x > MAIN - seenBy:GetWidth() - 12 then
+			seenBy:Label("Shared with 1")
+		end
 
 		local color = skin.ClassColor(entry.char)
 		skin.Paint(tint, color, 0.16)
@@ -1295,17 +1383,42 @@ local function FoundLines()
 			click = function() OpenOwner(row.owners[1]) end,
 		}
 	end)
-	Section("Legacy", found.legacy, nil, function(row)
+	local function Who(row, say)
 		local texts = {}
 		for index, owner in ipairs(row.owners) do
 			if index > 3 and #row.owners > 4 then
 				texts[index] = "+" .. #row.owners - 3 .. " more"
 				break
 			end
-			texts[index] = OwnerLine(owner) .. (owner.rank and " " .. owner.rank or "")
+			local what = say(owner)
+			texts[index] = OwnerLine(owner) .. (what and " " .. what or "")
 		end
+		return table.concat(texts, "    ")
+	end
+	local function Rank(owner) return owner.rank end
+	Section("Talents", found.talents, nil, function(row)
 		return {
-			icon = row.source.icon or QUESTION_MARK, text = row.name, sub = table.concat(texts, "    "), right = row.what == "talent" and row.group .. " talent" or "Challenge",
+			icon = row.source.icon or QUESTION_MARK, text = row.name, sub = Who(row, Rank), right = row.group,
+			tip = TalentTip(row.name, row.group, row.source.about), click = function() OpenCharacter(row.owners[1].entry, "talents") end,
+		}
+	end)
+	Section("Reputation", found.reputation, nil, function(row)
+		return {
+			text = row.name, sub = Who(row, function(owner) return owner.standing.label end), short = true, right = row.group,
+			tip = function(frame)
+				GameTooltip:SetOwner(frame, "ANCHOR_RIGHT")
+				GameTooltip:SetText(row.name)
+				for _, owner in ipairs(row.owners) do
+					GameTooltip:AddDoubleLine(OwnerLine(owner), StandingText(owner.standing), 1, 1, 1, unpack(STANDINGS[owner.standing.standing] or C.dim))
+				end
+				GameTooltip:Show()
+			end,
+			click = function() OpenCharacter(row.owners[1].entry, "reputation") end,
+		}
+	end)
+	Section("Legacy", found.legacy, nil, function(row)
+		return {
+			icon = row.source.icon or QUESTION_MARK, text = row.name, sub = Who(row, Rank), right = row.what == "talent" and row.group .. " talent" or "Challenge",
 			tip = TalentTip(row.name, row.group, row.source.about), click = function() OpenCharacter(row.owners[1].entry, "legacy") end,
 		}
 	end)

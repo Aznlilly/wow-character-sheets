@@ -67,11 +67,13 @@ const HOW = {
   mail: "Open a mailbox on this character, then log out.",
   professions: "Log in on this character to record its professions.",
   progress: "Log in on this character to record its progress.",
+  talents: "Log in on this character to record its talents.",
+  reputation: "Log in on this character to record its reputation.",
   legacy: "Log in on this character to record its Legacy talents.",
   challenges: "Log in on this character to record its Legacy challenges.",
 };
 const WHEN = { bank: "The game only shows a bank while it's open.", mail: "The game only shows mail at a mailbox.", professions: "Recipes are recorded when the profession's window is open." };
-const NOTHING = { gear: "Nothing equipped", bags: "The bags are empty", bank: "The bank is empty", mail: "No mail", professions: "No professions learned", progress: "Nothing started yet", legacy: "No Legacy talents yet" };
+const NOTHING = { gear: "Nothing equipped", bags: "The bags are empty", bank: "The bank is empty", mail: "No mail", professions: "No professions learned", progress: "Nothing started yet", talents: "No talents yet", reputation: "No factions known yet", legacy: "No Legacy talents yet" };
 // Shown on the tab of another part.
 const WITH = { professions: "recipes", legacy: "challenges" };
 function characterPage({ src, c }) {
@@ -85,7 +87,7 @@ function characterPage({ src, c }) {
   const worn = known.gear.from;
   const levels = Object.entries(worn.c.gear).filter(([slot]) => slot !== "4" && slot !== "19").map(([, s]) => item(worn.src, s.id).itemLevel || 0);
   const average = levels.length ? Math.round(levels.reduce((a, b) => a + b, 0) / levels.length) : 0;
-  const draw = { gear, bags: (s, c) => containers(s, c, "bags"), bank: (s, c) => containers(s, c, "bank"), mail, progress };
+  const draw = { gear, bags: (s, c) => containers(s, c, "bags"), bank: (s, c) => containers(s, c, "bank"), mail, progress, talents, reputation };
   const unrecorded = what => empty(what, "Not recorded yet", src.mine ? HOW[what] : `${src.name} shares this, but hasn't recorded it on this character yet.`);
   const body = () => {
     if (shown === "professions") return professions(src, known, unrecorded);
@@ -109,7 +111,7 @@ function characterPage({ src, c }) {
       h("div", { class: "sum" },
         open("gold") && h("div", {}, h("b", { class: "coin" }, money(known.gold.from.c.money)), h("span", {}, "Gold")),
         average > 0 && h("div", {}, h("b", {}, average), h("span", {}, "Average item level")))),
-    h("div", { class: "row nowrap" }, h("div", { class: "tabs", role: "tablist" }, tabs.map(([key, label]) =>
+    h("div", { class: "row nowrap tabrow" }, h("div", { class: "tabs", role: "tablist" }, tabs.map(([key, label]) =>
       h("button", { role: "tab", id: `tab-${key}`, "aria-selected": String(shown === key), onclick: () => { tab = key; render(); } }, svg(key, true), label))),
       h("div", { class: "grow" }), recorded > 0 && h("span", { class: "stamp", title: `${new Date(recorded * 1000).toLocaleString()}. ${WHEN[shown] || "Recorded while the character is played."}` }, `Recorded ${ago(recorded)}`),
       all.length > 1 && h("div", { class: "row tight" }, step(-1, "left", "Previous character"), step(1, "chevron", "Next character"))),
@@ -210,6 +212,21 @@ function talentTree(t) {
       return explain(el, one.name, `${one.rank} of ${plural(one.max, "point")}`, one.about);
     })));
 }
+const widest = trees => ({ "--widest": Math.min(MOST_COLUMNS, Math.max(...trees.map(t => new Set(t.talents.map(one => one.x)).size))) });
+/** The set in use is open. A second one opens with a click. */
+function talents(src, c) {
+  const sets = talentSets(c), draw = set => h("div", { class: "trees", style: widest(set.trees) }, set.trees.map(talentTree));
+  if (sets.length < 2) return sets.map(draw);
+  return sets.map(set => set.active ? h("section", { class: "stack" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "In use"), h("span", { class: "gold" }, set.points)), draw(set))
+    : openable(`${ident(src, c)}/talents/${set.set}`, { class: "line" }, [h("div", { class: "grow" }, h("b", {}, "Other set"), h("div", { class: "faint small" }, "Not in use")), h("span", { class: "dim small", style: { flex: "none" } }, set.points)], () => h("div", { style: { "margin-top": "14px" } }, draw(set))));
+}
+function reputation(src, c) {
+  const kinds = new Map();
+  for (const r of c.reputation) kinds.set(r.group, [...(kinds.get(r.group) || []), r]);
+  return [...kinds].map(([kind, rows]) => h("section", {}, h("h2", {}, kind || "Other"), h("div", { class: "factions" }, rows.map(r =>
+    h("div", { class: `faction s${r.standing}` }, h("div", { class: "row nowrap" }, h("b", { class: "grow cut", title: r.name }, r.name), h("span", { class: "dim small" }, standing(r)), h("span", { class: "small how" }, r.label)),
+      h("div", { class: "bar" }, h("i", { style: { width: `${r.most > 0 ? Math.min(r.value / r.most, 1) * 100 : r.standing === 8 ? 100 : 0}%` } })))))));
+}
 function challenges(src, c, who) {
   const all = c.challenges, state = { done: "By another character", mine: "Finished", left: "Not finished" };
   const line = (d, how) => explain(deed(how === "left" ? "missing" : "done", d.name, h("span", { class: how === "mine" ? "ok small" : how === "done" ? "dim small" : "faint small" }, state[how])), d.name, d.points ? plural(d.points, "point") : d.category, d.about);
@@ -229,7 +246,7 @@ function legacy(src, c, parts, unrecorded) {
   const trees = there(talents) ? legacyTrees(talents.from.c) : [];
   if (!trees.length && !there(finished)) return empty("legacy", NOTHING.legacy);
   return h("section", { class: "panel stack" }, talents.state === "private" && h("p", { class: "dim small" }, `${src.name} doesn't share Legacy talents.`),
-    trees.length > 0 && h("div", { class: "trees", style: { "--widest": Math.min(MOST_COLUMNS, Math.max(...trees.map(t => new Set(t.talents.map(one => one.x)).size))) } }, trees.map(talentTree)), there(finished) && challenges(src, finished.from.c, ident(src, c)));
+    trees.length > 0 && h("div", { class: "trees", style: widest(trees) }, trees.map(talentTree)), there(finished) && challenges(src, finished.from.c, ident(src, c)));
 }
 /** Everyone who knows each recipe, by profession and name. */
 function knownBy() {
@@ -377,7 +394,7 @@ const SOME = 6;
 function searchPage() {
   const keep = { ...filters };
   Object.assign(filters, { where: "", quality: "", profession: "" });
-  const found = { characters: characterRows(), professions: professionRows(), items: itemRows(), recipes: recipeRows(), progress: progressRows(), legacy: legacyRows() };
+  const found = { characters: characterRows(), professions: professionRows(), items: itemRows(), recipes: recipeRows(), progress: progressRows(), talents: talentRows(), reputation: reputationRows(), legacy: legacyRows() };
   Object.assign(filters, keep);
   // Matches in the name come before matches in a tooltip or a list of materials.
   const matches = matcher();
@@ -396,6 +413,10 @@ function searchPage() {
       some("items", "Items", found.items, r => h("div", { class: "line" }, things(r), h("div", {}, h("div", { class: "q", style: qualityStyle(r.src, r.id) }, r.name), h("div", { class: "faint small" }, [r.kind, r.total > 1 && `${r.total.toLocaleString()} in all`].filter(Boolean).join(", "))), chips(holders(r), p => chip(p, p.text), 4)), true),
       some("recipes", "Recipes", found.recipes, r => h("div", { class: "line" }, things(r), h("div", {}, h("div", { class: "q", style: qualityStyle(r.src, r.id) }, r.name), h("div", { class: "faint small" }, `${r.profession}: ${materials(r.src, r.recipe)}`)), chips(r.who, w => chip(w), 4)), true),
       some("progress", "Progress", found.progress, r => h("div", { class: "line" }, progressIcon(r) || h("div", { class: "tile" }, svg("progress")), h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, r.key)), progressChips(r)), true),
+      some("talents", "Talents", found.talents, r => h("div", { class: "line" }, h("div", { class: "tile" }, r.icon ? image(gameIcon(r.icon)) : svg("talents")),
+        h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, `${r.group} talent`)), chips(r.who, w => chip(w, w.note), 4))),
+      some("reputation", "Reputation", found.reputation, r => h("div", { class: "line" }, h("div", { class: "tile" }, svg("reputation")),
+        h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, r.group)), chips(r.who, w => chip(w, w.note), 4))),
       some("legacy", "Legacy", found.legacy, r => h("div", { class: "line" }, r.icon ? h("div", { class: "tile" }, image(gameIcon(r.icon))) : h("div", { class: "tile" }, svg(r.what === "talent" ? "legacy" : "challenges")),
         h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, r.what === "talent" ? `${r.group} talent` : `Challenge. ${r.group}`)), chips(r.who, w => chip(w, w.note), 4))),
       some("professions", "Professions", found.professions, r => h("div", { class: "line" }, h("div", { class: "tile" }, svg("professions")), h("div", {}, h("b", {}, r.name)), chips(r.who, w => chip(w, w.rank || "")))),

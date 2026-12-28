@@ -119,7 +119,7 @@ module.exports = ({ friend, one, two, settle, names, online, log }) => {
     button:Click()
     CharacterSheetsPicker.list.lines[1].switches[1].set(true)
     CharacterSheetsPicker.yes:Click()
-    check("and adds it there", NS.IsShared(pal(), entry) and button.label:GetText() == "Shared with Mira Vale")`);
+    check("and adds it there", NS.IsShared(pal(), entry) and button.label:GetText() == "Shared with 1")`);
   settle();
   F(`check("it arrives", theirs("Player-9-00A3"))`);
   A(`pal().choice.auto = true; NS.Chose(pal())`);

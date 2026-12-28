@@ -1,11 +1,11 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.17.0"
+ns.version = "0.18.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
-ns.closeBefore = "0.17.0"
+ns.closeBefore = "0.18.0"
 ns.schema = 1 -- how the saved data is laid out
 -- What brings older saved data up to date: ns.upgrades[1] turns layout 1 into 2,
 -- and so on. Whoever raises ns.schema adds a step here. The companion app reads the
@@ -187,7 +187,9 @@ function handlers.PLAYER_ENTERING_WORLD()
 	ns.Queue("bags", 2)
 	ns.Queue("professions", 3)
 	ns.Queue("progress", 4)
+	ns.Queue("talents", 4)
 	ns.Queue("legacy", 4)
+	ns.Queue("reputation", 5)
 	ns.Queue("challenges", 6)
 	AskRaids()
 	if ns.keptAside and not ns.toldAside then
@@ -209,9 +211,20 @@ function handlers.QUEST_ACCEPTED() ns.Queue("progress", 1) end
 function handlers.QUEST_TURNED_IN() ns.Queue("progress", 1) end
 function handlers.UPDATE_INSTANCE_INFO() ns.Queue("progress", 1) end
 function handlers.BOSS_KILL() C_Timer.After(5, AskRaids) end
-function handlers.UPDATE_FACTION() ns.Queue("progress", 10) end
-function handlers.TRAIT_CONFIG_UPDATED() ns.Queue("legacy", 1) end
-function handlers.TRAIT_CONFIG_LIST_UPDATED() ns.Queue("legacy", 1) end
+function handlers.UPDATE_FACTION()
+	ns.Queue("progress", 10)
+	-- Every kill can change it, and every change goes to friends.
+	ns.Queue("reputation", 20)
+end
+local function TalentsChanged()
+	ns.Queue("talents", 1)
+	ns.Queue("legacy", 1)
+end
+handlers.TRAIT_CONFIG_UPDATED = TalentsChanged
+handlers.TRAIT_CONFIG_LIST_UPDATED = TalentsChanged
+handlers.PLAYER_TALENT_UPDATE = TalentsChanged
+handlers.ACTIVE_TALENT_GROUP_CHANGED = TalentsChanged
+handlers.ACTIVE_COMBAT_CONFIG_CHANGED = TalentsChanged
 function handlers.ACHIEVEMENT_EARNED() ns.Queue("challenges", 2) end
 function handlers.MAJOR_FACTION_RENOWN_LEVEL_CHANGED() ns.Queue("challenges", 2) end
 function handlers.SKILL_LINES_CHANGED()
@@ -278,8 +291,9 @@ end
 function handlers.PLAYER_LOGOUT()
 	leaving = true
 	local char = ns.Character()
-	for _, section in ipairs({ "character", "gear", "bags", "progress", "legacy", "challenges" }) do
-		if char and current[section] == char.guid then
+	for _, section in ipairs({ "character", "gear", "bags", "progress", "talents", "reputation", "legacy", "challenges" }) do
+		-- What still waits to be read could have changed.
+		if char and current[section] == char.guid and not pending[section] then
 			char.scanned[section] = GetServerTime()
 		end
 	end

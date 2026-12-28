@@ -1,8 +1,8 @@
 //! Reads a sheet this app published on a friend's computer back into characters.
 //! People can edit their sheets, so columns are found by name and anything
 //! unexpected is skipped.
-use crate::model::{is_secondary, picture_from_link, Challenge, Character, Deed, LegacyTree, Milestone, Talent, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
-use crate::share::{read_time, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, SLOTS, TAB_IDS};
+use crate::model::{is_secondary, picture_from_link, Challenge, Character, Deed, TalentTree, Milestone, Reputation, Talent, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
+use crate::share::{read_time, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, IN_USE, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, SLOTS, TAB_IDS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -172,7 +172,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     }
     let states = table(6);
     for (part, tab, column) in
-        PARTS.iter().zip([1, 2, 2, 2, 3, 4, 7, 8, 9]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Legacy talents", "Legacy challenges"]).map(|((p, t), c)| (*p, t, c))
+        PARTS.iter().zip([1, 2, 2, 2, 3, 4, 7, 10, 11, 8, 9]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges"]).map(|((p, t), c)| (*p, t, c))
     {
         let Some(contents) = table(tab) else { continue };
         let shared = match &states {
@@ -309,6 +309,34 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
         }
     }
 
+    if let Some(t) = table(10) {
+        for row in t.rows {
+            let (Some(who), Some(tree), Some(name)) = (t.text(row, "Character"), t.text(row, "Tree"), t.text(row, "Talent")) else { continue };
+            let Some(&who) = index.get(&who) else { continue };
+            let place: Vec<i64> = t.text(row, PLACE).unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
+            let [id, talent, x, y, set, picture] = place[..] else { continue };
+            let trees = &mut characters[who].talents;
+            let at = trees.iter().position(|one| (one.id, one.set) == (id, set)).unwrap_or_else(|| {
+                let active = t.text(row, "Set").as_deref() == Some(IN_USE);
+                trees.push(TalentTree { id, name: tree, set, active, icon: Some(picture).filter(|n| *n > 0), spent: t.int(row, "Points in tree"), ..Default::default() });
+                trees.len() - 1
+            });
+            let icon = t.number(row, "Icon").map(|n| n as i64);
+            trees[at].talents.push(Talent { id: talent, name, icon, rank: t.int(row, "Points"), max: t.int(row, "Maximum"), x, y, about: t.text(row, "Details") });
+        }
+    }
+
+    if let Some(t) = table(11) {
+        for row in t.rows {
+            let (Some(who), Some(name)) = (t.text(row, "Character"), t.text(row, "Faction")) else { continue };
+            let Some(&who) = index.get(&who) else { continue };
+            let place: Vec<i64> = t.text(row, PLACE).unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
+            let [id, standing] = place[..] else { continue };
+            let (group, label) = (t.text(row, "Kind").unwrap_or_default(), t.text(row, "Standing").unwrap_or_default());
+            characters[who].reputation.push(Reputation { id, name, group, standing, label, value: t.int(row, "Reputation"), most: t.int(row, "Out of") });
+        }
+    }
+
     if let Some(t) = table(8) {
         for row in t.rows {
             let (Some(who), Some(tree), Some(name)) = (t.text(row, "Character"), t.text(row, "Tree"), t.text(row, "Talent")) else { continue };
@@ -317,7 +345,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
             let [id, talent, x, y] = place[..] else { continue };
             let trees = &mut characters[who].legacy;
             let at = trees.iter().position(|one| one.id == id).unwrap_or_else(|| {
-                trees.push(LegacyTree { id, name: tree, spent: t.int(row, "Points in tree"), talents: Vec::new() });
+                trees.push(TalentTree { id, name: tree, spent: t.int(row, "Points in tree"), ..Default::default() });
                 trees.len() - 1
             });
             let icon = t.number(row, "Icon").map(|n| n as i64);

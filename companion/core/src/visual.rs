@@ -1,12 +1,12 @@
 //! The sheet tabs made to be looked at, with portraits, figures and item icons.
 //! The plain tabs hold the same data for sorting, and friends' apps read those.
-use crate::model::{is_secondary, Challenge, Milestone, Character, Data, Stack, FULL_PICTURE, PROGRESS_GROUPS, PROGRESS_STATES};
+use crate::model::{is_secondary, Challenge, Character, Data, Milestone, Reputation, Stack, TalentTree, FULL_PICTURE, PROGRESS_GROUPS, PROGRESS_STATES};
 use crate::share::{Share, LAYOUT, SLOTS};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Every tab id used here, in the order of the tabs.
-pub const CANVAS_IDS: [i64; 6] = [71101, 71102, 71103, 71104, 71105, 71106];
+pub const CANVAS_IDS: [i64; 8] = [71101, 71102, 71103, 71104, 71105, 71106, 71107, 71108];
 
 /// A tab where every spot has its own place and look, instead of rows of data.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -230,6 +230,14 @@ pub fn canvases(data: &Data, share: &Share, names: &BTreeMap<String, String>) ->
     let known: Vec<&Character> = chosen.iter().copied().filter(|c| shows(c, "progress")).collect();
     if !known.is_empty() {
         out.push(progress(&known));
+    }
+    let known: Vec<&Character> = chosen.iter().copied().filter(|c| shows(c, "talents")).collect();
+    if !known.is_empty() {
+        out.push(talents(&known));
+    }
+    let known: Vec<&Character> = chosen.iter().copied().filter(|c| shows(c, "reputation")).collect();
+    if !known.is_empty() {
+        out.push(reputation(&known));
     }
     if chosen.iter().any(|c| shows(c, "legacy") || shows(c, "challenges")) {
         out.push(legacy(&chosen, &shows));
@@ -524,17 +532,120 @@ fn crafting(data: &Data, chosen: &[&Character], shows: &dyn Fn(&Character, &str)
     page.done()
 }
 
+const TREES: usize = 3;
+const TREE_COLUMNS: [i64; 13] = [24, 46, 236, 70, 24, 46, 236, 70, 24, 46, 236, 70, 24];
+
+/// Trees next to each other, with the talents that have points below each name.
+fn draw_trees(page: &mut Canvas, trees: &[&TalentTree]) {
+    page.row(8);
+    let row = page.row(26);
+    let trees = &trees[..trees.len().min(TREES)];
+    for (i, tree) in trees.iter().enumerate() {
+        page.text(row, 1 + i * 4, 2, &tree.name, 11, TEXT).bold = true;
+        page.text(row, 3 + i * 4, 1, tree.spent.to_string(), 11, if tree.spent > 0 { GOLD } else { DIM }).across = 2;
+    }
+    for line in 0..trees.iter().map(|tree| tree.talents.len()).max().unwrap_or(0) {
+        let row = page.row(46);
+        page.row(6);
+        for (i, one) in trees.iter().enumerate().filter_map(|(i, tree)| Some((i, tree.talents.get(line)?))) {
+            let picture = one.icon.map_or(Content::Text(String::new()), |icon| Content::Picture(format!("https://render.worldofwarcraft.com/forever-us/icons/56/{icon}.jpg")));
+            let spot = page.put(row, 1 + i * 4, 1, 1, picture);
+            (spot.fill, spot.across) = (Some(TILE), 1);
+            spot.note = Some([Some(&one.name), one.about.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join("\n"));
+            page.text(row, 2 + i * 4, 1, format!("  {}", one.name), 10, TEXT).bold = true;
+            page.text(row, 3 + i * 4, 1, format!("{} of {}", one.rank, one.max), 10, if one.rank >= one.max { GOLD } else { TEXT }).across = 2;
+        }
+    }
+}
+
+/// The name of a character over a part of a page.
+fn person(page: &mut Canvas, c: &Character, right: String) {
+    page.row(10);
+    let row = page.row(40);
+    let spot = page.text(row, 1, 7, c.full_name(), 18, class_color(c));
+    (spot.display, spot.underline) = (true, Some(0x3A3D42));
+    let spot = page.text(row, 8, 4, right, 10, DIM);
+    (spot.across, spot.underline) = (2, Some(0x3A3D42));
+}
+
+/// Where everyone's talent points are. Someone can have two sets, and uses one of them.
+fn talents(known: &[&Character]) -> Canvas {
+    let mut page = Canvas::new(6, "Talents", &TREE_COLUMNS);
+    page.heading("Talents", 5);
+    for c in known {
+        let mut sets: Vec<Vec<&TalentTree>> = Vec::new();
+        for tree in &c.talents {
+            match sets.iter_mut().find(|set| set[0].set == tree.set) {
+                Some(set) => set.push(tree),
+                None => sets.push(vec![tree]),
+            }
+        }
+        sets.sort_by_key(|set| !set[0].active);
+        let points = |set: &[&TalentTree]| set.iter().map(|tree| tree.spent.to_string()).collect::<Vec<_>>().join(" / ");
+        person(&mut page, c, sets.first().map(|set| points(set)).unwrap_or_default());
+        for (at, set) in sets.iter().enumerate() {
+            if at > 0 {
+                page.row(8);
+                let row = page.row(26);
+                page.text(row, 1, 7, format!("Other set, not in use:   {}", points(set)), 11, DIM);
+            }
+            draw_trees(&mut page, set);
+        }
+        page.row(16);
+    }
+    page.done()
+}
+
+/// What every faction thinks of everyone.
+fn reputation(known: &[&Character]) -> Canvas {
+    let mut page = Canvas::new(7, "Reputation", &[24, 190, 180, 24, 190, 180, 24, 190, 180, 24]);
+    page.heading("Reputation", 5);
+    for c in known {
+        page.row(10);
+        let row = page.row(40);
+        let spot = page.text(row, 1, 8, c.full_name(), 18, class_color(c));
+        (spot.display, spot.underline) = (true, Some(0x3A3D42));
+        let mut kinds: Vec<(&str, Vec<&Reputation>)> = Vec::new();
+        for one in &c.reputation {
+            match kinds.iter_mut().find(|(kind, _)| *kind == one.group) {
+                Some((_, list)) => list.push(one),
+                None => kinds.push((&one.group, vec![one])),
+            }
+        }
+        for (kind, list) in kinds {
+            page.row(8);
+            let row = page.row(24);
+            page.text(row, 1, 5, kind, 10, DIM).bold = true;
+            for line in list.chunks(3) {
+                let row = page.row(26);
+                for (i, one) in line.iter().enumerate() {
+                    page.text(row, 1 + i * 3, 1, &one.name, 10, TEXT);
+                    let far = if one.most > 0 { format!("   {} / {}", thousands(one.value), thousands(one.most)) } else { String::new() };
+                    page.text(row, 2 + i * 3, 1, format!("{}{far}", one.label), 10, standing_color(one.standing)).across = 2;
+                }
+            }
+        }
+        page.row(16);
+    }
+    page.done()
+}
+
+fn standing_color(standing: i64) -> u32 {
+    match standing {
+        ..=2 => 0xE8695A,
+        3 => 0xE69A4C,
+        4 => DIM,
+        8.. => GOLD,
+        _ => 0x7FC98A,
+    }
+}
+
 /// Where everyone's Legacy points are, a tree in each column, and below that which
 /// challenges are finished.
 fn legacy(chosen: &[&Character], shows: &dyn Fn(&Character, &str) -> bool) -> Canvas {
-    const ACROSS: usize = 3;
-    let mut page = Canvas::new(5, "Legacy", &[24, 46, 236, 70, 24, 46, 236, 70, 24, 46, 236, 70, 24]);
+    let mut page = Canvas::new(5, "Legacy", &TREE_COLUMNS);
     page.heading("Legacy", 5);
     for c in chosen.iter().filter(|c| shows(c, "legacy") || shows(c, "challenges")) {
-        page.row(10);
-        let row = page.row(40);
-        let spot = page.text(row, 1, 7, c.full_name(), 18, class_color(c));
-        (spot.display, spot.underline) = (true, Some(0x3A3D42));
         let mut right = Vec::new();
         if shows(c, "legacy") {
             right.push(format!("{} points spent", c.legacy.iter().map(|tree| tree.spent).sum::<i64>()));
@@ -543,28 +654,9 @@ fn legacy(chosen: &[&Character], shows: &dyn Fn(&Character, &str) -> bool) -> Ca
             let most = c.challenges.most.map(|most| format!(" of {most}")).unwrap_or_default();
             right.push(format!("{}{most} earned by the whole account", c.challenges.points));
         }
-        let spot = page.text(row, 8, 4, right.join(",  "), 10, DIM);
-        (spot.across, spot.underline) = (2, Some(0x3A3D42));
+        person(&mut page, c, right.join(",  "));
         if shows(c, "legacy") {
-            page.row(8);
-            let row = page.row(26);
-            let trees: Vec<_> = c.legacy.iter().take(ACROSS).collect();
-            for (i, tree) in trees.iter().enumerate() {
-                page.text(row, 1 + i * 4, 2, &tree.name, 11, TEXT).bold = true;
-                page.text(row, 3 + i * 4, 1, tree.spent.to_string(), 11, if tree.spent > 0 { GOLD } else { DIM }).across = 2;
-            }
-            for line in 0..trees.iter().map(|tree| tree.talents.len()).max().unwrap_or(0) {
-                let row = page.row(46);
-                page.row(6);
-                for (i, one) in trees.iter().enumerate().filter_map(|(i, tree)| Some((i, tree.talents.get(line)?))) {
-                    let picture = one.icon.map_or(Content::Text(String::new()), |icon| Content::Picture(format!("https://render.worldofwarcraft.com/forever-us/icons/56/{icon}.jpg")));
-                    let spot = page.put(row, 1 + i * 4, 1, 1, picture);
-                    (spot.fill, spot.across) = (Some(TILE), 1);
-                    spot.note = Some([Some(&one.name), one.about.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join("\n"));
-                    page.text(row, 2 + i * 4, 1, format!("  {}", one.name), 10, TEXT).bold = true;
-                    page.text(row, 3 + i * 4, 1, format!("{} of {}", one.rank, one.max), 10, if one.rank >= one.max { GOLD } else { TEXT }).across = 2;
-                }
-            }
+            draw_trees(&mut page, &c.legacy.iter().collect::<Vec<_>>());
         }
         if shows(c, "challenges") && !c.challenges.done.is_empty() {
             page.row(8);
@@ -577,7 +669,7 @@ fn legacy(chosen: &[&Character], shows: &dyn Fn(&Character, &str) -> bool) -> Ca
                     None => kinds.push((&one.category, vec![one])),
                 }
             }
-            for line in kinds.chunks(ACROSS) {
+            for line in kinds.chunks(TREES) {
                 let row = page.row(24);
                 for (i, (kind, list)) in line.iter().enumerate() {
                     page.text(row, 1 + i * 4, 2, *kind, 10, DIM);

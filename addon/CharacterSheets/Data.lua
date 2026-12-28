@@ -9,7 +9,7 @@ ns.SLOTS = {
 	{ 13, "Trinket 1" }, { 14, "Trinket 2" }, { 16, "Main hand" }, { 17, "Off hand" }, { 18, "Ranged" },
 }
 
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "legacy", "challenges" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges" }
 
 function ns.FullName(char)
 	return char.surname and (char.name .. " " .. char.surname) or char.name or "?"
@@ -349,12 +349,12 @@ end
 local PLACES = { gear = "Wearing", bags = "Bags", bank = "Bank", mail = "Mail" }
 
 -- filter: person, account (needs person), character (an entry's key) and kind
--- ("gear", "bags", "bank", "mail", "items", "recipes", "progress", "legacy", "characters" or nil).
+-- ("gear", "bags", "bank", "mail", "items", "recipes", "progress", "legacy", "talents", "reputation", "characters" or nil).
 -- Friends' items have no real item ids, so results are grouped by name.
 function ns.Search(text, filter)
 	local words, kind = Words(text), filter.kind
-	local characters, items, recipes, progress, legacy = {}, {}, {}, {}, {}
-	local itemsByName, recipesByName, legacyByName = {}, {}, {}
+	local characters, items, recipes, progress, legacy, talents, reputation = {}, {}, {}, {}, {}, {}, {}
+	local itemsByName, recipesByName, legacyByName, talentsByName, reputationByName = {}, {}, {}, {}, {}
 
 	local function add(list, byName, name, entry, source, stack, recipe)
 		local row = byName[name]
@@ -412,6 +412,28 @@ function ns.Search(text, filter)
 					end
 				end
 			end
+			if kind == nil or kind == "talents" then
+				for _, tree in ipairs(entry.parts.talents and entry.parts.talents.data or {}) do
+					for _, talent in ipairs(tree.talents) do
+						if Matches(words, talent.name .. " " .. tree.name .. " " .. (talent.about or "")) then
+							-- Someone with two sets counts once, with the one in use.
+							local row, owner = add(talents, talentsByName, talent.name .. "\n" .. tree.name, entry, talent)
+							row.name, row.group = talent.name, tree.name
+							if tree.active or not owner.rank then
+								owner.rank = talent.rank .. "/" .. talent.max .. (tree.active and "" or " in the other set")
+							end
+						end
+					end
+				end
+			end
+			if kind == nil or kind == "reputation" then
+				for _, one in ipairs(entry.parts.reputation and entry.parts.reputation.data or {}) do
+					if Matches(words, one.name .. " " .. one.group .. " " .. one.label) then
+						local row, owner = add(reputation, reputationByName, one.name, entry, one)
+						row.name, row.group, owner.standing = one.name, one.group, one
+					end
+				end
+			end
 			if kind == nil or kind == "legacy" then
 				local function find(what, about, group, rank)
 					if Matches(words, about.name .. " " .. group .. " " .. (about.about or "")) then
@@ -448,7 +470,17 @@ function ns.Search(text, filter)
 	table.sort(items, byName)
 	table.sort(recipes, byName)
 	table.sort(legacy, byName)
-	return { characters = characters, items = items, recipes = recipes, progress = progress, legacy = legacy }
+	table.sort(talents, byName)
+	table.sort(reputation, byName)
+	for _, row in ipairs(reputation) do
+		table.sort(row.owners, function(a, b)
+			if a.standing.standing ~= b.standing.standing then
+				return a.standing.standing > b.standing.standing
+			end
+			return a.standing.value > b.standing.value
+		end)
+	end
+	return { characters = characters, items = items, recipes = recipes, progress = progress, legacy = legacy, talents = talents, reputation = reputation }
 end
 
 local GROUP_ORDER = {}

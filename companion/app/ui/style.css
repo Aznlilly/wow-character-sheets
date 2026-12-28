@@ -93,6 +93,8 @@ main > * { max-width: 1120px; margin-inline: auto; }
 .hero h1 { font-size: 40px; color: var(--class); } .hero .sum { margin-left: auto; text-align: right; } .hero .sum b { font-size: 24px; } .hero p { color: color-mix(in srgb, var(--text) 80%, transparent); }
 
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; } .tabs ~ * { flex-shrink: 0; } .tabs button { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; border: 0; border-radius: 9px; background: none; color: var(--dim); font-weight: 600; } .tabs button:hover { color: var(--text); } .tabs button[aria-selected=true] { background: var(--raised); color: var(--text); }
+@media (max-width: 1400px) { .tabs svg { display: none; } }
+@media (max-width: 1130px) { .tabrow { flex-wrap: wrap; } .tabrow .tabs { flex: 1 0 100%; } }
 .stamp { color: var(--faint); font-size: 13px; }
 
 .stage { padding: 26px 24px 22px; container-type: inline-size; background: radial-gradient(46% 62% at 50% 46%, color-mix(in srgb, var(--class) 24%, var(--panel)), var(--panel)); }
@@ -115,6 +117,8 @@ main > * { max-width: 1120px; margin-inline: auto; }
 .tile .n { position: absolute; right: 4px; bottom: 1px; font: 650 12px Figtree; color: #fff; text-shadow: 0 0 2px #000, 0 0 2px #000, 0 1px 3px #000; }
 .bags { display: grid; grid-template-columns: repeat(auto-fill, 44px); gap: 6px; } .q { color: var(--q); font-weight: 600; }
 .bar { height: 6px; border-radius: 9px; background: #ffffff14; overflow: hidden; } .bar i { display: block; height: 100%; border-radius: 9px; background: var(--class); }
+.factions { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 14px 28px; margin-top: 10px; } .faction { --class: var(--dim); } .faction .bar { margin-top: 6px; } .faction .how { color: var(--class); }
+.faction.s1, .faction.s2 { --class: #ff8b7b; } .faction.s3 { --class: #f0b05e; } .faction.s5, .faction.s6, .faction.s7 { --class: #63d08c; } .faction.s8 { --class: #f0c75e; }
 .recipes { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px 24px; margin-top: 16px; }
 .line { display: flex; align-items: center; gap: 12px; } .line.off b { color: var(--dim); font-weight: 500; } .line .tile { width: 36px; height: 36px; }
 

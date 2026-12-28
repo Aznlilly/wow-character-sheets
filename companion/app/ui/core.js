@@ -22,6 +22,8 @@ const PARTS = [
   ["professions", "Professions", "Which ones, and how high"],
   ["recipes", "Recipes", "What they can make, with materials"],
   ["progress", "Progress", "Raids, keys, class and dungeon quests, riding"],
+  ["talents", "Talents", "Where the points of their class are"],
+  ["reputation", "Reputation", "What each faction thinks of them"],
   ["legacy", "Legacy talents", "Their three trees, and where the points are"],
   ["challenges", "Legacy challenges", "What is finished, and how many points were earned"],
   ["gold", "Gold", "Each character's gold and the total"],
@@ -106,6 +108,8 @@ function isEmpty(c, name) {
   if (name === "professions") return !c.professions.length;
   if (name === "recipes") return c.professions.every(p => !p.recipes.length);
   if (name === "progress") return !c.progress.length;
+  if (name === "talents") return c.talents.every(t => !t.talents.length);
+  if (name === "reputation") return !c.reputation.length;
   if (name === "legacy") return c.legacy.every(t => !t.talents.length);
   if (name === "challenges") return !c.challenges.done.length && !c.challenges.points;
   return false;
@@ -389,13 +393,24 @@ function byProgressGroup(rows) {
 
 /** The trees as the game draws them. Characters only have the talents with points, and the
     places without any come from this computer's own game. */
-function legacyTrees(c) {
-  const shapes = sources[0]?.data.legacy || [], known = new Set(shapes.map(t => t.id));
+function wholeTrees(trees, shapes = []) {
+  const known = new Set(shapes.map(t => t.id));
   return [...shapes.map(shape => {
-    const own = c.legacy.find(t => t.id === shape.id), taken = new Set(own?.talents.map(t => t.id));
+    const own = trees.find(t => t.id === shape.id), taken = new Set(own?.talents.map(t => t.id));
     return { name: shape.name, spent: own?.spent || 0, talents: [...(own?.talents || []), ...shape.talents.filter(t => !taken.has(t.id))] };
-  }), ...c.legacy.filter(t => !known.has(t.id))].map(t => ({ ...t, talents: [...t.talents].sort((a, b) => a.y - b.y || a.x - b.x || a.id - b.id) }));
+  }), ...trees.filter(t => !known.has(t.id))].map(t => ({ ...t, talents: [...t.talents].sort((a, b) => a.y - b.y || a.x - b.x || a.id - b.id) }));
 }
+const legacyTrees = c => wholeTrees(c.legacy, sources[0]?.data.legacy);
+/** One or two sets of class talents, the one in use first. */
+function talentSets(c) {
+  const sets = new Map();
+  for (const t of c.talents) sets.set(t.set, [...(sets.get(t.set) || []), t]);
+  return [...sets].map(([set, own]) => {
+    const trees = wholeTrees(own, sources[0]?.data.talents?.[c.classFile]);
+    return { set, active: own[0].active, trees, points: trees.map(t => t.spent).join(" / ") };
+  }).sort((a, b) => b.active - a.active || a.set - b.set);
+}
+const standing = r => r.most > 0 ? `${r.value.toLocaleString()} / ${r.most.toLocaleString()}` : "";
 /** What is finished and what is left, by category in the game's order. */
 function challengeGroups(c) {
   const all = Object.values(sources[0]?.data.challenges || {}), groups = new Map(), key = d => `${d.category}\n${d.name}`;
@@ -408,6 +423,38 @@ function challengeGroups(c) {
   }
   for (const g of groups.values()) for (const list of [g.done, g.left]) list.sort((a, b) => a.order - b.order);
   return [...groups.values()].sort((a, b) => a.order - b.order);
+}
+/** Rows by name, with everyone who has them. */
+function namedRows(key, each, words) {
+  const matches = matcher(), rows = new Map(), asked = new Set();
+  for (const { src, c } of everyone()) {
+    if (!inScope(src, c) || asked.has(ident(src, c))) continue;
+    asked.add(ident(src, c));
+    const known = part(src, c, key);
+    if (known.state === "shown") each(known.from.c, (id, one, who) => {
+      const row = rows.get(id) || { ...one, quality: 1, who: [] };
+      row.who.push({ src, c, ...who });
+      rows.set(id, row);
+    });
+  }
+  return [...rows.values()].filter(r => matches(r.name, ...words(r), ...r.who.map(w => fullName(w.c))));
+}
+function talentRows() {
+  // Someone with two sets counts once, with the one in use.
+  return namedRows("talents", (c, add) => {
+    const seen = new Set();
+    for (const set of talentSets(c)) for (const t of set.trees) for (const one of t.talents) {
+      const id = `${t.name}\n${one.name}`;
+      if (!one.rank || seen.has(id)) continue;
+      seen.add(id);
+      add(id, { ...one, group: t.name }, { note: `${one.rank}/${one.max}${set.active ? "" : " in the other set"}` });
+    }
+  }, r => [r.group, r.about]);
+}
+function reputationRows() {
+  const rows = namedRows("reputation", (c, add) => c.reputation.forEach(one => add(one.name, one, { note: one.label, one })), r => [r.group, ...r.who.map(w => w.note)]);
+  for (const r of rows) r.who.sort((a, b) => b.one.standing - a.one.standing || b.one.value - a.one.value);
+  return rows;
 }
 /** Talents and challenges by name, with who has them. What another character finished isn't this one's. */
 function legacyRows() {

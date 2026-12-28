@@ -15,7 +15,9 @@ pub struct Data {
     pub items: BTreeMap<i64, ItemInfo>,
     pub recipes: BTreeMap<i64, Recipe>,
     /// Every place in the Legacy trees. The same for everyone, so sheets leave it out.
-    pub legacy: Vec<LegacyTree>,
+    pub legacy: Vec<TalentTree>,
+    /// The same for the talents of each class that was played here, by its name for addons.
+    pub talents: BTreeMap<String, Vec<TalentTree>>,
     /// Every Legacy challenge the game has, finished or not.
     pub challenges: BTreeMap<i64, Challenge>,
     /// What the game's tooltip says, by the item link that stacks carry.
@@ -94,7 +96,10 @@ pub struct Character {
     pub mail_total: i64,
     pub professions: Vec<Profession>,
     pub progress: Vec<Milestone>,
-    pub legacy: Vec<LegacyTree>,
+    /// The class talents: three trees for each of up to two sets.
+    pub talents: Vec<TalentTree>,
+    pub reputation: Vec<Reputation>,
+    pub legacy: Vec<TalentTree>,
     pub challenges: Challenges,
     /// The parts of `PARTS` the addon hasn't seen yet. Without this, a bank nobody
     /// opened would look like an empty one.
@@ -107,13 +112,17 @@ pub struct Character {
 }
 
 /// The parts of a character that are recorded, shared and shown on their own.
-pub const PARTS: [&str; 9] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress", "legacy", "challenges"];
+pub const PARTS: [&str; 11] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges"];
 
-/// One of the three Legacy trees, with the talents a character has points in.
+/// One of a character's three class trees or three Legacy trees, with the talents that have points.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct LegacyTree {
+pub struct TalentTree {
     pub id: i64,
     pub name: String,
+    /// Which of two sets of talents it belongs to, and whether that one is in use. Not for Legacy.
+    pub set: i64,
+    pub active: bool,
+    pub icon: Option<i64>,
     /// Points this character spent here. How many are left would tell about the whole
     /// Battle.net account, so the addon doesn't record it.
     pub spent: i64,
@@ -131,6 +140,21 @@ pub struct Talent {
     pub x: i64,
     pub y: i64,
     pub about: Option<String>,
+}
+
+/// How a faction thinks of one character. The addon leaves out what counts for a whole account.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Reputation {
+    pub id: i64,
+    pub name: String,
+    pub group: String,
+    /// From 1, hated, to 8, exalted.
+    pub standing: i64,
+    /// What the game calls that.
+    pub label: String,
+    /// How far along it is, and out of how many. Both 0 at the end.
+    pub value: i64,
+    pub most: i64,
 }
 
 /// Finished by all characters of a Battle.net account together, so it's shared on its own.
@@ -334,6 +358,8 @@ impl Character {
             "mail" => self.mail.iter().all(|m| m.items.is_empty()),
             "professions" => self.professions.is_empty(),
             "progress" => self.progress.is_empty(),
+            "talents" => self.talents.iter().all(|t| t.talents.is_empty()),
+            "reputation" => self.reputation.is_empty(),
             "legacy" => self.legacy.iter().all(|t| t.talents.is_empty()),
             "challenges" => self.challenges.done.is_empty() && self.challenges.points == 0,
             _ => self.professions.iter().all(|p| p.recipes.is_empty()),
@@ -409,6 +435,12 @@ impl Character {
         if has("progress") {
             self.progress = other.progress;
         }
+        if has("talents") {
+            self.talents = other.talents;
+        }
+        if has("reputation") {
+            self.reputation = other.reputation;
+        }
         if has("legacy") {
             self.legacy = other.legacy;
         }
@@ -464,7 +496,12 @@ impl Data {
                 data.tooltips.insert(link.clone(), lines.numbered().map(|(_, l)| line(l)).collect());
             }
         }
-        data.legacy = legacy(db.get("legacyTrees"));
+        data.legacy = trees(db.get("legacyTrees"));
+        for (key, v) in db.get("talentTrees").entries() {
+            if let Key::Str(class) = key {
+                data.talents.insert(class.clone(), trees(v));
+            }
+        }
         data.challenges = db.get("challenges").numbered().filter_map(|(id, v)| Some((id, challenge(id, v)?))).collect();
         for (key, v) in db.get("characters").entries() {
             if let (Key::Str(guid), Some(name)) = (key, v.get("name").str()) {
@@ -550,6 +587,9 @@ impl Data {
         if self.legacy.is_empty() {
             self.legacy = other.legacy;
         }
+        for (class, trees) in other.talents {
+            self.talents.entry(class).or_insert(trees);
+        }
         if self.challenges.len() < other.challenges.len() {
             self.challenges = other.challenges;
         }
@@ -607,7 +647,7 @@ fn live_friend(v: &Value, known: &Data) -> LiveFriend {
     LiveFriend { added: v.get("added").str().unwrap_or_default(), label: v.get("label").str(), own, at: v.get("at").int(), sections, data }
 }
 
-fn legacy(v: &Value) -> Vec<LegacyTree> {
+fn trees(v: &Value) -> Vec<TalentTree> {
     let talent = |t: &Value| {
         Some(Talent {
             id: t.get("id").int().unwrap_or(0),
@@ -622,9 +662,12 @@ fn legacy(v: &Value) -> Vec<LegacyTree> {
     };
     v.numbered()
         .filter_map(|(_, t)| {
-            Some(LegacyTree {
+            Some(TalentTree {
                 id: t.get("id").int().unwrap_or(0),
                 name: t.get("name").str()?,
+                set: t.get("set").int().unwrap_or(0),
+                active: t.get("active").truthy(),
+                icon: t.get("icon").int(),
                 spent: t.get("spent").int().unwrap_or(0),
                 talents: t.get("talents").numbered().filter_map(|(_, one)| talent(one)).collect(),
             })
@@ -834,7 +877,23 @@ fn character(guid: &str, name: String, v: &Value) -> Character {
                 })
             })
             .collect(),
-        legacy: legacy(v.get("legacy")),
+        talents: trees(v.get("talents")),
+        reputation: v
+            .get("reputation")
+            .numbered()
+            .filter_map(|(_, r)| {
+                Some(Reputation {
+                    id: r.get("id").int().unwrap_or(0),
+                    name: r.get("name").str()?,
+                    group: r.get("group").str().unwrap_or_default(),
+                    standing: r.get("standing").int().unwrap_or(4),
+                    label: r.get("label").str().unwrap_or_default(),
+                    value: r.get("value").int().unwrap_or(0),
+                    most: r.get("most").int().unwrap_or(0),
+                })
+            })
+            .collect(),
+        legacy: trees(v.get("legacy")),
         challenges: Challenges {
             points: v.get("challenges").get("points").int().unwrap_or(0),
             most: v.get("challenges").get("most").int(),

@@ -165,16 +165,33 @@ fn character(c: &Character, source: &Source) -> String {
             t.end()
         })));
     }
-    if has("legacy") {
-        t.raw("legacy", &list(c.legacy.iter().map(|tree| {
+    for (part, trees) in [("talents", &c.talents), ("legacy", &c.legacy)] {
+        if !has(part) {
+            continue;
+        }
+        t.raw(part, &list(trees.iter().map(|tree| {
             let mut t = Table::default();
             t.number("id", Some(tree.id)).text("name", Some(&tree.name)).number("spent", Some(tree.spent));
+            if tree.set > 0 {
+                t.number("set", Some(tree.set)).number("icon", tree.icon);
+            }
+            if tree.active {
+                t.raw("active", "true");
+            }
             t.raw("talents", &list(tree.talents.iter().map(|one| {
                 let mut t = Table::default();
                 t.number("id", Some(one.id)).text("name", Some(&one.name)).number("icon", one.icon).number("rank", Some(one.rank)).number("max", Some(one.max));
                 t.number("x", Some(one.x)).number("y", Some(one.y)).text("about", one.about.as_deref());
                 t.end()
             })));
+            t.end()
+        })));
+    }
+    if has("reputation") {
+        t.raw("reputation", &list(c.reputation.iter().map(|r| {
+            let mut t = Table::default();
+            t.number("id", Some(r.id)).text("name", Some(&r.name)).text("group", Some(&r.group)).number("standing", Some(r.standing)).text("label", Some(&r.label));
+            t.number("value", Some(r.value)).number("most", Some(r.most));
             t.end()
         })));
     }

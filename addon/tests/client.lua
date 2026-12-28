@@ -216,7 +216,33 @@ C_QuestLog = {
 	IsOnQuest = function(id) return Game.active[id] == true end,
 	IsQuestFlaggedCompletedOnAccount = function() error("this tells about other characters") end,
 }
-C_Reputation = { GetFactionDataByID = function(id) return Game.standing[id] and { reaction = Game.standing[id] } or nil end }
+-- Factions: { id, name, kind = "group" | "subgroup" | "child", folded, own = whether a group has its own
+-- standing, standing, from, to, now, account }. Folded groups hide what is in them.
+Game.factions, Game.folds = {}, 0
+local function Shown()
+	local out, top, sub = {}, false, false
+	for _, f in ipairs(Game.factions) do
+		if f.kind == "group" then top, sub = f.folded, false; out[#out + 1] = f
+		elseif not top then
+			if f.kind == "subgroup" then sub = f.folded; out[#out + 1] = f
+			elseif f.kind ~= "child" then sub = false; out[#out + 1] = f
+			elseif not sub then out[#out + 1] = f end
+		end
+	end
+	return out
+end
+local function FactionData(f)
+	return f and { factionID = f.id, name = f.name, isHeader = f.kind == "group" or f.kind == "subgroup", isChild = f.kind == "subgroup" or f.kind == "child", isCollapsed = f.folded or false,
+		isHeaderWithRep = f.own or false, reaction = f.standing or 4, currentReactionThreshold = f.from or 0, nextReactionThreshold = f.to or 0, currentStanding = f.now or 0, isAccountWide = f.account == "said" }
+end
+local function FactionByID(id) for _, f in ipairs(Game.factions) do if f.id == id then return f end end end
+C_Reputation = {
+	GetFactionDataByID = function(id) return FactionData(FactionByID(id)) or Game.standing[id] and { reaction = Game.standing[id] } or nil end,
+	GetNumFactions = function() return #Shown() end, GetFactionDataByIndex = function(index) return FactionData(Shown()[index]) end,
+	ExpandFactionHeader = function(index) Shown()[index].folded = false; Game.folds = Game.folds + 1 end,
+	CollapseFactionHeader = function(index) Shown()[index].folded = true; Game.folds = Game.folds + 1 end,
+	IsAccountWideReputation = function(id) return FactionByID(id).account == "asked" end, IsMajorFaction = function(id) return FactionByID(id).account == "major" end,
+}
 -- Raids of this week: { name, seconds left, { boss = beaten } }.
 Game.raids, Game.riding, Game.specs = {}, 0, 1
 function RequestRaidInfo() end
@@ -280,18 +306,27 @@ C_TradeSkillUI = {
 -- applied, and what all characters of the Battle.net account did together.
 Game.legacy, Game.staged, Game.renown = nil, false, 0
 LEGACY_TREE_PROFESSIONS, LEGACY_TREE_ADVENTURE, LEGACY_TREE_PROGRESSION = "Professions", "Adventure", "Resourcefulness"
+-- Class talents: { set = { { group, name, { node, name, x, y, rank, max }... } } }, as one tree with groups.
+Game.talents, Game.set = nil, 1
+local function ClassNode(config, id)
+	for _, group in ipairs(Game.talents and Game.talents[config] or {}) do for at = 3, #group do if group[at][1] == id then return group[at], group end end end
+end
 local function LegacyNode(id)
 	for _, tree in pairs(Game.legacy or {}) do for _, node in ipairs(tree) do if node[1] == id then return node end end end
 end
 C_Spell = C_Spell or {}
-C_Spell.GetSpellInfo = function(id) return { name = LegacyNode(id - 500000)[2], iconID = 7000 + id % 1000 } end
+C_Spell.GetSpellInfo = function(id) return { name = (LegacyNode(id - 500000) or ClassNode(1, id - 500000))[2], iconID = 7000 + id % 1000 } end
 C_Traits = {
 	GetConfigIDByTreeID = function(tree) if Game.legacy and Game.legacy[tree] then return tree * 10 end end,
 	ConfigHasStagedChanges = function() return Game.staged end,
-	GetTreeNodes = function(tree) local out = {}; for _, node in ipairs(Game.legacy[tree]) do out[#out + 1] = node[1] end return out end,
-	GetNodeInfo = function(_, id)
-		local n = LegacyNode(id)
-		return { ID = id, posX = n[3], posY = n[4], isVisible = n[7] ~= false, ranksPurchased = n[5], maxRanks = n[6], entryIDs = { id + 1000 }, activeEntry = n[5] > 0 and { entryID = id + 1000, rank = n[5] } or nil }
+	GetConfigInfo = function(config) return Game.talents and Game.talents[config] and { treeIDs = { 900 } } or nil end,
+	GetGroupDisplayInfoByTreeID = function() local out = {}; for at, g in ipairs(Game.talents and Game.talents[1] or {}) do table.insert(out, 1, { groupID = g[1], displayName = g[2], orderIndex = at, icon = 6000 + at }) end return out end,
+	GetTreeNodes = function(tree) local out = {}
+		if tree == 900 then for _, g in ipairs(Game.talents[1]) do for at = 3, #g do out[#out + 1] = g[at][1] end end return out end for _, node in ipairs(Game.legacy[tree]) do out[#out + 1] = node[1] end return out end,
+	GetNodeInfo = function(config, id)
+		local n, group = LegacyNode(id), nil
+		if not n then n, group = ClassNode(config, id) end
+		return { ID = id, groupIDs = group and { 77, group[1] } or {}, posX = n[3], posY = n[4], isVisible = n[7] ~= false, ranksPurchased = n[5], maxRanks = n[6], entryIDs = { id + 1000 }, activeEntry = n[5] > 0 and { entryID = id + 1000, rank = n[5] } or nil }
 	end,
 	GetEntryInfo = function(_, entry) return { definitionID = entry + 1000 } end,
 	GetDefinitionInfo = function(definition) return { spellID = definition - 2000 + 500000 } end,
@@ -318,3 +353,7 @@ function GetAchievementInfo(at, index)
 	return a[1], a[2], 10, a[3], 1, 2, 26, "Do " .. a[2] .. ".", 0, 8000 + a[1], "", false, a[4], a[3] and not a[4] and "Hidden Alt" or ""
 end
 Game.steps = {}
+function GetNumSpecGroups() return Game.talents and #Game.talents or 1 end
+C_SpecializationInfo = { GetActiveSpecGroup = function() return Game.set end, GetCombatConfigIDForSpecGroup = function(set) return Game.talents and Game.talents[set] and set or nil end }
+for standing, label in ipairs({ "Hated", "Hostile", "Unfriendly", "Neutral", "Friendly", "Honored", "Revered", "Exalted" }) do _G["FACTION_STANDING_LABEL" .. standing] = label end
+function BreakUpLargeNumbers(n) return (tostring(n):reverse():gsub("(%d%d%d)(%d)", "%1,%2"):reverse()) end
