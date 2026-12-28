@@ -2175,6 +2175,11 @@ function ns.Pick(spec)
 		picker:SetPoint("TOP", 0, -140)
 		picker:SetFrameStrata("DIALOG")
 		picker:EnableMouse(true)
+		picker:SetScript("OnHide", function(self)
+			if not self:IsShown() then
+				ns.TellAgain()
+			end
+		end)
 		skin.Box(picker, "back")
 		skin.Box(picker, "edge", "outline", "BORDER")
 		picker.crest = skin.CreateCrest(picker, 40)
@@ -2238,6 +2243,7 @@ function ns.Pick(spec)
 	picker.list:SetPoint("TOPLEFT", 18, -top)
 	picker.list:SetPoint("BOTTOMLEFT", 18, 54)
 	DrawPicker()
+	ns.HoldUpdate()
 	picker:Show()
 end
 
@@ -2272,6 +2278,89 @@ function ns.ShowOffer()
 			end
 		end,
 	})
+end
+
+-- ---- A new version
+
+local update
+local function DrawUpdate()
+	local new = ns.NewVersion()
+	update.title:SetText(new == "" and "New version out, please update" or "New version " .. new .. ", please update")
+	update.text:SetText("Your Character Sheets addon is still version " .. ns.version .. ".")
+	update.how:SetText(ns.HowToUpdateShort())
+	-- Without the app, the address is what they need. With it, there is nothing to press here.
+	update.copy:SetShown(not ns.shared)
+	update.later:ClearAllPoints()
+	if ns.shared then
+		update.later:SetPoint("BOTTOMRIGHT", -14, 14)
+	else
+		update.later:SetPoint("RIGHT", update.copy, "LEFT", -8, 0)
+	end
+end
+
+-- Says so in a small window. Returns whether that was possible: one question at a time.
+function ns.ShowUpdate()
+	if picker and picker:IsShown() then
+		return false
+	elseif not update then
+		update = CreateFrame("Frame", "CharacterSheetsUpdate", UIParent)
+		update:SetSize(440, 152)
+		update:SetPoint("TOP", 0, -140)
+		update:SetFrameStrata("DIALOG")
+		update:EnableMouse(true)
+		skin.Box(update, "back")
+		skin.Box(update, "edge", "outline", "BORDER")
+		local logo = skin.Picture(update, "logo", 44)
+		logo:SetPoint("TOPLEFT", 16, -18)
+		update.title, update.text, update.how = skin.Text(update, "heading"), skin.Text(update, "body"), skin.Text(update, "small", "dim")
+		update.title:SetPoint("TOPLEFT", 74, -16)
+		update.title:SetPoint("TOPRIGHT", -16, -16)
+		update.text:SetPoint("TOPLEFT", 74, -42)
+		update.text:SetPoint("TOPRIGHT", -16, -42)
+		update.how:SetPoint("TOPLEFT", 74, -63)
+		update.how:SetSize(350, 32)
+		update.how:SetWordWrap(true)
+		update.how:SetJustifyV("TOP")
+		update.copy = skin.Button(update, "Copy the link", "main", function()
+			update:Hide()
+			ns.ShowCopy("Get the new version", "Press Ctrl+C, then paste it in your browser.", ns.SITE)
+		end)
+		update.copy:SetPoint("BOTTOMRIGHT", -14, 14)
+		update.later = skin.Button(update, "Remind me later", nil, function() update:Hide() end)
+		update.skip = skin.Button(update, "Skip this version", "quiet", function()
+			ns.SkipUpdate()
+			update:Hide()
+		end)
+		update.skip:SetPoint("BOTTOMLEFT", 8, 14)
+		-- However it closes, that means later, unless something else needs the
+		-- room for a moment. Hiding the whole
+		-- interface leaves it open.
+		update:SetScript("OnHide", function(self)
+			if not self:IsShown() and not self.held then
+				ns.UpdateLater()
+			end
+		end)
+		tinsert(UISpecialFrames, "CharacterSheetsUpdate") -- closes with Escape
+	end
+	DrawUpdate()
+	update:Show()
+	return true
+end
+
+function ns.RefreshUpdate()
+	if update and update:IsShown() and ns.NewVersion() then
+		DrawUpdate()
+	end
+end
+
+function ns.HideUpdate()
+	if not update or not update:IsShown() then
+		return false
+	end
+	update.held = true
+	update:Hide()
+	update.held = nil
+	return true
 end
 
 -- ---- Is it working?
@@ -2401,8 +2490,8 @@ function pages.settings(parent)
 		local new, lines = ns.NewVersion(), {}
 		if new then
 			lines = {
-				{ heading = "Update" },
-				{ text = new == "" and "A newer version is out" or "Version " .. new .. " is out", switches = {}, last = true, sub = ns.HowToUpdate() },
+				{ heading = new == "" and "A newer version is out" or "Version " .. new .. " is out" },
+				{ note = ns.HowToUpdate(), wide = true },
 			}
 			if not ns.shared then
 				lines[#lines + 1] = { buttons = { { text = "Copy the address", click = function()
@@ -2429,7 +2518,7 @@ function pages.settings(parent)
 				ns.PlaceWindow()
 			end } } },
 			{ heading = "Help" },
-			{ text = "Version " .. ns.version, switches = {}, last = true, sub = ns.keptAside and ns.AsideText() or "This page and the chat say when there is a new one, and whether it needs a /reload or a full close." },
+			{ text = "Version " .. ns.version, switches = {}, last = true, sub = ns.keptAside and ns.AsideText() or "A small window says when there is a new one, and how to get it." },
 			{ buttons = { { text = "Check that it's working", click = function() ns.StartCheck() end } }, text = "Tests the addon and tells you what's left to do." },
 			{ buttons = { { text = "Show the first steps", click = function()
 				settings.welcomed = nil
@@ -2515,7 +2604,7 @@ function RefreshSidebar()
 		skin.Paint(button.label, on and C.text or C.dim)
 		skin.Paint(button.icon, on and C.text or C.dim)
 		button.count:SetText(counts[key] or "")
-		button.dot:SetShown(key == "friends" and next(ns.db.requests) ~= nil or key == "settings" and ns.NewVersion() ~= nil)
+		button.dot:SetShown(key == "friends" and next(ns.db.requests) ~= nil or key == "settings" and ns.NewVersion() ~= nil and not ns.db.update.skipped)
 		if button.dot:IsShown() then
 			button.count:SetText("")
 		end

@@ -11,10 +11,16 @@ module.exports = world => {
       NS.OpenWindow("settings")
       return lines(CharacterSheetsWindow.pages.settings.list)
     end
+    function popup()
+      local w = CharacterSheetsUpdate
+      return w and w:IsShown() and w.title:GetText() .. "|" .. w.text:GetText() .. "|" .. w.how:GetText() or nil
+    end
+    function press(button) CharacterSheetsUpdate[button].scripts.OnClick(CharacterSheetsUpdate[button]) end
     NS.AddFriend("Pip Oakhollow") ${share}`);
   B(`NS.Print = function() end NS.AddFriend("Mira Vale") ${share}`);
   settle();
-  A(`check("told once", NS.NewVersion() == "0.14.0" and #said == 1 and said[1] == "Version 0.14.0 is out, and you have 0.13.0. Get it from wow-character-sheets.pixelhumble.com, close WoW completely and put it in. Starting the game loads it, and your next /reload or logout saves your characters with it.")
+  A(`check("a small window says so", NS.NewVersion() == "0.14.0" and #said == 0 and popup() == "New version 0.14.0, please update|Your Character Sheets addon is still version 0.13.0.|Get it from our website, close WoW completely and put it in.")
+    check("with the link", CharacterSheetsUpdate.copy:IsShown())
     check("in the settings, with the address", settings():find("Version 0.14.0 is out", 1, true) and CharacterSheetsWindow.nav.settings.dot:IsShown())
     local function hear(version) Fire("CHAT_MSG_ADDON", "CharacterSheets", "V:" .. version, "WHISPER", "Pip Oakhollow") RunTimers() end
     for _, version in ipairs({ "0.14.0", "0.13.5", "0.12.0", "99.0.0", "0.9999.0", "0.15", "0.15.0 at evil.example", "|cffff00000.15.0" }) do hear(version) end
@@ -25,36 +31,61 @@ module.exports = world => {
     for _, text in ipairs({ "", "0.13", "0.20.0", "never" }) do need(text) end
     check("only a full close is sure to work", NS.HowToUpdate():find("close WoW completely", 1, true))
     need("0.13.0")
-    check("unless a reload is enough", settings():find("Then type /reload twice: the first loads the new version, the second saves", 1, true) and not settings():find("completely", 1, true))
+    check("unless a reload is enough", settings():find("Then type /reload twice: the first loads the new version, the second saves", 1, true) and popup():find("put it in. Then type /reload twice.", 1, true) and not settings():find("completely", 1, true))
     need("0.13.1")
     check("someone further behind has to close", NS.HowToUpdate():find("close WoW completely", 1, true))
-    check("nothing else counts", NS.NewVersion() == "0.14.0" and #said == 1)
+    check("nothing else counts", NS.NewVersion() == "0.14.0" and #said == 0)
+    Fire("PLAYER_REGEN_DISABLED")
+    check("a fight closes it", not popup() and not NS.db.update.later)
+    Fire("PLAYER_REGEN_ENABLED")
+    check("and it comes back", popup())
+    NS.Pick({ title = "", text = "", rows = {}, label = function() return "" end, done = function() end })
+    check("one question at a time", not popup() and not NS.db.update.later)
+    CharacterSheetsPicker:Hide()
+    check("then this one again", popup())
+    press("later")
+    check("later", not popup() and NS.db.update.later == ServerTime + 4 * 3600)
     NS.CheckVersion() RunTimers()
-    check("not again at the next login", #said == 1)
+    check("not at a login soon after", not popup() and #HoursAway > 0 and CharacterSheetsWindow.nav.settings.dot:IsShown())
+    ServerTime = ServerTime + 4 * 3600 + 1
+    HoursAway[1]()
+    check("but after a few hours", popup())
+    CharacterSheetsUpdate:Hide()
+    check("Escape means later", NS.db.update.later == ServerTime + 4 * 3600)
+    ServerTime = ServerTime + 5 * 3600
+    NS.CheckVersion() RunTimers()
+    press("skip")
+    check("skipped", not popup() and not CharacterSheetsWindow.nav.settings.dot:IsShown() and settings():find("Version 0.14.0 is out", 1, true))
+    ServerTime = ServerTime + 9 * 3600
+    NS.CheckVersion() hear("0.14.0")
+    check("never again for this one", not popup())
     Game.combat = true
     hear("0.15.0")
-    check("quiet in a fight", #said == 1)
+    check("quiet in a fight", not popup())
     Game.combat = false
     Fire("PLAYER_REGEN_ENABLED")
-    check("the next version is news", #said == 2 and NS.NewVersion() == "0.15.0")
+    check("the next version is news", popup():find("0.15.0", 1, true) and NS.NewVersion() == "0.15.0")
     NS.shared = { sources = {}, sheets = {}, app = { addon = "0.15.0", manual = false } }
     check("with the app", settings():find("Close WoW completely, and the Character Sheets app puts it in.", 1, true) and not settings():find("Get it from", 1, true))
+    CharacterSheetsUpdate:Hide() NS.db.update.later = nil NS.CheckVersion() RunTimers()
+    check("the window too", popup():find("Close WoW completely, then open the Character Sheets app. It installs the update for you.", 1, true) and not CharacterSheetsUpdate.copy:IsShown())
     NS.shared.app.manual = true
+    check("or by hand", NS.HowToUpdateShort() == "Close WoW completely, then press Check now in the Character Sheets app's settings.")
     check("with the app, by hand", settings():find("press Check now", 1, true))
     NS.version = "0.15.0" NS.CheckVersion() RunTimers()
-    check("gone once it's there", NS.NewVersion() == nil and not settings():find("is out", 1, true) and not CharacterSheetsWindow.nav.settings.dot:IsShown() and #said == 2)
+    check("gone once it's there", NS.NewVersion() == nil and not settings():find("is out", 1, true) and not CharacterSheetsWindow.nav.settings.dot:IsShown() and not popup())
     NS.shared.app.addon = "0.16.0" NS.CheckVersion() RunTimers()
-    check("the app knows of one", #said == 3 and NS.NewVersion() == "0.16.0")
+    check("the app knows of one", popup() and NS.NewVersion() == "0.16.0")
     check("until the app says how, a full close", NS.HowToUpdate():find("completely", 1, true))
     NS.shared.app.close, NS.shared.app.manual = false, nil NS.CheckVersion()
-    check("the app puts it in while playing", settings():find("puts it in while you play. Then type /reload twice", 1, true) and #said == 3)
+    check("the app puts it in while playing", settings():find("puts it in while you play. Then type /reload twice", 1, true) and popup():find("|Open the Character Sheets app. It installs the update for you. Then type /reload twice.", 1, true))
     NS.db.update = nil
     Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:2:x:y", "WHISPER", "Some Stranger") RunTimers()
     check("strangers can't", NS.NewVersion() == nil)
     local before = NS.db.friends[1].characters
     Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:2:x:y", "WHISPER", "Pip Oakhollow") RunTimers()
     Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:2:x:y", "WHISPER", "Pip Oakhollow") RunTimers()
-    check("too new to read", #said == 4 and said[4]:find("^A newer version is out") and NS.db.friends[1].characters == before)
+    check("too new to read", popup():find("^New version out, please update") and #said == 0 and NS.db.friends[1].characters == before)
     NS.version = "0.16.0" NS.shared.app.addon = "0.16.0" NS.CheckVersion()
     check("and gone after updating", NS.NewVersion() == nil)
     -- The start after an update: once in the chat, and in the settings until it's saved.

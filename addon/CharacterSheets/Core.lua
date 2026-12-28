@@ -1,7 +1,7 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.20.0"
+ns.version = "0.21.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
@@ -203,7 +203,8 @@ function handlers.PLAYER_ENTERING_WORLD()
 	end
 end
 
-function handlers.PLAYER_REGEN_ENABLED() ns.TellAfterFight() end
+function handlers.PLAYER_REGEN_DISABLED() ns.HoldUpdate() end
+function handlers.PLAYER_REGEN_ENABLED() ns.TellAgain() end
 function handlers.PLAYER_LEVEL_UP() ns.Queue("character", 1) end
 function handlers.PLAYER_MONEY() ns.Queue("character", 0.1) end
 function handlers.PLAYER_GUILD_UPDATE() ns.Queue("character", 1) end

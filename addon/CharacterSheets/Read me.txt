@@ -8,7 +8,7 @@ INSTALL
 4. Restart the game.
 
 UPDATE
-- A message in the chat says when there is a new version, and whether to close the game first.
+- A small window in the game says when there is a new version, and whether to close the game first.
 - Put the new folder over the old one. If it only needs a /reload, type it twice: the first loads the new version, the second saves your characters with it.
 - If it needs a full close, starting the game loads it, and your next /reload or logout saves.
 

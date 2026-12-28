@@ -14,6 +14,11 @@ The app, the addon and the sheets each have their own version. Write what change
 
 
 
+## Addon 0.21.0 (2026-12-28)
+
+- New: a small window says when a newer version is out and how to get it, never in a fight. "Remind me later" brings it back after a few hours, "Skip this version" doesn't.
+- Fix: the settings show all of the update's instructions, which were cut off at the end.
+
 ## Sheet 16 (2026-12-28)
 
 - New: the Overview and the Armory say when each character was last saved, in UTC.

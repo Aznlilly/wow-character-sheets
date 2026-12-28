@@ -1,4 +1,4 @@
--- Update: says so once when there is a newer version of this addon. An addon can't
+-- Update: says so when there is a newer version of this addon. An addon can't
 -- look that up, so it hears it from the companion app, or from the addon of someone
 -- the person already shares with. What another player's addon says is only a claim:
 -- all it can ever do is show this notice, whose words and address are written here.
@@ -50,12 +50,41 @@ function ns.HowToSave()
 	return "Type /reload once more, or log out, to save your characters with it." .. (ns.shared and " The app and your sheets get what's new after that." or "")
 end
 
+-- The same for the small window, which has no room for the reasons.
+function ns.HowToUpdateShort()
+	local app = ns.shared and (ns.shared.app or {})
+	local close = ns.db.update == nil or ns.db.update.close ~= false
+	if not app then
+		return close and "Get it from our website, close WoW completely and put it in." or "Get it from our website and put it in. Then type /reload twice."
+	end
+	-- Opening the app makes it look for new versions right away.
+	local open = app.manual and "press Check now in the Character Sheets app's settings." or "open the Character Sheets app. It installs the update for you."
+	return close and "Close WoW completely, then " .. open or open:gsub("^%l", string.upper) .. " Then type /reload twice."
+end
+
+local LATER = 4 * 3600 -- how long "Remind me later" is
+
+function ns.UpdateLater()
+	if ns.db.update then
+		ns.db.update.later = GetServerTime() + LATER
+	end
+end
+
+-- Not again for this version. The settings still show it.
+function ns.SkipUpdate()
+	if ns.db.update then
+		ns.db.update.skipped = true
+		ns.RefreshWindow()
+	end
+end
+
 local waiting = false
 local function Tell()
 	waiting = false
 	local update = ns.db.update
 	local loaded = ns.justUpdated and not ns.toldUpdated
-	if not loaded and (not update or update.told) then
+	local ask = update and not update.skipped
+	if not loaded and not ask then
 		return
 	elseif InCombatLockdown() then
 		waiting = true -- until the fight is over
@@ -65,14 +94,25 @@ local function Tell()
 		ns.toldUpdated = true
 		ns.Print(("Version %s is loaded. "):format(ns.version) .. ns.HowToSave())
 	end
-	if not update or update.told then
+	if not ask then
 		return
 	end
-	update.told = true
-	ns.Print((update.version and ("Version %s is out, and you have %s. "):format(update.version, ns.version) or "A newer version is out. ") .. ns.HowToUpdate())
+	local wait = (update.later or 0) - GetServerTime()
+	if wait > 0 and wait <= LATER then
+		C_Timer.After(wait + 1, Tell)
+	elseif not ns.ShowUpdate() then
+		waiting = true -- until the other question is answered
+	end
 end
 
-function ns.TellAfterFight()
+-- A fight or another question closes the window. It comes back afterwards.
+function ns.HoldUpdate()
+	if ns.HideUpdate() then
+		waiting = true
+	end
+end
+
+function ns.TellAgain()
 	if waiting then
 		Tell()
 	end
@@ -85,6 +125,7 @@ function ns.SawClose(version, close)
 		update.close = close
 		if ns.RefreshWindow then
 			ns.RefreshWindow()
+			ns.RefreshUpdate()
 		end
 	end
 end
@@ -102,8 +143,10 @@ function ns.SawVersion(version)
 	if version and not IsNewer(version, known and known.version or ns.version) or not version and known then
 		return
 	end
-	-- "seenBy" is the version that is too old. Kept, so a new login doesn't tell it again.
-	ns.db.update = { version = version, seenBy = ns.version, told = known and not known.version and known.told or nil }
+	-- "seenBy" is the version that is too old. Whoever said "later" gets that time, also
+	-- when yet another version comes out. Skipping is for one version only, which may
+	-- have been heard of before its number was known.
+	ns.db.update = { version = version, seenBy = ns.version, later = known and known.later, skipped = known and not known.version and known.skipped or nil }
 	C_Timer.After(3, Tell)
 	if ns.RefreshWindow then
 		ns.RefreshWindow()
@@ -115,13 +158,14 @@ function ns.CheckVersion()
 	local update = ns.db.update
 	if update and (update.version and not IsNewer(update.version, ns.version) or not update.version and update.seenBy ~= ns.version) then
 		ns.db.update = nil
+		ns.HoldUpdate()
 	end
 	local app = ns.shared and ns.shared.app
 	if app and app.addon then
 		ns.SawVersion(app.addon)
 		ns.SawClose(app.addon, app.close ~= false)
 	end
-	if ns.justUpdated or ns.db.update and not ns.db.update.told then
+	if ns.justUpdated or ns.db.update and not ns.db.update.skipped then
 		C_Timer.After(10, Tell)
 	end
 end

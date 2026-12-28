@@ -91,12 +91,13 @@ function Region:SetText(t)
 	if self.kind == "EditBox" and self.scripts.OnTextChanged then self.scripts.OnTextChanged(self) end
 end
 function Region:IsShown() return self.shown end
-function Region:Hide() self.shown = false end
+function Region:Hide() self:SetShown(false) end
 function Region:SetShown(v)
 	assert(type(v) == "boolean", "SetShown needs a boolean")
 	local changed = v ~= self.shown
 	self.shown = v
-	if v and changed and self.scripts.OnShow then self.scripts.OnShow(self) end
+	local script = self.scripts[v and "OnShow" or "OnHide"]
+	if changed and script then script(self) end
 end
 function Region:Show() self:SetShown(true) end
 Listeners = {}
@@ -144,7 +145,10 @@ Settings = {
 }
 Now, Order = 0, 0
 function GetTime() return Now end
+-- What is hours away only runs when a test says so.
+HoursAway = {}
 C_Timer = { After = function(delay, fn)
+	if delay >= 3600 then HoursAway[#HoursAway + 1] = fn return end
 	Order = Order + 1
 	table.insert(Game.timers, { at = Now + delay + Order / 1e6, fn = fn })
 end }
