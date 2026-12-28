@@ -27,8 +27,8 @@ function ns.NewVersion()
 	return update and (update.version or "") or nil
 end
 
-local THEN_RELOAD = " type /reload twice: the first loads the new version, the second saves your characters with it."
-local THEN_START = " Starting the game loads it, and your next /reload or logout saves your characters with it."
+local THEN_RELOAD = " type `/reload` twice: the first loads the new version, the second saves your characters with it."
+local THEN_START = " Starting the game loads it, and your next `/reload` or logout saves your characters with it."
 
 -- Whether the jump from the version that is running needs WoW to be restarted, or nil
 -- when nobody said. Every version states the last one that did, so one of those anywhere
@@ -63,7 +63,7 @@ end
 
 -- After an update, until the data is saved by the new version.
 function ns.HowToSave()
-	return "Type /reload once more, or log out, to save your characters with it." .. (ns.shared and " The app and your sheets get what's new after that." or "")
+	return "Type `/reload` once more, or log out, to save your characters with it." .. (ns.shared and " The app and your sheets get what's new after that." or "")
 end
 
 -- The same for the small window, which has no room for the reasons.
@@ -75,7 +75,7 @@ function ns.HowToUpdateShort()
 	local get = not app and "put in the new version from our website" or app.manual and "press Check now in the Character Sheets app's settings"
 		or "open the Character Sheets app, which installs it"
 	if needs == false then
-		return "No restart needed", get:gsub("^%l", string.upper) .. ". Then type /reload twice."
+		return "No restart needed", get:gsub("^%l", string.upper) .. ". Then type `/reload` twice."
 	end
 	return needs and "WoW needs a restart" or "Restart WoW to be safe", "Close WoW completely, " .. get .. ", and start WoW again."
 end

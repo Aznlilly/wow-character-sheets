@@ -2,7 +2,7 @@
 local _, ns = ...
 
 -- This is the last file in the .toc. See Upgraded in Core.lua.
-ns.lastFile = "0.23.0"
+ns.lastFile = "0.24.0"
 
 local ICON = "Interface\\AddOns\\CharacterSheets\\Media\\logo.tga"
 local button
@@ -31,7 +31,7 @@ end
 
 -- For messages that tell someone what to do next.
 function ns.HowToOpen()
-	return ns.db.settings.hideMinimap and "Type /sheets" or "Click the gold card on the minimap"
+	return ns.db.settings.hideMinimap and "Type `/sheets`" or "Click the gold card on the minimap"
 end
 
 function ns.CreateMinimapButton()

@@ -68,6 +68,72 @@ function skin.SetIcon(picture, name)
 	picture:SetTexture(MEDIA .. "icon-" .. name .. ".tga")
 end
 
+-- Chat commands are written `/reload` in this addon's texts. They get a small box
+-- behind them, like code, and stay in one piece at the end of a line. For that the lines
+-- are broken here instead of by the game, which also breaks them after the slash.
+-- width: how wide a line may get, or nil when there is only one line.
+local rulers = {}
+function skin.SetProse(text, font, words, width)
+	local chips = text.chips or {}
+	text.chips = chips
+	for _, chip in ipairs(chips) do
+		chip.wide:Hide()
+		chip.tall:Hide()
+	end
+	if not words:find("`", 1, true) then
+		text:SetText(words)
+		return
+	end
+	local ruler = rulers[font] or skin.Text(UIParent, font)
+	rulers[font] = ruler
+	ruler:Hide()
+	ruler:SetSpacing(text:GetSpacing())
+	local function Width(part)
+		ruler:SetText(part)
+		return ruler:GetStringWidth()
+	end
+	ruler:SetText("X")
+	local height = ruler:GetStringHeight()
+	ruler:SetText("X\nX")
+	local pitch = ruler:GetStringHeight() - height
+
+	local lines, codes = { "" }, {}
+	for word in words:gmatch("%S+") do
+		-- A command has a space of its own on both sides, as room for the box.
+		local code = word:match("`(.-)`")
+		word = word:gsub("`(.-)`", " %1 ")
+		local line = lines[#lines]
+		local longer = line == "" and word or line .. " " .. word
+		if width and line ~= "" and Width(longer) > width then
+			longer = word
+			lines[#lines + 1] = word
+		end
+		lines[#lines] = longer
+		if code then
+			local size = Width(code)
+			codes[#codes + 1] = { line = #lines, size = size, left = Width(longer:sub(1, #longer - #word) .. word:match("^(.-" .. code:gsub("%p", "%%%0") .. ")")) - size }
+		end
+	end
+	text:SetText((table.concat(lines, "\n"):gsub(" (/%a+) ", " |cfff1efe9%1|r ")))
+	for index, code in ipairs(codes) do
+		local chip = chips[index]
+		if not chip then
+			-- Two plain boxes, one a little wider and one a little taller, make soft corners.
+			chip = { wide = text:GetParent():CreateTexture(nil, "ARTWORK"), tall = text:GetParent():CreateTexture(nil, "ARTWORK") }
+			chip.wide:SetColorTexture(unpack(COLORS.hover))
+			chip.tall:SetColorTexture(unpack(COLORS.hover))
+			chips[index] = chip
+		end
+		local top = -(code.line - 1) * pitch - height / 2
+		for box, more in pairs({ [chip.wide] = 0, [chip.tall] = 1 }) do
+			box:ClearAllPoints()
+			box:SetPoint("LEFT", text, "TOPLEFT", code.left - 4 + more, top)
+			box:SetSize(code.size + 8 - 2 * more, height + 2 + 2 * more)
+			box:Show()
+		end
+	end
+end
+
 -- A rounded box behind everything in a frame.
 function skin.Box(parent, color, file, layer)
 	local box = parent:CreateTexture(nil, layer or "BACKGROUND")
@@ -357,7 +423,7 @@ kinds.note = {
 		f.text:SetPoint("TOPRIGHT", -6, -6)
 	end,
 	draw = function(f, line)
-		f.text:SetText(line.note)
+		skin.SetProse(f.text, "small", line.note, (line.width or 400) - 14)
 		skin.Paint(f.text, COLORS[line.tone or "dim"])
 	end,
 }
@@ -790,7 +856,7 @@ local CARD_TOP, FACT, SAVED, LEVEL = 62, 18, 22, 39
 local function CardHeight(line)
 	local most, saved, level = 0, false, false
 	for _, card in ipairs(line.cards) do
-		most, saved, level = math.max(most, #card.facts), saved or card.saved ~= nil, level or card.level ~= nil
+		most, saved, level = math.max(most, #card.facts), saved or card.saved ~= nil or card.online, level or card.level ~= nil
 	end
 	return CARD_TOP + (level and LEVEL or 0) + (most > 0 and most * FACT + 8 or 0) + (saved and SAVED or 0), level
 end
@@ -804,6 +870,12 @@ kinds.cards = {
 			local card = CreateFrame("Button", nil, f)
 			card:SetPoint("TOPLEFT", (index - 1) * (width + 10), 0)
 			card.back, card.tint = skin.Box(card, "panel"), skin.Box(card, "text", nil, "BORDER")
+			-- Around whoever is being played right now.
+			card.edge = skin.Box(card, "good", "outline", "ARTWORK")
+			card.dot, card.online = skin.Picture(card, "dot", 8, "good"), skin.Text(card, "small", "good")
+			card.online:SetPoint("BOTTOMRIGHT", -12, 10)
+			card.online:SetText("Online")
+			card.dot:SetPoint("RIGHT", card.online, "LEFT", -5, 0)
 			card.crest = skin.CreateCrest(card, 38)
 			card.crest:SetPoint("TOPLEFT", 12, -12)
 			card.name, card.about = skin.Text(card, "heading"), skin.Text(card, "small", "dim")
@@ -813,7 +885,6 @@ kinds.cards = {
 			card.about:SetPoint("TOPRIGHT", -10, -33)
 			card.saved = skin.Text(card, "small", "faint")
 			card.saved:SetPoint("BOTTOMLEFT", 12, 10)
-			card.saved:SetPoint("BOTTOMRIGHT", -12, 10)
 			card.meter = skin.CreateMeter(card)
 			card.meter:SetPoint("TOPLEFT", 12, -CARD_TOP)
 			card.meter:SetPoint("TOPRIGHT", -12, -CARD_TOP)
@@ -845,6 +916,10 @@ kinds.cards = {
 			card.name:SetText(content.text)
 			skin.Paint(card.name, content.color)
 			card.about:SetText(content.sub)
+			card.edge:SetShown(content.online == true)
+			card.dot:SetShown(content.online == true)
+			card.online:SetShown(content.online == true)
+			card.saved:SetPoint("BOTTOMRIGHT", content.online and -74 or -12, 10)
 			card.saved:SetText(content.saved or "")
 			Reuse(card.facts, #content.facts, function(at)
 				local fact = CreateFrame("Frame", nil, card)
@@ -901,15 +976,27 @@ kinds.switches = {
 		f.icon = skin.Picture(f, "icon-gear", 16, "dim")
 		f.icon:SetPoint("LEFT", 4, 0)
 		f.text, f.sub = skin.Text(f, "bold"), skin.Text(f, "small", "dim")
+		f.enter = function()
+			if f.tip then
+				GameTooltip:SetOwner(f, "ANCHOR_TOPLEFT")
+				GameTooltip:SetText(f.tip, 1, 1, 1, 1, true)
+				GameTooltip:Show()
+			end
+		end
+		f.leave = function() GameTooltip:Hide() end
+		f:SetScript("OnEnter", f.enter)
+		f:SetScript("OnLeave", f.leave)
 	end,
 	draw = function(f, line)
+		f.tip = line.tip
+		f:EnableMouse(line.tip ~= nil)
 		f.icon:SetShown(line.icon ~= nil)
 		if line.icon then
 			skin.SetIcon(f.icon, line.icon)
 		end
 		local left, right = line.icon and 32 or 2, #line.switches * (#line.switches > 1 and SWITCH_COLUMN or 60)
 		f.text:SetText(line.text)
-		f.sub:SetText(line.sub or "")
+		skin.SetProse(f.sub, "small", line.sub or "")
 		f.text:ClearAllPoints()
 		f.text:SetPoint("LEFT", left, line.sub and 8 or 0)
 		f.sub:SetPoint("LEFT", left, -9)
@@ -924,6 +1011,8 @@ kinds.switches = {
 				switch:SetPoint("RIGHT", #line.switches == 1 and -4 or -(#line.switches - index) * SWITCH_COLUMN - (SWITCH_COLUMN - 38) / 2, 0)
 				PaintSwitch(switch, content.on, content.enabled ~= false)
 				switch:SetScript("OnClick", function() content.set(not content.on) end)
+				switch:SetScript("OnEnter", f.enter)
+				switch:SetScript("OnLeave", f.leave)
 			end
 		end
 	end,
@@ -1033,7 +1122,7 @@ kinds.buttons = {
 			button:Show()
 			x = x + button:GetWidth() + 8
 		end
-		f.text:SetText(line.text or "")
+		skin.SetProse(f.text, "small", line.text or "")
 		f.text:ClearAllPoints()
 		f.text:SetPoint("LEFT", x + 6, 0)
 		f.text:SetPoint("RIGHT", -4, 0)

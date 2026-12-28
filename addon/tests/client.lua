@@ -59,6 +59,9 @@ function Region:ClearAllPoints() self.points = {} end
 function Region:SetWidth(w) self.width = w end
 function Region:SetHeight(h) self.height = h end
 function Region:SetSize(w, h) self.width, self.height = w, h end
+function Region:GetStringHeight() return 14 * (1 + select(2, tostring(self:GetText() or ""):gsub("\n", ""))) end
+function Region:GetSpacing() return 0 end
+function Region:GetParent() return self.parent or UIParent end
 function Region:GetStringWidth() return #(self:GetText() or "") * 7 end
 function Region:GetFrameLevel() return 1 end
 function Region:HasFocus() return false end
@@ -192,12 +195,15 @@ C_EncodingUtil = {
 }
 
 SECRET = {}
+function wipe(t) for k in pairs(t) do t[k] = nil end return t end
 function issecretvalue(v) return v == SECRET end
 Players = {} -- who the game knows: [guid] = { name, own, tag, friend }
 function GetPlayerInfoByGUID(guid) local p = Players[guid]; if p then return "Mage", "MAGE", "Gnome", "Gnome", 3, p.name, "" end end
 C_AccountInfo = { IsGUIDRelatedToLocalAccount = function(guid) return Players[guid] ~= nil and Players[guid].own == true end }
 C_BattleNet = { GetAccountInfoByGUID = function(guid) local p = Players[guid]; return p and p.tag and { battleTag = p.tag, isFriend = p.friend == true } or nil end }
-function BNGetInfo() return 1, "Me#1" end
+function BNGetInfo() return 1, "Me#1", nil, "", false, false, false, Game.hidden or false end
+function BNConnected() return Game.bnet ~= false end
+function BNFeaturesEnabled() return true end
 function UnitGUID() return Game.guid end
 function UnitName() return Game.first, Game.last end
 function UnitClass() return "Mage", "MAGE", 8 end

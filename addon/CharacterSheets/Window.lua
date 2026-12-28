@@ -892,7 +892,7 @@ function pages.characters(parent)
 				end
 				cards[index] = {
 					crest = entry.char, text = ns.FullName(entry.char), color = skin.ClassColor(entry.char), sub = About(entry.char),
-					facts = facts, level = Level(entry), saved = (entry.saved or 0) > 0 and "Saved " .. ns.Clock(entry.saved) or nil, click = function() OpenCharacter(entry) end,
+					facts = facts, level = Level(entry), online = ns.IsPlaying(entry), saved = (entry.saved or 0) > 0 and "Saved " .. ns.Clock(entry.saved) or nil, click = function() OpenCharacter(entry) end,
 				}
 			end
 			InRows(lines, cards, skin.CARDS, "cards")
@@ -1116,7 +1116,7 @@ function pages.character(parent)
 		skin.Paint(name, color)
 		local fresh = ""
 		if entry.friend and ns.IsConnected(entry.friend) then
-			fresh = ". " .. skin.Colored("Live", C.good) .. " from " .. (entry.mine and entry.account or entry.person)
+			fresh = ". " .. skin.Colored("Live", C.good) .. " from " .. (entry.mine and entry.account or entry.person) .. (ns.IsPlaying(entry) and ", playing now" or "")
 		elseif entry.mine and entry.at then
 			fresh = ". Updated " .. ns.Ago(entry.at)
 		elseif not entry.mine then
@@ -1701,6 +1701,9 @@ local function Changes(draft)
 	if (draft.choice.accountNames or false) ~= (friend.choice.accountNames or false) then
 		texts[#texts + 1] = draft.choice.accountNames and "Shows WoW account names." or "Hides WoW account names."
 	end
+	if ns.SharesHidden(draft) ~= ns.SharesHidden(friend) then
+		texts[#texts + 1] = ns.SharesHidden(draft) and "Keeps sharing while you appear offline." or "Shares nothing while you appear offline."
+	end
 	return #texts > 0 and table.concat(texts, " ") or "They keep seeing the same."
 end
 
@@ -1786,6 +1789,14 @@ local function WhoLines(lines, draft, accounts)
 			ns.MarkSeen(choice)
 		end
 		choice.auto = on or nil
+		Chosen()
+	end } } }
+end
+
+local function HiddenLine(lines, draft, own)
+	lines[#lines + 1] = { heading = "When you appear offline" }
+	lines[#lines + 1] = { text = own and "Keep this account in sync" or "Keep sharing with them", tip = not own and "They still see you as offline, but may notice that something is new." or nil, last = true, switches = { { on = ns.SharesHidden(draft), set = function(on)
+		ns.ShareHidden(draft, on)
 		Chosen()
 	end } } }
 end
@@ -2098,6 +2109,9 @@ function pages.friends(parent)
 				end,
 			}
 		end
+		if ns.IsHidden() and #ordered > 0 then
+			table.insert(lines, 1, { note = "You appear offline. Only those you chose for it still get your changes." })
+		end
 		if #ordered == 0 then
 			lines[#lines + 1] = { note = "Nobody by that name." }
 		end
@@ -2162,6 +2176,7 @@ function pages.friends(parent)
 			lines[#lines + 1] = { note = "These two accounts share everything with each other. Both count as yours in lists, gold and searches." }
 			lines[#lines + 1] = { note = "Your friends don't see that you have this account, unless you turn it on for them." }
 			lines[#lines + 1] = { note = "They catch up whenever both are online at the same time." }
+			HiddenLine(lines, friend, true)
 			skin.Fill(choices, lines, openFriend)
 			return
 		elseif own then
@@ -2191,6 +2206,7 @@ function pages.friends(parent)
 			WhoLines(lines, friend, accounts)
 			WhatLines(lines, friend.choice, accounts)
 		end
+		HiddenLine(lines, friend)
 		local others = {}
 		for _, other in ipairs(friends) do
 			if other ~= openFriend and other ~= newFriend and other.kind ~= "own" then
@@ -2372,7 +2388,7 @@ local function DrawUpdate()
 	local needs, how = ns.HowToUpdateShort()
 	update.needs:SetText(needs)
 	skin.Paint(update.needs, needs == "No restart needed" and C.good or C.warn)
-	update.how:SetText(how)
+	skin.SetProse(update.how, "small", how, 344)
 	-- Without the app, the address is what they need. With it, there is nothing to press here.
 	update.copy:SetShown(not ns.shared)
 	update.later:ClearAllPoints()
@@ -2405,7 +2421,8 @@ function ns.ShowUpdate()
 		update.needs = skin.Text(update, "bold")
 		update.needs:SetPoint("TOPLEFT", 74, -66)
 		update.how:SetPoint("TOPLEFT", 74, -86)
-		update.how:SetSize(350, 32)
+		update.how:SetSize(350, 36)
+		update.how:SetSpacing(4)
 		update.how:SetWordWrap(true)
 		update.how:SetJustifyV("TOP")
 		update.copy = skin.Button(update, "Copy the link", "main", function()
@@ -2591,14 +2608,14 @@ function pages.settings(parent)
 				lines[1] = { heading = "Update" }
 			end
 			lines[#lines + 1] = { text = ns.justUpdated and "Version " .. ns.version .. " is loaded" or "One more step", switches = {}, last = true, sub = ns.justUpdated and ns.HowToSave() or ns.AsideText() }
-			lines[#lines + 1] = { buttons = { { text = ns.justUpdated and "Save now" or "Reload now", click = function() ReloadUI() end } }, text = "The same as typing /reload." }
+			lines[#lines + 1] = { buttons = { { text = ns.justUpdated and "Save now" or "Reload now", click = function() ReloadUI() end } }, text = "The same as typing `/reload`." }
 		end
 		for _, line in ipairs({
 			{ heading = "Who this window shows" },
 			switch("My other WoW accounts", "The ones you share with on the Sharing page" .. (ns.shared and ", and those from the companion app" or ""), "hideAccounts", true),
 			switch("My friends", ns.shared and "From sharing in the game, and from their sheets" or "The ones you share with on the Sharing page", "hideFriends", true, true),
 			{ heading = "On your screen" },
-			switch("Minimap button", "If you hide it, type /sheets in the chat to open this window.", "hideMinimap", true),
+			switch("Minimap button", "If you hide it, type `/sheets` in the chat to open this window.", "hideMinimap", true),
 			switch("Lock this window", "Keeps it from being dragged.", "locked", false, true),
 			{ buttons = { { text = "Move the window to the middle", click = function()
 				settings.position = nil

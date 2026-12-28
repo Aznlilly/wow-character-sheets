@@ -1,7 +1,7 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.23.0"
+ns.version = "0.24.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
@@ -15,7 +15,8 @@ ns.upgrades = {}
 ns.errors = {}
 
 function ns.Print(msg)
-	print("|cff7fd4ffCharacter Sheets|r: " .. msg)
+	-- Commands are written `/reload`. "|W" keeps them in one piece at the end of a line.
+	print("|cff7fd4ffCharacter Sheets|r: " .. msg:gsub("`(/%a+)`", "|W|cffffd200%1|r|w"))
 end
 
 -- The game hides some values from addons in combat. Never save or compare those.
@@ -102,7 +103,7 @@ end
 -- Why the saved data isn't in use.
 function ns.AsideText()
 	if ns.keptAside == "mixed" then
-		return "This addon was being updated just as the game loaded it. Type /reload to finish."
+		return "This addon was being updated just as the game loaded it. Type `/reload` to finish."
 	end
 	return ns.keptAside == "newer" and "Your characters were saved by a newer version of this addon. Update it to see them."
 		or "Your saved characters couldn't be brought up to date with this version of the addon."

@@ -10,8 +10,17 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Addon
 
 
+
+
 ### Sheet
 
+
+## Addon 0.24.0 (2026-12-28)
+
+- New: the character someone is playing right now has a green outline on its card.
+- New: nothing is shared while you appear offline on Battle.net, and friends no longer see you as live. For each friend you can choose to keep sharing anyway, without them seeing that you're there. Your own other accounts stay in sync unless you turn that off.
+- Fix: a friend whose game crashed no longer stays live for good.
+- Fix: /reload stands out in the update window and is never split over two lines.
 
 ## Sheet 17 (2026-12-28)
 

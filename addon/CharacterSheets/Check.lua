@@ -52,13 +52,15 @@ function ns.AddonLines()
 	lines[1] = { "Game version", not known and "Some things may not be noticed by themselves" or interface == INTERFACE and "Fits" or "Newer than the addon, which may need an update",
 		known and interface == INTERFACE and "done" or "todo", not known and "missing: " .. table.concat(ns.missingEvents, ", ") or nil }
 	if ns.keptAside then
-		lines[#lines + 1] = { "Saved characters", ns.AsideText(), "error", ns.errors.saved or ("layout " .. tostring(CharacterSheetsDB.schema)) }
+		lines[#lines + 1] = { "Saved characters", (ns.AsideText():gsub("`", "")), "error", ns.errors.saved or ("layout " .. tostring(CharacterSheetsDB.schema)) }
 	end
 	if ns.errors.window then
 		lines[#lines + 1] = { "This window", "Something couldn't be drawn", "error", ns.errors.window }
 	end
 	local test = MESSAGES[messages or "waiting"]
 	lines[#lines + 1] = { "Sharing in the game", test[1], test[2], messagesDetail }
+	local knows = ns.KnowsHidden()
+	lines[#lines + 1] = { "Appear Offline", not knows and "The game doesn't tell addons right now, so sharing goes on" or ns.IsHidden() and "On, so nothing is shared" or "Off", knows and "done" or "todo" }
 	if ns.errors.sync then
 		lines[#lines + 1] = { "Exchange with friends", "A message didn't get through", "error", ns.errors.sync }
 	end

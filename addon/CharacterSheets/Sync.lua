@@ -315,13 +315,70 @@ function ns.Copy(value)
 end
 
 function ns.CopyChoice(from, to)
+	-- Who gets anything while the owner is hidden is decided for each person.
+	local whileHidden = to.choice.whileHidden
 	to.choice, to.sheet = ns.Copy(from.choice), from.sheet or nil
+	to.choice.whileHidden = whileHidden
 	ns.Chose(to)
+end
+
+-- Battle.net's "Appear Offline". Nothing at all is sent then, answers included, because
+-- any of it would tell that someone is there. The exceptions are
+-- the owner's other accounts, and a friend the owner chose for it: they get the changes,
+-- and their addon goes on saying "Offline". While the game can't say, such as during
+-- a Battle.net outage, what it said last still counts.
+local function AppearsOffline()
+	if BNGetInfo and (not BNConnected or BNConnected()) then
+		local hidden = ns.Clean((select(8, BNGetInfo())))
+		if type(hidden) == "boolean" then
+			return hidden
+		end
+	end
+end
+
+function ns.IsHidden()
+	local hidden = AppearsOffline()
+	if hidden ~= nil and ns.db then
+		ns.db.appearsOffline = hidden or nil
+	end
+	return ns.db ~= nil and ns.db.appearsOffline == true
+end
+
+-- Whether someone still gets the changes then.
+function ns.SharesHidden(friend)
+	if ns.IsOwn(friend) then
+		return not friend.choice.aloneHidden
+	end
+	return friend.choice.whileHidden == true
+end
+
+function ns.ShareHidden(friend, on)
+	if ns.IsOwn(friend) then
+		friend.choice.aloneHidden = not on or nil
+	else
+		friend.choice.whileHidden = on or nil
+	end
+end
+
+-- Whether this game says anything about it. The check in the settings tells.
+function ns.KnowsHidden()
+	return AppearsOffline() ~= nil
+end
+
+-- Right after logging in, Battle.net may still be connecting. Better a little late than
+-- telling friends about someone who wanted to stay unseen.
+local arriving = 0
+local function Unsure()
+	return GetTime() < arriving and BNConnected ~= nil and not BNConnected() and (not BNFeaturesEnabled or BNFeaturesEnabled())
 end
 
 -- Being online on a character that isn't shared would give it away, so nothing
 -- at all is sent or answered then.
 local function MayTalk(friend)
+	-- Someone who isn't paired yet would see that it was answered.
+	if Unsure() or ns.IsHidden() and not (friend.linked and ns.SharesHidden(friend)) then
+		return false
+	end
 	local choice, me = ns.Choice(friend), ns.Character()
 	if me and ns.IsOwn(friend) then
 		return true
@@ -711,7 +768,7 @@ end
 local function GoneOffline(friend)
 	local peer = Peer(friend)
 	peer.online, peer.have, peer.incoming, peer.outline = false, nil, nil, nil
-	peer.queue, peer.dirty, peer.total, peer.leaving = {}, false, 0, false
+	peer.queue, peer.dirty, peer.total, peer.leaving, peer.quiet, peer.progress = {}, false, 0, false, nil, nil
 	Changed()
 end
 
@@ -802,6 +859,53 @@ local function CheckLater(friend)
 	end)
 end
 
+-- Those who still have to hear that this player is gone.
+local goodbyes = {}
+local function SayGoodbye()
+	while goodbyes[1] do
+		local result = Send(goodbyes[1], "B:1")
+		if result ~= nil and (result == R.AddonMessageThrottle or result == R.ChannelThrottle or result == R.AddOnMessageLockdown) then
+			C_Timer.After(3, SayGoodbye)
+			return
+		end
+		table.remove(goodbyes, 1)
+	end
+end
+
+-- Whether the player went into hiding or came back.
+local wasHidden
+local function CheckPresence()
+	if not ns.db then
+		return
+	end
+	local hidden, before = ns.IsHidden(), wasHidden
+	wasHidden = hidden
+	if hidden == before or before == nil and not hidden then
+		return
+	end
+	if hidden then
+		wipe(hellos)
+		wipe(guesses)
+	else
+		wipe(goodbyes)
+	end
+	for _, friend in ipairs(ns.db.friends) do
+		local peer = Peer(friend)
+		if hidden then
+			if peer.online and peer.name and not (ns.IsOwn(friend) and MayTalk(friend)) then
+				goodbyes[#goodbyes + 1] = peer.name
+				GoneOffline(friend)
+			end
+		end
+		peer.wait, peer.nextLook = nil, nil
+		if not peer.online or not ns.IsOwn(friend) then
+			ns.Greet(friend)
+		end
+	end
+	SayGoodbye()
+	Changed()
+end
+
 local SMALL = 12
 local nextPeer, guessed, longTurn = 0, false, false
 local function NextHello(list)
@@ -858,6 +962,7 @@ local function NextMessage()
 end
 
 function Pump()
+	CheckPresence()
 	local name, text, done, friend = NextMessage()
 	if not name then
 		return
@@ -1099,6 +1204,7 @@ local function SendVersion(friend)
 	peer.queue[#peer.queue + 1] = "N:talents"
 	peer.queue[#peer.queue + 1] = "N:history"
 	peer.queue[#peer.queue + 1] = "N:experience"
+	peer.queue[#peer.queue + 1] = "N:here"
 	Wake(0.1)
 end
 
@@ -1116,10 +1222,20 @@ end
 
 -- ---- Getting to know each other
 
--- "?" asks and "!" answers. Both carry the secret the other side gave out, which
+-- "?" asks and "!" answers. Whoever is hidden says "q" and "a" instead: the other addon
+-- then exchanges as always and shows them as offline. Older addons pass over those two,
+-- because they would show it. All carry the secret the other side gave out, which
 -- lets a friend's other characters in, and the secret for them to use.
 local function Hello(friend, name, kind, guess)
-	Say(name, ("%s:1:%s:%s"):format(kind, friend.theirSecret or "", friend.mySecret), kind == "?" and friend or nil, guess)
+	Say(name, ("%s:1:%s:%s"):format(kind, friend.theirSecret or "", friend.mySecret), (kind == "?" or kind == "q") and friend or nil, guess)
+end
+
+-- Between the owner's own accounts there is nothing to hide.
+local function Quietly(friend)
+	return ns.IsHidden() and not ns.IsOwn(friend)
+end
+local function Asking(friend)
+	return Quietly(friend) and "q" or "?"
 end
 
 function ns.Greet(friend)
@@ -1129,11 +1245,11 @@ function ns.Greet(friend)
 	local names, me, last = NamesOf(friend), MyName(), friend.last and Key(friend.last)
 	-- The one they played last comes first. An answer calls off the rest.
 	if last and names[last] then
-		Hello(friend, names[last], "?")
+		Hello(friend, names[last], Asking(friend))
 	end
 	for key, name in pairs(names) do
 		if key ~= last and (not me or key ~= Key(me)) then
-			Hello(friend, name, "?", last ~= nil and names[last] ~= nil)
+			Hello(friend, name, Asking(friend), last ~= nil and names[last] ~= nil)
 		end
 	end
 end
@@ -1141,12 +1257,22 @@ end
 -- A friend looks for the characters they know about. One they haven't heard of
 -- yet has to keep looking for them instead, less and less often.
 local LOOK, LONGEST = 180, 900
+-- Someone whose game crashed can't say goodbye. So addons that know "N:here" repeat it,
+-- and whoever stays silent for long isn't shown as online any more.
+local SILENT = 600
 local function LookAgain()
 	local me = ns.Character()
 	for _, friend in ipairs(ns.db and ns.db.friends or {}) do
 		local peer = Peer(friend)
 		if peer.online then
 			peer.wait, peer.nextLook = nil, nil
+			if peer.here and GetTime() - peer.heard > SILENT then
+				GoneOffline(friend)
+				ns.Greet(friend)
+			elseif peer.here and #peer.queue == 0 and MayTalk(friend) then
+				peer.queue[1] = "N:here"
+				Wake(0.1)
+			end
 		elseif me and friend.linked and not (friend.told and friend.told[me.guid]) and GetTime() >= (peer.nextLook or 0) then
 			peer.wait = math.min((peer.wait or LOOK / 2) * 2, LONGEST)
 			-- A little early, because the clock that calls this isn't exact.
@@ -1171,7 +1297,7 @@ local function Heard(text)
 			for _, name in pairs(NamesOf(friend)) do
 				local line = ERR_FRIEND_ONLINE_SS:gsub("|H.-|h", ""):gsub("|h", ""):gsub("%%%d*%$?s", function() return name end)
 				if cameOnline == Squeeze(line) then
-					Hello(friend, name, "?")
+					Hello(friend, name, Asking(friend))
 				end
 			end
 		end
@@ -1788,7 +1914,7 @@ function ns.PassOnFriends(account)
 			local choice = friend.choice
 			list[#list + 1] = {
 				added = friend.added, label = friend.label, last = friend.last, sheet = friend.sheet, changed = friend.changed or 0, linked = friend.linked,
-				mySecret = friend.mySecret, theirSecret = friend.theirSecret, parts = Parts(choice), auto = choice.auto, accountNames = choice.accountNames,
+				mySecret = friend.mySecret, theirSecret = friend.theirSecret, parts = Parts(choice), auto = choice.auto, accountNames = choice.accountNames, whileHidden = choice.whileHidden,
 				skip = Listed(choice.skip), seen = Listed(choice.seen), mine = AsAccount(ns.AccountChoice(choice, "me")), yours = AsAccount(choice.own[key]),
 			}
 		end
@@ -1848,6 +1974,7 @@ local function ReadFriends(account, content)
 				local old, mine, yours = friend.choice, AsAccount(row.mine), AsAccount(row.yours)
 				local choice = Parts(row.parts)
 				choice.auto, choice.accountNames = row.auto == true or nil, row.accountNames == true or nil
+				choice.whileHidden = row.whileHidden == true or nil
 				choice.skip, choice.seen, choice.own, choice.ask = Set(row.skip), Set(row.seen), old.own, old.ask
 				choice.own[key] = mine
 				if yours ~= nil then
@@ -1955,7 +2082,8 @@ local function Greeted(name, kind, secret, theirSecret)
 	end
 	local peer = Peer(friend)
 	-- A new greeting means a new start on their side, also after a crash.
-	peer.name, peer.online = name, true
+	peer.name, peer.online, peer.heard, peer.here = name, true, GetTime(), nil
+	peer.quiet = kind == "q" or kind == "a" or nil
 	peer.have, peer.outline, peer.incoming, peer.queue = nil, nil, nil, {}
 	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds, peer.takesLegacy, peer.takesTalents, peer.takesHistory, peer.takesExperience = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	friend.theirSecret, friend.linked, friend.last = theirSecret, true, name
@@ -1966,8 +2094,8 @@ local function Greeted(name, kind, secret, theirSecret)
 			end
 		end
 	end
-	if kind == "?" then
-		Hello(friend, name, "!")
+	if kind == "?" or kind == "q" then
+		Hello(friend, name, Quietly(friend) and "a" or "!")
 	end
 	SendKind(friend)
 	SendVersion(friend)
@@ -1987,7 +2115,7 @@ local function Received(prefix, text, channel, sender)
 	end
 	-- Forever sends plain full names. Elsewhere a realm can follow.
 	local name = sender:gsub("|", ""):gsub("%-[^%-]*$", "")
-	local kind, secret, theirSecret = text:match("^([?!]):1:(%x*):(%x+)$")
+	local kind, secret, theirSecret = text:match("^([?!qa]):1:(%x*):(%x+)$")
 	if kind then
 		if #theirSecret <= 32 then
 			Greeted(name, kind, secret, theirSecret)
@@ -2008,6 +2136,7 @@ local function Received(prefix, text, channel, sender)
 	for _, friend in ipairs(ns.db.friends) do
 		local peer = Peer(friend)
 		if friend.linked and peer.online and peer.name and Key(peer.name) == Key(name) and MayTalk(friend) then
+			peer.heard = GetTime()
 			if text == "X:1" then
 				Forget(friend)
 				GoneOffline(friend)
@@ -2021,10 +2150,12 @@ local function Received(prefix, text, channel, sender)
 				end)
 			elseif ns.VersionNumber(text:match("^V:(.*)$") or "") then
 				peer.version = text:sub(3)
-				ns.SawVersion(peer.version)
+				if not peer.quiet then
+					ns.SawVersion(peer.version)
+				end
 				Changed()
 			elseif text:find("^N:close=") then
-				if peer.version then
+				if peer.version and not peer.quiet then
 					ns.SawCloseBefore(peer.version, text:sub(9))
 				end
 			elseif text == "C:1" then
@@ -2041,6 +2172,8 @@ local function Received(prefix, text, channel, sender)
 				peer.takesHistory = true
 			elseif text == "N:experience" then
 				peer.takesExperience = true
+			elseif text == "N:here" then
+				peer.here = true
 			elseif text == "P:1" then
 				if not peer.plain then
 					peer.plain = true
@@ -2075,17 +2208,26 @@ end
 
 function ns.FriendStatus(friend)
 	local peer, name = Peer(friend), ns.FriendName(friend)
-	if not ns.IsOwn(friend) and friend.sheet and not ns.Choice(friend) then
+	if ns.IsHidden() then
+		if ns.IsOwn(friend) and MayTalk(friend) then
+			return peer.online and "Connected. You appear offline, but your own accounts stay in sync." or "Offline." .. (friend.at and (" Last update " .. ns.Ago(friend.at) .. ".") or "")
+		elseif not MayTalk(friend) then
+			return "You appear offline, so nothing is sent or received. It goes on once you are online again."
+		elseif not peer.have then
+			return "You appear offline. They get your changes with addon 0.24.0 or newer."
+		end
+		return "You appear offline to them too. They still get your changes."
+	elseif not ns.IsOwn(friend) and friend.sheet and not ns.Choice(friend) then
 		return "The sheet you chose isn't there any more. Nothing is sent until you choose again."
 	elseif not MayTalk(friend) then
 		return "Paused: you don't share the character you're playing now."
-	elseif peer.ahead and not peer.online then
+	elseif peer.ahead and not ns.IsConnected(friend) then
 		return "Their addon is too new for yours. Update yours to share with them."
 	elseif not friend.linked and friend.kind == "own" then
 		return "Waiting. On the other account, add " .. (MyName() or "this character") .. ". Both accounts have to be online."
 	elseif not friend.linked then
 		return "Waiting. " .. name .. " has to add " .. (MyName() or "your character") .. " too, and you both have to be online."
-	elseif not peer.online then
+	elseif not ns.IsConnected(friend) then
 		return "Offline." .. (friend.at and (" Last update " .. ns.Ago(friend.at) .. ".") or "")
 	elseif #peer.queue > 5 then
 		return ("Connected. Sending, %d%% done."):format(math.floor(100 - 100 * #peer.queue / math.max(peer.total or 1, #peer.queue)))
@@ -2104,7 +2246,18 @@ function ns.FriendStatus(friend)
 end
 
 function ns.IsConnected(friend)
-	return Peer(friend).online == true
+	return Peer(friend).online == true and not Peer(friend).quiet
+end
+
+-- Whether a character is the one being played right now. A friend is only online here
+-- while playing someone they share, so this tells nothing about the others.
+function ns.IsPlaying(entry)
+	local me = ns.Character()
+	if me and entry.mine and entry.key == me.guid then
+		return not ns.IsHidden()
+	end
+	local peer = entry.friend and Peer(entry.friend)
+	return peer ~= nil and ns.IsConnected(entry.friend) and peer.name ~= nil and Key(peer.name) == Key(ns.FullName(entry.char))
 end
 
 -- The WoW accounts a choice can be made for, once there is more than one.
@@ -2130,7 +2283,13 @@ end
 -- After a different choice: whoever can't be reached now is caught up later.
 function ns.ChoiceChanged(friend)
 	local peer = Peer(friend)
-	if peer.online then
+	if ns.IsHidden() and not MayTalk(friend) then
+		if peer.online and peer.name then
+			goodbyes[#goodbyes + 1] = peer.name
+			SayGoodbye()
+		end
+		GoneOffline(friend)
+	elseif peer.online then
 		-- Hiding the character being played still has to be passed on, once.
 		peer.leaving = not MayTalk(friend)
 		ns.Push(friend)
@@ -2151,7 +2310,13 @@ frame:SetScript("OnEvent", function(_, event, ...)
 		receiving = false
 	elseif event == "CHAT_MSG_SYSTEM" then
 		Heard((...))
+	elseif event == "BN_INFO_CHANGED" or event == "BN_CONNECTED" or event == "BN_DISCONNECTED" then
+		CheckPresence()
 	elseif event == "PLAYER_LOGOUT" then
+		CheckPresence()
+		for _, name in ipairs(goodbyes) do
+			Send(name, "B:1")
+		end
 		for _, friend in ipairs(ns.db and ns.db.friends or {}) do
 			local peer = Peer(friend)
 			if peer.online and peer.name and MayTalk(friend) then
@@ -2162,15 +2327,22 @@ frame:SetScript("OnEvent", function(_, event, ...)
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		local isLogin, isReload = ...
 		if isLogin or isReload then
-			-- Late enough for the character's own scan to be in.
-			C_Timer.After(8, function()
+			arriving = GetTime() + 60
+			local function arrive()
+				if Unsure() then
+					C_Timer.After(5, arrive)
+					return
+				end
+				CheckPresence()
 				for _, friend in ipairs(ns.db.friends) do
 					ns.Greet(friend)
 				end
 				if ns.ShowOffer then
 					ns.ShowOffer()
 				end
-			end)
+			end
+			-- Late enough for the character's own scan to be in.
+			C_Timer.After(8, arrive)
 		end
 	end
 end)
@@ -2180,7 +2352,12 @@ if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix and C_EncodingUtil then
 	frame:RegisterEvent("PLAYER_LOGOUT")
 	frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 	frame:RegisterEvent("CHAT_MSG_SYSTEM")
+	for _, event in ipairs({ "BN_INFO_CHANGED", "BN_CONNECTED", "BN_DISCONNECTED" }) do
+		pcall(frame.RegisterEvent, frame, event)
+	end
 	C_Timer.NewTicker(LOOK, LookAgain)
+	-- In case the game doesn't mention a change.
+	C_Timer.NewTicker(10, CheckPresence)
 end
 
 -- Trying a friend who is offline makes the game say so in chat, once per message.

@@ -5,15 +5,19 @@ module.exports = world => {
   const A = src => a.run(src, "update a"), B = src => b.run(src, "update b");
   A(`Fire("ADDON_LOADED", "CharacterSheets") start("Player-1-0A", "Mira", "Vale", 1) NS.version = "0.13.0" NS.closeBefore = "0.12.0"`);
   B(`Fire("ADDON_LOADED", "CharacterSheets") start("Player-1-0B", "Pip", "Oakhollow", 1) NS.version = "0.14.0" NS.closeBefore = "0.14.0"`);
+  // What someone reads: the lines are broken by the addon, and commands are styled.
+  A(`function read(text)
+      return (text:gsub("\`", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("%s+", " "):gsub(" ([.,:])", "%1"):gsub("| ", "|"))
+    end`);
   A(`RunTimers() said = {}
     NS.Print = function(text) said[#said + 1] = text end
     function settings()
       NS.OpenWindow("settings")
-      return lines(CharacterSheetsWindow.pages.settings.list)
+      return read(lines(CharacterSheetsWindow.pages.settings.list))
     end
     function popup()
       local w = CharacterSheetsUpdate
-      return w and w:IsShown() and w.title:GetText() .. "|" .. w.text:GetText() .. "|" .. w.needs:GetText() .. "|" .. w.how:GetText() or nil
+      return w and w:IsShown() and read(w.title:GetText() .. "|" .. w.text:GetText() .. "|" .. w.needs:GetText() .. "|" .. w.how:GetText()) or nil
     end
     function press(button) CharacterSheetsUpdate[button].scripts.OnClick(CharacterSheetsUpdate[button]) end
     NS.AddFriend("Pip Oakhollow") ${share}`);
@@ -32,7 +36,22 @@ module.exports = world => {
     check("only a full close is sure to work", NS.HowToUpdate():find("close WoW completely", 1, true))
     need("0.13.0")
     check("unless a reload is enough", settings():find("Then type /reload twice: the first loads the new version, the second saves", 1, true) and popup():find("|No restart needed|Put in the new version from our website. Then type /reload twice.", 1, true) and not settings():find("completely", 1, true))
+    local how = CharacterSheetsUpdate.how
+    check("a command stays in one piece", how:GetText():find("|cfff1efe9/reload|r", 1, true) and not how:GetText():find("/\\n", 1, true))
+    check("with a box behind it", #how.chips == 1 and how.chips[1].wide:IsShown())
+    local text, broken = CreateFrame("Frame"):CreateFontString(), 0
+    for width = 60, 500 do
+      NS.skin.SetProse(text, "small", "Then type \`/reload\` twice, or \`/sheets\`.", width)
+      for line in text:GetText():gmatch("[^\\n]+") do
+        broken = broken + ((line:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")):find("/%s*$") and 1 or 0)
+      end
+      broken = broken + (#text.chips == 2 and text.chips[2].tall:IsShown() and 0 or 1)
+    end
+    check("at any width", broken == 0)
+    NS.skin.SetProse(text, "small", "Nothing to type.")
+    check("and none without a command", text:GetText() == "Nothing to type." and not text.chips[1].wide:IsShown())
     need("0.13.1")
+    popup()
     check("someone further behind has to close", NS.HowToUpdate():find("close WoW completely", 1, true))
     check("nothing else counts", NS.NewVersion() == "0.14.0" and #said == 0)
     Fire("PLAYER_REGEN_DISABLED")
@@ -112,7 +131,7 @@ module.exports = world => {
     end
     said, NS.shared = {}, nil
     start("0.15.0", "0.16.0", "0.16.0")
-    check("loaded, not saved yet", #said == 1 and said[1] == "Version 0.16.0 is loaded. Type /reload once more, or log out, to save your characters with it.")
+    check("loaded, not saved yet", #said == 1 and said[1] == "Version 0.16.0 is loaded. Type \`/reload\` once more, or log out, to save your characters with it.")
     check("the settings say so too", settings():find("Version 0.16.0 is loaded", 1, true) and settings():find("The same as typing /reload", 1, true))
     check("and the data is in use", CharacterSheetsDB.addonVersion == "0.16.0" and NS.db.characters.kept)
     start("0.16.0", "0.16.0", "0.16.0")

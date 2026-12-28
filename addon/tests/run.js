@@ -105,5 +105,6 @@ require("./talents.js")(world);
 require("./history.js")(world);
 require("./experience.js")(world);
 require("./offline.js")(world);
+require("./hidden.js")(world);
 require("./update.js")(world);
 require("./accounts.js")(world({ friend: ["Mira Vale", false], one: ["Pip Oakhollow", false], two: ["Bram Moss", false] }));
