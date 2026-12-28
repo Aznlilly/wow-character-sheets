@@ -2,7 +2,8 @@
 use crate::addon::version_number;
 use crate::luadata::{self, Key, Value};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The data format this app understands (`ns.schema` in the addon).
 /// The newest layout of the addon's saved data this app can read.
@@ -99,6 +100,21 @@ pub struct Character {
 /// The parts of a character that are recorded, shared and shown on their own.
 pub const PARTS: [&str; 7] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress"];
 
+/// A quest or a boss that a `Milestone` consists of.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Deed {
+    pub name: String,
+    /// "done", "active" while it's in the quest log, or "missing".
+    pub state: String,
+}
+
+impl Deed {
+    pub fn new(name: impl Into<String>, state: Option<&str>) -> Self {
+        let state = state.filter(|s| ["done", "active"].contains(s)).unwrap_or("missing");
+        Deed { name: name.into(), state: state.into() }
+    }
+}
+
 /// A raid, door or boss that takes a key or a quest, and how far a character is. The
 /// addon decides all of it, so new ones show up here without a new app.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -123,6 +139,9 @@ pub struct Milestone {
     /// Raid bosses beaten in the week that ends at `reset`.
     pub week: Option<i64>,
     pub reset: Option<i64>,
+    /// What it consists of, by name. Empty when there is nothing to list, or when it was
+    /// recorded by an older version.
+    pub parts: Vec<Deed>,
 }
 
 /// The groups in their order, with their names. `ns.PROGRESS_GROUPS` in the addon.
@@ -273,8 +292,66 @@ impl Character {
     /// When one part was recorded: a bank is often much older than the bags. Sheets
     /// only know one time for everything.
     pub fn part_seen(&self, part: &str) -> i64 {
-        let own = self.scanned.get(part).or_else(|| self.scanned.get("character").filter(|_| part == "gold"));
+        let own = self.scanned.get(part).or_else(|| self.scanned.get("character").filter(|_| matches!(part, "gold" | "info")));
         own.copied().unwrap_or_else(|| self.last_seen())
+    }
+
+    /// When the copy of a part that is here was recorded, or None without one. What
+    /// claims to come from the future proves nothing.
+    fn held(&self, part: &str) -> Option<i64> {
+        if !self.recorded(part) || self.private.iter().any(|p| p == part) {
+            return None;
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+        Some(self.part_seen(part)).map(|at| if at > now + 300 { 0 } else { at })
+    }
+
+    /// Replaces every part that `other`, a copy of the same character, has a newer one of.
+    fn take_newer(&mut self, other: Character) {
+        let newer: Vec<&str> = PARTS.iter().chain(&["gold", "info"]).copied().filter(|p| other.held(p) > self.held(p)).collect();
+        let has = |part: &str| newer.contains(&part);
+        if has("professions") || has("recipes") {
+            let (ranks, lists) = (if has("professions") { &other } else { &*self }, if has("recipes") { &other } else { &*self });
+            let mut all: Vec<Profession> = ranks.professions.iter().filter(|p| p.max_rank > 0).map(|p| Profession { recipes: Vec::new(), ..p.clone() }).collect();
+            for p in lists.professions.iter().filter(|p| !p.recipes.is_empty()) {
+                match all.iter_mut().find(|known| known.name == p.name) {
+                    Some(known) => known.recipes = p.recipes.clone(),
+                    None => all.push(Profession { rank: 0, max_rank: 0, ..p.clone() }),
+                }
+            }
+            sort_professions(&mut all);
+            self.professions = all;
+        }
+        for part in &newer {
+            self.scanned.insert(part.to_string(), other.part_seen(part));
+            self.unrecorded.retain(|p| p != part);
+            self.private.retain(|p| p != part);
+        }
+        let has = |part: &str| newer.contains(&part);
+        if has("info") {
+            (self.name, self.surname, self.level) = (other.name, other.surname, other.level);
+            (self.race, self.class, self.class_file) = (other.race, other.class, other.class_file);
+            (self.faction, self.guild) = (other.faction, other.guild);
+            self.picture = other.picture.or(self.picture.take());
+        }
+        if has("gold") {
+            self.money = other.money;
+        }
+        if has("gear") {
+            self.gear = other.gear;
+        }
+        if has("bags") {
+            self.bags = other.bags;
+        }
+        if has("bank") {
+            self.bank = other.bank;
+        }
+        if has("mail") {
+            (self.mail, self.mail_total) = (other.mail, other.mail_total);
+        }
+        if has("progress") {
+            self.progress = other.progress;
+        }
     }
 
     pub fn last_seen(&self) -> i64 {
@@ -342,7 +419,57 @@ impl Data {
         Ok(data)
     }
 
-    /// Adds another account's data. The most recent copy of a character wins.
+    /// Everything from some of the owner's accounts. The game only saves an account when
+    /// it logs out, so another account that was playing at the same time can have
+    /// received something newer over the game. Each part comes from its newest copy.
+    pub fn together<'a>(accounts: impl IntoIterator<Item = &'a Data>) -> Data {
+        let accounts: Vec<&Data> = accounts.into_iter().collect();
+        let mut all = Data::default();
+        for account in &accounts {
+            all.merge((*account).clone());
+        }
+        for account in &accounts {
+            all.freshen(account);
+        }
+        all
+    }
+
+    /// Takes what is newer in the copies `from` got of the accounts in here. Only what
+    /// both sides called the owner's own counts, and never an account that isn't here.
+    pub fn freshen(&mut self, from: &Data) {
+        for live in from.friends.iter().filter(|f| f.own) {
+            let known = |guid: &str| self.characters.iter().find(|m| m.guid == guid);
+            let Some(account) = live.data.characters.iter().find_map(|c| known(&c.guid)).map(|c| c.account.clone()) else { continue };
+            let mut data = Data { friends: Vec::new(), ..live.data.clone() };
+            // What came over the game has its own numbers for recipes.
+            let mut ids: HashMap<(String, Option<i64>), i64> = self.recipes.iter().map(|(id, r)| ((r.name.clone(), r.item_id), *id)).collect();
+            let mut renumbered = HashMap::new();
+            for (id, recipe) in std::mem::take(&mut data.recipes) {
+                let mine = *ids.entry((recipe.name.clone(), recipe.item_id)).or_insert(-1 - id.abs());
+                renumbered.insert(id, mine);
+                data.recipes.insert(mine, recipe);
+            }
+            for c in &mut data.characters {
+                c.account = account.clone();
+                for p in &mut c.professions {
+                    p.recipes = p.recipes.iter().filter_map(|id| renumbered.get(id).copied()).collect();
+                    p.recipes.sort_unstable();
+                }
+                // Without a time it hasn't arrived yet.
+                for part in PARTS {
+                    if !c.scanned.contains_key(part) && c.recorded(part) {
+                        c.unrecorded.push(part.into());
+                    }
+                }
+                if !c.scanned.contains_key("gold") {
+                    c.private.push("gold".into());
+                }
+            }
+            self.merge(data);
+        }
+    }
+
+    /// Adds another account's data. The most recent copy of each part of a character wins.
     pub fn merge(&mut self, other: Data) {
         for (id, item) in other.items {
             let known = self.items.entry(id).or_default();
@@ -358,8 +485,7 @@ impl Data {
         }
         for c in other.characters {
             match self.characters.iter_mut().find(|mine| mine.guid == c.guid) {
-                Some(mine) if mine.last_seen() < c.last_seen() => *mine = c,
-                Some(_) => {}
+                Some(mine) => mine.take_newer(c),
                 None => self.characters.push(c),
             }
         }
@@ -584,6 +710,7 @@ fn character(guid: &str, name: String, v: &Value) -> Character {
                     bank: a.get("bank").truthy(),
                     week: a.get("week").int(),
                     reset: a.get("reset").int(),
+                    parts: a.get("parts").numbered().filter_map(|(_, p)| Some(Deed::new(p.get("name").str()?, p.get("state").str().as_deref()))).collect(),
                 })
             })
             .collect(),

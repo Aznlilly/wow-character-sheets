@@ -13,6 +13,23 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+## Sheet 10 (2026-12-27)
+
+- New: the "What's shared" tab says when each part was recorded, and the Storage tab shows the day. Friends' apps use it to keep the newest copy of each part.
+- New: the Progress tab names the quests and bosses that are finished, in the quest log and missing.
+
+## Addon 0.15.0 (2026-12-27)
+
+- New: a character's bank, mail and other tabs say when they were recorded, if that was more than a day ago.
+- New: click something on a Progress page to see what's behind it: which quests, bosses or steps are done, in the quest log or missing. With several characters it says who still misses what. Class quests show the steps for the character's own race.
+- Fix: Alliance shamans no longer get a Sunken Temple quest that only the Horde has.
+
+## App 0.16.0 (2026-12-27)
+
+- New: with several WoW accounts, every part of a character comes from its newest copy. What another account of yours received over the game counts too, so an account that hasn't logged out yet isn't behind.
+- New: it shows how old things are: when each account was last saved, and when each tab of a character was recorded.
+- New: click something on a Progress page to see what's behind it: which quests, bosses or steps are done, in the quest log or missing. With several characters it says who still misses what.
+
 ## Addon 0.14.0 (2026-12-27)
 
 - New: it tells you once in the chat when a newer version is out, never during a fight, and Settings says how to get it.

@@ -440,27 +440,91 @@ local function ThisWeek(row)
 	return "This week: none"
 end
 
+-- Rows that were opened, until the next /reload.
+local opened = {}
+local function Toggle(key)
+	return function()
+		opened[key] = not opened[key]
+		ns.RefreshWindow()
+	end
+end
+
+local DEEDS = { done = { "Done", "good" }, active = { "In the quest log", "gold" } }
+
+-- What is left comes first where the order means nothing.
+local function InOrder(row, parts)
+	if row.group ~= "dungeon" and row.group ~= "boss" then
+		return parts
+	end
+	local rank, out = { active = 1, done = 3 }, {}
+	for at, part in ipairs(parts) do
+		out[at] = { part = part, at = at }
+	end
+	table.sort(out, function(a, b)
+		local one, other = rank[a.part.state] or 2, rank[b.part.state] or 2
+		return one < other or one == other and a.at < b.at
+	end)
+	for at, sorted in ipairs(out) do
+		out[at] = sorted.part
+	end
+	return out
+end
+
+-- What the game hasn't named yet.
+local function Unnamed(row, shown)
+	local left = row.group == "boss" and (row.steps or 0) - shown or 0
+	return left > 0 and { step = left .. (left == 1 and " more boss" or " more bosses") .. ". The game shows the names once you are saved to the raid." } or nil
+end
+
+-- One character's quests or bosses of a row.
+local function PartLines(row)
+	local lines = {}
+	for _, part in ipairs(InOrder(row, row.parts)) do
+		local state = DEEDS[part.state] or { "Missing", "faint" }
+		lines[#lines + 1] = { step = part.name, state = part.state, right = state[1], rightColor = C[state[2]] }
+	end
+	lines[#lines + 1] = Unnamed(row, #lines)
+	lines[#lines].last = true
+	return lines
+end
+
 -- Headings for the groups. In groups with a line below, what nobody has begun takes one
--- line in all.
+-- line in all, which opens. `draw` gives a row and what is below it.
 local SHORT = { later = "Not open in the game yet: %s.", dungeon = "Not started: %s.", boss = "Not started: %s." }
-local function Grouped(lines, list, draw)
+local function Grouped(lines, list, draw, place)
 	local groups = {}
 	for _, row in ipairs(list) do
 		groups[row.group or ""] = groups[row.group or ""] or {}
 		table.insert(groups[row.group or ""], row)
+	end
+	local function put(row)
+		local line, below = draw(row)
+		lines[#lines + 1] = line
+		for _, each in ipairs(below or {}) do
+			lines[#lines + 1] = each
+		end
 	end
 	local function add(title, rows, short)
 		local rest = {}
 		lines[#lines + 1] = { heading = title }
 		for _, row in ipairs(rows) do
 			if short and row.begun == 0 then
-				rest[#rest + 1] = row.name
+				rest[#rest + 1] = row
 			else
-				lines[#lines + 1] = draw(row)
+				put(row)
 			end
 		end
 		if #rest > 0 then
-			lines[#lines + 1] = { note = short:format(List(rest)), wide = true }
+			local names, key = {}, place .. "/" .. title
+			for index, row in ipairs(rest) do
+				names[index] = row.name
+			end
+			local open = opened[key] or false
+			local text, all = short:match("^([^:]+)"), table.concat(names, ", ")
+			lines[#lines + 1] = { text = text .. " (" .. #rest .. ")", sub = not open and all or nil, color = C.dim, open = open, click = Toggle(key) }
+			for _, row in ipairs(open and rest or {}) do
+				put(row)
+			end
 		end
 	end
 	for _, group in ipairs(ns.PROGRESS_GROUPS) do
@@ -480,7 +544,7 @@ local function ProgressLines(entry, part)
 	if #part.data == 0 then
 		return { { empty = "progress", text = NOTHING.progress } }
 	end
-	local whole = false
+	local whole, guid = false, entry.char.guid or ns.FullName(entry.char)
 	local lines = Grouped({}, ns.Progress({ entry }), function(found)
 		local row = found.owners[1].row
 		local notes = {}
@@ -489,11 +553,16 @@ local function ProgressLines(entry, part)
 				notes[#notes + 1] = text
 			end
 		end
+		local key = guid .. "/" .. (row.group or "") .. "/" .. row.name
+		local open
+		if row.parts then
+			open = opened[key] or false
+		end
 		return {
-			icon = row.icon, text = row.name, sub = table.concat(notes, ".  "), short = not row.icon,
+			icon = row.icon, text = row.name, sub = table.concat(notes, ".  "), short = not row.icon, open = open, room = true, click = row.parts and Toggle(key) or nil,
 			right = ProgressText(row), rightColor = C[(STATES[row.state] or STATES.none)[2]], color = row.state == "none" and C.dim or C.text,
-		}
-	end)
+		}, open and PartLines(row) or nil
+	end, guid)
 	for _, row in ipairs(part.data) do
 		whole = whole or row.state == "none"
 	end
@@ -674,6 +743,9 @@ function pages.character(parent)
 	lock:SetPoint("BOTTOMLEFT", 2, 2)
 	local hidden = skin.Text(parent, "small", "faint")
 	hidden:SetPoint("LEFT", lock, "RIGHT", 8, 0)
+	-- How old the open tab is, when it's not from today.
+	local age = skin.Text(parent, "small", "faint")
+	age:SetPoint("BOTTOMRIGHT", -22, 2)
 	-- Who sees this character, to change right here.
 	local open
 	local function Friends()
@@ -744,6 +816,10 @@ function pages.character(parent)
 		hidden:SetText(less and (entry.person .. " doesn't share " .. List(private, "or") .. ".") or "")
 		lock:SetShown(less)
 		hidden:SetShown(less)
+		local at = shown and ns.RecordedAt(entry, shown)
+		local old = at ~= nil and at > 0 and GetServerTime() - at > 86400
+		age:SetText(old and ("Recorded " .. ns.Ago(at)) or "")
+		age:SetShown(old)
 
 		open = entry
 		seenBy:SetShown(entry.mine == true and #Friends() > 0)
@@ -924,6 +1000,76 @@ local function ProgressOwner(owner)
 		.. (row.state == "ready" and "" or " " .. (row.state == "started" and row.steps > 1 and row.step .. "/" .. row.steps or ProgressText(row):lower()))
 end
 
+-- The quests or bosses of a row, and who still misses each.
+local function FoundParts(found)
+	local parts, byKey, first = {}, {}, nil
+	for _, owner in ipairs(found.owners) do
+		local count = {}
+		first = first or owner.row.parts and owner.row
+		for _, part in ipairs(owner.row.parts or {}) do
+			-- Steps of one quest line often share a name.
+			count[part.name] = (count[part.name] or 0) + 1
+			local key = part.name .. "\n" .. count[part.name]
+			local all = byKey[key]
+			if not all then
+				all = { name = part.name, done = {}, active = {}, missing = {} }
+				byKey[key] = all
+				parts[#parts + 1] = all
+			end
+			table.insert(all[part.state or "missing"] or all.missing, owner.entry)
+		end
+	end
+	return parts, first
+end
+
+local function FoundLinesBelow(found)
+	local parts, first = FoundParts(found)
+	local lines = {}
+	for _, part in ipairs(parts) do
+		part.state = #part.missing + #part.active == 0 and "done" or #part.missing == 0 and "active" or nil
+	end
+	for _, part in ipairs(InOrder(found, parts)) do
+		local function names(entries)
+			local out = {}
+			for index, entry in ipairs(entries) do
+				if index > 2 and #entries > 3 then
+					out[#out + 1] = "+" .. #entries - 2 .. " more"
+					break
+				end
+				out[index] = skin.Colored(ns.FullName(entry.char), skin.ClassColor(entry.char))
+			end
+			return table.concat(out, ", ")
+		end
+		lines[#lines + 1] = {
+			step = part.name, state = part.state,
+			right = part.state == "done" and "Done" or #part.missing > 0 and "Missing:  " .. names(part.missing) or "In the quest log:  " .. names(part.active),
+			rightColor = part.state == "done" and C.good or C.faint,
+			tip = function(frame)
+				GameTooltip:SetOwner(frame, "ANCHOR_RIGHT")
+				GameTooltip:SetText(part.name)
+				for _, group in ipairs({ { "Missing", part.missing }, { "In the quest log", part.active }, { "Done", part.done } }) do
+					if #group[2] > 0 then
+						GameTooltip:AddLine(group[1], unpack(C.gold))
+						for index, entry in ipairs(group[2]) do
+							if index > 12 then
+								GameTooltip:AddLine("and " .. #group[2] - 12 .. " more", 1, 1, 1)
+								break
+							end
+							GameTooltip:AddLine(skin.Colored(ns.FullName(entry.char), skin.ClassColor(entry.char)) .. ((entry.mine or entry.person == ns.FullName(entry.char)) and "" or "  (" .. entry.person .. ")"), 1, 1, 1)
+						end
+					end
+				end
+				GameTooltip:Show()
+			end,
+		}
+	end
+	lines[#lines + 1] = first and Unnamed(first, #parts) or nil
+	if lines[1] then
+		lines[#lines].last = true
+	end
+	return lines
+end
+
 local function ProgressLine(found)
 	local texts, used, more = {}, 0, 0
 	for _, owner in ipairs(found.owners) do
@@ -940,8 +1086,14 @@ local function ProgressLine(found)
 	if more > 0 then
 		texts[#texts + 1] = "+" .. more .. " more"
 	end
+	local key, open = "all/" .. (found.group or "") .. "/" .. found.name, nil
+	for _, owner in ipairs(found.owners) do
+		if owner.row.parts then
+			open = opened[key] or false
+		end
+	end
 	return {
-		icon = found.icon, short = not found.icon, text = found.name, color = found.begun == 0 and C.dim or nil,
+		open = open, room = true, icon = found.icon, short = not found.icon, text = found.name, color = found.begun == 0 and C.dim or nil,
 		sub = #texts > 0 and table.concat(texts, "    ") or "Nobody yet",
 		right = KEYS[found.group] and found.ready .. " ready" or found.ready > 0 and found.ready .. " done" or "", rightColor = found.ready > 0 and C.good or C.faint,
 		tip = function(frame)
@@ -961,8 +1113,8 @@ local function ProgressLine(found)
 			end
 			GameTooltip:Show()
 		end,
-		click = function() OpenCharacter(found.owners[1].entry, "progress") end,
-	}
+		click = open ~= nil and Toggle(key) or function() OpenCharacter(found.owners[1].entry, "progress") end,
+	}, open and FoundLinesBelow(found) or nil
 end
 
 local SOME = 5 -- of each kind, when everything is searched
@@ -982,7 +1134,11 @@ local function FoundLines()
 				lines[#lines + 1] = { text = "See all " .. #rows, color = C.dim, click = function() ns.OpenWindow(target) end }
 				break
 			end
-			lines[#lines + 1] = draw(row)
+			local line, below = draw(row)
+			lines[#lines + 1] = line
+			for _, each in ipairs(below or {}) do
+				lines[#lines + 1] = each
+			end
 		end
 	end
 	Section("Characters", found.characters, nil, function(row)
@@ -1018,7 +1174,7 @@ local function FoundLines()
 	if everything then
 		Section("Progress", found.progress, "progress", ProgressLine)
 	else
-		Grouped(lines, found.progress, ProgressLine)
+		Grouped(lines, found.progress, ProgressLine, "all")
 	end
 	if #lines == 0 then
 		local title, help = NothingFound()

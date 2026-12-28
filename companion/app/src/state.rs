@@ -127,12 +127,7 @@ struct Friend {
 
 impl Inner {
     fn combine(&mut self) {
-        self.data = Data::default();
-        for account in self.settings.accounts.iter().filter(|a| a.used) {
-            if let Some(data) = self.by_account.get(&account.id) {
-                self.data.merge(data.clone());
-            }
-        }
+        self.data = Data::together(self.settings.accounts.iter().filter(|a| a.used).filter_map(|a| self.by_account.get(&a.id)));
         self.hand_off_at = Some(Instant::now());
     }
 
@@ -146,9 +141,22 @@ impl Inner {
         let figures = locate::figures(game);
         let figures = &figures;
         let mut sources = Vec::new();
+        // Each account with whatever is newer in the copies the others got in the game.
+        let used: Vec<&Data> = self.settings.accounts.iter().filter(|a| a.used).filter_map(|a| self.by_account.get(&a.id)).collect();
+        let current: BTreeMap<&str, Data> = self
+            .settings
+            .accounts
+            .iter()
+            .filter(|a| a.used && !self.settings.hide_in_game)
+            .filter_map(|a| {
+                let mut data = self.by_account.get(&a.id)?.clone();
+                used.iter().for_each(|other| data.freshen(other));
+                Some((a.id.as_str(), data))
+            })
+            .collect();
         if !self.settings.hide_in_game {
             for account in self.settings.accounts.iter().filter(|a| a.used) {
-                if let Some(data) = self.by_account.get(&account.id) {
+                if let Some(data) = current.get(account.id.as_str()) {
                     sources.push(handoff::Source { friend: None, account: Some(&account.name), account_id: Some(&account.id), data, sections: None, live: false, figures });
                 }
             }
@@ -309,10 +317,13 @@ struct LiveView {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct AccountView {
     #[serde(flatten)]
     account: Account,
     characters: usize,
+    /// Every account has its own file, which the game writes when that account logs out.
+    saved_at: Option<i64>,
 }
 
 fn seconds(time: SystemTime) -> Option<i64> {
@@ -430,6 +441,7 @@ impl App {
                 .map(|a| AccountView {
                     account: a.clone(),
                     characters: inner.by_account.get(&a.id).map_or(0, |d| d.characters.len()),
+                    saved_at: inner.seen.iter().filter(|f| f.account == a.id).filter_map(|f| seconds(f.modified?)).max(),
                 })
                 .collect(),
             saved_at: inner.saved_at(),

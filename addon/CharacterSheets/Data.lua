@@ -171,6 +171,17 @@ function ns.MyEntries()
 	return mine
 end
 
+-- When what a tab shows was recorded: the older one for professions with their recipes.
+function ns.RecordedAt(entry, part)
+	local found = entry.parts[part]
+	local at = found and ns.PartTime(found.char, part)
+	local recipes = part == "professions" and entry.parts.recipes
+	if recipes then
+		at = math.min(at or math.huge, ns.PartTime(recipes.char, "recipes"))
+	end
+	return at
+end
+
 -- "shown", "unrecorded" or "private". What is shown can still be empty.
 function ns.State(entry, part)
 	return entry.parts[part] and "shown" or entry.unrecorded[part] and "unrecorded" or "private"

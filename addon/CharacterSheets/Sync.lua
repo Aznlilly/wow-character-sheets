@@ -412,13 +412,32 @@ function PACK.recipes(_, entry)
 end
 -- Only what was begun: the rest isn't started, and would only cost messages. Not where
 -- a key is either, because the bank is a choice of its own.
-function PACK.progress(found)
+-- The quests or bosses of a row in one short text. Of a quest it has the number, as the
+-- difference from the one before, and ~ when that is below. Bosses go by name.
+local SIGNS = { done = "+", active = "*" }
+local function PackParts(parts)
+	local out, last = {}, 0
+	local quests = parts and parts[1] and parts[1].id ~= nil
+	for index, part in ipairs(parts or {}) do
+		local sign = SIGNS[part.state] or "-"
+		if quests then
+			local step = (part.id or 0) - last
+			out[index], last = sign .. (step < 0 and "~" or "") .. math.abs(step), part.id or 0
+		else
+			out[index] = sign .. part.name:gsub(";", ",")
+		end
+	end
+	return quests and "q" .. table.concat(out) or #out > 0 and "b" .. table.concat(out, ";") or ""
+end
+
+-- `short` is for addons from before the quests and bosses were sent along.
+function PACK.progress(found, _, short)
 	local out = {}
 	for _, row in ipairs(found.data) do
 		if row.state ~= "none" then
 			out[#out + 1] = {
 				row.name, row.key or "", row.group or "", row.state, row.step or 0, row.steps or 0, row.note or "", row.icon or 0, row.one and 1 or 0,
-				row.week or 0, row.reset or 0,
+				row.week or 0, row.reset or 0, not short and PackParts(row.parts) or nil,
 			}
 		end
 	end
@@ -594,7 +613,8 @@ local function Shareable(friend)
 					elseif part == "mail" and whole and entry.parts.mail then
 						add(part, "whole", function() return PackMessages(entry.parts.mail) end)
 					elseif entry.parts[part] then
-						add(part, "", function() return PACK[part](entry.parts[part], entry) end)
+						local short = part == "progress" and not Peer(friend).takesDeeds
+						add(part, short and "short" or "", function() return PACK[part](entry.parts[part], entry, short) end)
 					else
 						waiting[#waiting + 1] = part
 					end
@@ -961,13 +981,14 @@ local function SendKind(friend)
 end
 
 -- Older addons pass over messages they don't know, these included. "C:1" says that
--- this one reads changed rows and dense messages, and "N:" names a part that not every
--- version has.
+-- this one reads changed rows and dense messages, and "N:" names something that not
+-- every version has.
 local function SendVersion(friend)
 	local peer = Peer(friend)
 	peer.queue[#peer.queue + 1] = "V:" .. ns.version
 	peer.queue[#peer.queue + 1] = "C:1"
 	peer.queue[#peer.queue + 1] = "N:progress"
+	peer.queue[#peer.queue + 1] = "N:deeds"
 	Wake(0.1)
 end
 
@@ -1284,6 +1305,27 @@ function READ.recipes(char, data, friend)
 	end
 end
 local STATES = { ready = true, missing = true, started = true, none = true }
+local MEANS = { ["+"] = "done", ["*"] = "active" }
+local function ReadParts(text)
+	local parts, last = {}, 0
+	text = type(text) == "string" and text:sub(1, 3000) or ""
+	local quests = text:sub(1, 1) == "q"
+	for sign, what in text:sub(2):gmatch(quests and "([-+*])(~?%d+)" or "([-+*])([^;]+)") do
+		local name
+		if quests then
+			last = last + (what:sub(1, 1) == "~" and -1 or 1) * (tonumber(what:match("%d+")) or 0)
+			-- A newer version can know quests that this one doesn't.
+			name = ns.QUESTS[last] or "Quest " .. last
+		else
+			name = Text(what)
+		end
+		if name and #parts < 60 then
+			parts[#parts + 1] = { id = quests and last or nil, name = name, state = MEANS[sign] }
+		end
+	end
+	return #parts > 0 and parts or nil
+end
+
 function READ.progress(char, data)
 	char.progress = {}
 	for _, row in ipairs(Rows(data, 200)) do
@@ -1293,6 +1335,7 @@ function READ.progress(char, data)
 				name = name, key = Text(row[2]), group = Text(row[3], 20), state = STATES[row[4]] and row[4] or "none",
 				step = Number(row[5], 1000), steps = Number(row[6], 1000), note = Text(row[7], 200), icon = icon > 0 and icon or nil, one = row[9] == 1 or nil,
 				week = reset > 0 and Number(row[10], 1000) or nil, reset = reset > 0 and reset or nil,
+				parts = ReadParts(row[12]),
 			}
 		end
 	end
@@ -1700,7 +1743,7 @@ local function Greeted(name, kind, secret, theirSecret)
 	-- A new greeting means a new start on their side, also after a crash.
 	peer.name, peer.online = name, true
 	peer.have, peer.outline, peer.incoming, peer.queue = nil, nil, nil, {}
-	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress = nil, nil, nil, nil, nil, nil, nil, nil
+	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds = nil, nil, nil, nil, nil, nil, nil, nil, nil
 	friend.theirSecret, friend.linked, friend.last = theirSecret, true, name
 	for _, list in ipairs({ hellos, guesses }) do
 		for index = #list, 1, -1 do
@@ -1770,6 +1813,8 @@ local function Received(prefix, text, channel, sender)
 				peer.rows = true
 			elseif text == "N:progress" then
 				peer.takesProgress = true
+			elseif text == "N:deeds" then
+				peer.takesDeeds = true
 			elseif text == "P:1" then
 				if not peer.plain then
 					peer.plain = true

@@ -256,7 +256,7 @@ local SWITCH_COLUMN = 92
 local kinds = {}
 
 local function KindOf(line)
-	for _, kind in ipairs({ "caption", "segments", "heading", "note", "switches", "columns", "picks", "cells", "cards", "pair", "doll", "bar", "buttons", "empty" }) do
+	for _, kind in ipairs({ "caption", "segments", "heading", "note", "switches", "columns", "picks", "cells", "cards", "pair", "doll", "bar", "buttons", "empty", "step" }) do
 		if line[kind] ~= nil then
 			return kind
 		end
@@ -374,6 +374,8 @@ local function CreateItem(f, size)
 	f.dot:SetPoint("LEFT", 8, 0)
 	f.right = skin.Text(f.button, "body", "dim")
 	f.right:SetPoint("RIGHT", -10, 0)
+	f.arrow = skin.Picture(f.button, "icon-right", 13, "dim")
+	f.arrow:SetPoint("RIGHT", -10, 0)
 	f.text, f.sub = skin.Text(f.button, "bold"), skin.Text(f.button, "small", "dim")
 end
 
@@ -396,7 +398,13 @@ local function DrawItem(f, line, size)
 	if line.dot then
 		skin.Paint(f.dot, COLORS[line.dot])
 	end
+	-- Rows that can be opened have an arrow at the end.
+	f.arrow:SetShown(line.open ~= nil)
+	if line.open ~= nil then
+		skin.SetIcon(f.arrow, line.open and "down" or "right")
+	end
 	f.right:SetText(line.right or "")
+	f.right:SetPoint("RIGHT", (line.open ~= nil or line.room) and -32 or -10, 0)
 	skin.Paint(f.right, line.rightColor or COLORS.dim)
 	-- With nothing on the right, the name gets that room too.
 	local gap = (line.right or "") == "" and 6 or -10
@@ -423,6 +431,38 @@ kinds.text = {
 	end,
 }
 
+-- A quest or a boss below the row it belongs to.
+kinds.step = {
+	height = function(line) return line.last and 34 or 24 end,
+	create = function(f)
+		f.button = CreateFrame("Button", nil, f)
+		f.button:SetPoint("TOPLEFT", 0, 0)
+		f.button:SetPoint("TOPRIGHT", 0, 0)
+		f.button:SetHeight(24)
+		f.button:SetScript("OnEnter", Enter)
+		f.button:SetScript("OnLeave", GameTooltip_Hide)
+		f.check, f.dot = skin.Picture(f.button, "icon-check", 14, "good"), skin.Picture(f.button, "dot", 7)
+		f.check:SetPoint("LEFT", 18, 0)
+		f.dot:SetPoint("LEFT", 21, 0)
+		f.right = skin.Text(f.button, "small", "dim")
+		f.right:SetPoint("RIGHT", -32, 0)
+		f.text = skin.Text(f.button, "body")
+		f.text:SetPoint("LEFT", 44, 0)
+		f.text:SetPoint("RIGHT", f.right, "LEFT", -10, 0)
+	end,
+	draw = function(f, line)
+		local done = line.state == "done"
+		f.button.tip = line.tip
+		f.button:EnableMouse(line.tip ~= nil)
+		f.check:SetShown(done)
+		f.dot:SetShown(not done)
+		skin.Paint(f.dot, line.state == "active" and COLORS.gold or COLORS.faint)
+		f.text:SetText(line.step)
+		skin.Paint(f.text, done and COLORS.dim or COLORS.text)
+		f.right:SetText(line.right or "")
+		skin.Paint(f.right, line.rightColor or COLORS.dim)
+	end,
+}
 kinds.pair = {
 	height = function() return 42 end,
 	create = function(f) f.sides = {} end,

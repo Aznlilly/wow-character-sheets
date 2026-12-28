@@ -48,7 +48,7 @@ function sidebar() {
         : state.updates.addonProblem ? h("div", { class: "nudge" }, h("span", { class: "grow" }, "The addon couldn't be installed"), button("See why", () => go({ name: "settings" }), { kind: "main small" }))
         : (state.addon === "damaged" || (state.addon === "outdated" && state.addonVersion !== state.versions.addon)) && h("div", { class: "nudge" }, h("span", { class: "grow" }, state.addon === "damaged" ? "The addon is missing files" : "Addon update ready"), button(state.addon === "damaged" ? "Repair" : "Update", installAddon, { kind: "main small", disabled: busy })),
       nav("settings", "settings", "Settings", state.dataError ? alarm(state.dataError) : h("span", { class: "count", title: "The version of this app" }, `v${state.versions.app}`)),
-      h("div", { class: "watch", title: "The game saves when you log out" }, h("span", { class: `dot ${state.dataError ? "bad" : state.savedAt ? "good" : ""}` }), state.savedAt ? `Game saved ${ago(state.savedAt)}` : "Waiting for the game to save")),
+      h("div", { class: "watch", title: ["The game saves an account when it logs out.", ...(manyAccounts() ? state.accounts.filter(a => a.used && a.savedAt).map(a => `${a.name}: ${ago(a.savedAt)}`) : [])].join("\n") }, h("span", { class: `dot ${state.dataError ? "bad" : state.savedAt ? "good" : ""}` }), state.savedAt ? `Game saved ${ago(state.savedAt)}` : "Waiting for the game to save")),
   ];
 }
 const installAddon = () => act("addon", () => invoke("install_addon"), "Addon installed. Start the game, or restart it if it's open.");
@@ -96,7 +96,8 @@ function accountRow(a) {
   const mine = state.data.characters.filter(c => c.account === a.id);
   return h("div", { class: "option fixed", title: `Folder: ${a.id}` },
     h("div", {}, h("input", { type: "text", class: "text bare", id: `account-name-${a.id}`, value: a.name, maxlength: 40, "aria-label": "Account name", onchange: e => save({ name: e.target.value }) }),
-      h("p", { class: "cut" }, a.used ? mine.slice(0, 4).map(fullName).join(", ") + (mine.length > 4 ? ` and ${mine.length - 4} more` : "") || "No characters yet" : `${plural(a.characters, "character")}, turned off`)),
+      h("p", { class: "cut" }, a.used ? mine.slice(0, 4).map(fullName).join(", ") + (mine.length > 4 ? ` and ${mine.length - 4} more` : "") || "No characters yet" : `${plural(a.characters, "character")}, turned off`),
+      manyAccounts() && a.used && a.savedAt && h("p", { class: "faint small" }, `The game last saved it ${ago(a.savedAt)}`)),
     manyAccounts() && toggle(`use-${a.id}`, a.used, used => save({ used }), `Use ${a.name}`));
 }
 

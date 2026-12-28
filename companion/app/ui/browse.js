@@ -10,7 +10,7 @@ function charactersPage() {
     mine.length > 0 && totals(mine),
     groups(mine).length > 1 && caption("My accounts"),
     groups(mine).map(g => h("section", {},
-      groups(mine).length > 1 && groupHead(g.account, null, g),
+      groups(mine).length > 1 && groupHead(g.account, staleness(g.people), g),
       h("div", { class: "cards" }, g.people.map(card)))),
     mine.length === 0 && noCharacters(),
     rest.length > 0 && caption("Friends"),
@@ -30,6 +30,11 @@ function freshness(name) {
   const live = state.liveFriends.filter(f => f.name === name), sheets = state.friends.filter(f => f.name === name);
   const at = Math.max(0, ...[...live, ...sheets].map(f => f.refreshedAt || 0));
   return at ? `Updated ${ago(at)}` : "";
+}
+/** How old an account's newest data is. Nothing to say while it's from today. */
+function staleness(people) {
+  const at = Math.max(0, ...people.map(e => seenAt(e.c)));
+  return at && Date.now() / 1000 - at > DAY ? `Updated ${ago(at)}` : "";
 }
 /** The owner's gold in all, and how it splits over WoW accounts. */
 function totals(mine) {
@@ -63,6 +68,7 @@ const HOW = {
   professions: "Log in on this character to record its professions.",
   progress: "Log in on this character to record its progress.",
 };
+const WHEN = { bank: "The game only shows a bank while it's open.", mail: "The game only shows mail at a mailbox.", professions: "Recipes are recorded when the profession's window is open." };
 const NOTHING = { gear: "Nothing equipped", bags: "The bags are empty", bank: "The bank is empty", mail: "No mail", professions: "No professions learned", progress: "Nothing started yet" };
 function characterPage({ src, c }) {
   const known = Object.fromEntries(PARTS.map(([key]) => [key, part(src, c, key)]));
@@ -87,7 +93,10 @@ function characterPage({ src, c }) {
   const all = groups(people()).flatMap(g => g.people), here = all.findIndex(e => ident(e.src, e.c) === ident(src, c));
   const step = (by, icon, title) => button("", () => openCharacter(all.at((here + by) % all.length).c), { kind: "quiet square", icon, title });
   const place = [accountLabel(src, c), !src.mine && `Shared by ${src.name}`].filter(Boolean).join(". ");
-  const recorded = src.mine ? c.scanned[shown] : seenAt(known[shown]?.from.c || c, shown) || src.refreshedAt;
+  // Each tab has its own age: a bank is only recorded while it's open.
+  const times = shown === "professions" ? ["professions", "recipes"].filter(key => known[key].state === "shown" || known[key].state === "empty") : known[shown] && known[shown].state !== "unrecorded" ? [shown] : [];
+  const oldest = Math.min(...times.map(key => seenAt(known[key].from.c, key)));
+  const recorded = times.length ? oldest || (src.mine ? 0 : src.refreshedAt) : 0;
   return h("div", { class: "page", style: classStyle(c) },
     h("header", { class: "hero" }, crest(c, "xl"),
       h("div", {}, h("h1", {}, fullName(c)), h("p", {}, about(c), c.guild && ` of <${c.guild}>`), place && h("p", { class: "small" }, place)),
@@ -96,7 +105,7 @@ function characterPage({ src, c }) {
         average > 0 && h("div", {}, h("b", {}, average), h("span", {}, "Average item level")))),
     h("div", { class: "row" }, h("div", { class: "tabs", role: "tablist" }, tabs.map(([key, label]) =>
       h("button", { role: "tab", id: `tab-${key}`, "aria-selected": String(shown === key), onclick: () => { tab = key; render(); } }, svg(key, true), label))),
-      h("div", { class: "grow" }), recorded > 0 && h("span", { class: "stamp" }, `${src.mine ? "Recorded" : "Updated"} ${ago(recorded)}`),
+      h("div", { class: "grow" }), recorded > 0 && h("span", { class: "stamp", title: `${new Date(recorded * 1000).toLocaleString()}. ${WHEN[shown] || "Recorded while the character is played."}` }, `Recorded ${ago(recorded)}`),
       all.length > 1 && h("div", { class: "row tight" }, step(-1, "left", "Previous character"), step(1, "chevron", "Next character"))),
     src.mine && sheetPicks(c),
     shown ? body() : empty("lock", "Only the basics", `${src.name} shares this character's name and level, and nothing else.`),
@@ -133,16 +142,56 @@ function mail(src, c) {
   hidden > 0 && h("p", { class: "dim small" }, `${plural(hidden, "more message")} waiting. The game shows them once you take some out.`)];
 }
 const progressIcon = p => p.icon ? h("div", { class: "tile" }, image(`https://render.worldofwarcraft.com/forever-us/icons/56/${p.icon}.jpg`)) : null;
+/** Progress rows that were opened, until the app closes. */
+const opened = new Set();
+const turn = key => () => { opened.delete(key) || opened.add(key); render(); document.getElementById(`open-${key}`)?.focus(); };
+const opens = (key, open) => h("button", { class: "opens", id: `open-${key}`, "aria-expanded": String(open), "aria-label": open ? "Close" : "Show what's behind it", title: open ? "Close" : "Show what's behind it", onclick: e => { e.stopPropagation(); turn(key)(); } }, svg("chevron"));
+/** A row that shows more below it when clicked. */
+function openable(key, props, content, below) {
+  if (!below) return h("div", props, content, h("span", { class: "opens" }));
+  const open = opened.has(key);
+  return h("div", { class: "holds" }, h("div", { ...props, class: `${props.class} can`, onclick: e => { if (!e.target.closest("button, a")) turn(key)(); } }, content, opens(key, open)), open && below());
+}
+const DEEDS = { done: ["Done", "ok small"], active: ["In the quest log", "gold small"], missing: ["Missing", "faint small"] };
+/** What is left comes first where the order means nothing. */
+const inOrder = (group, parts) => ["dungeon", "boss"].includes(group) ? ["active", "missing", "done"].flatMap(s => parts.filter(p => p.state === s)) : parts;
+const deed = (state, name, right) => h("div", { class: `deed ${state}` }, state === "done" ? svg("check", true) : h("i"), h("span", { class: "grow" }, name), right);
+const unnamed = (p, shown) => p.group === "boss" && p.steps > shown && deed("missing", `${p.steps - shown} more ${p.steps - shown === 1 ? "boss" : "bosses"}. The game shows the names once you are saved to the raid.`);
+const deeds = p => h("div", { class: "deeds" }, inOrder(p.group, p.parts).map(d => deed(d.state, d.name, h("span", { class: DEEDS[d.state][1] }, DEEDS[d.state][0]))), unnamed(p, p.parts.length));
+/** The same for several characters: who still misses what. */
+function deedsOfAll(r) {
+  const all = new Map();
+  for (const w of r.all) {
+    const count = {};
+    for (const d of w.p.parts) {
+      // Steps of one quest line often share a name.
+      const key = `${d.name}\n${count[d.name] = (count[d.name] || 0) + 1}`;
+      const one = all.get(key) || { name: d.name, done: [], active: [], missing: [] };
+      one[d.state].push(w);
+      all.set(key, one);
+    }
+  }
+  const parts = [...all.values()].map(d => ({ ...d, state: d.missing.length ? "missing" : d.active.length ? "active" : "done" }));
+  return h("div", { class: "deeds" }, inOrder(r.group, parts).map(d => deed(d.state, d.name,
+    d.state === "done" ? h("span", { class: "ok small" }, "Done") : h("div", { class: "chips" }, h("span", { class: "faint small" }, DEEDS[d.state][0]), chips(d[d.state], w => chip(w), 3)))), unnamed(r, parts.length));
+}
 /** What nobody began takes one line, except for keys, which tell what to do. */
-function progressGroup([title, rows, group], begun, draw) {
+function progressGroup([title, rows, group], begun, draw, place) {
   const short = ["boss", "dungeon", "later"].includes(group), rest = short ? rows.filter(r => !begun(r)) : [], shown = short ? rows.filter(begun) : rows;
   return h("section", {}, h("h2", {}, title), shown.length > 0 && h("div", { class: "hits" }, shown.map(draw)),
-    rest.length > 0 && h("p", { class: "faint small" }, `${group === "later" ? "Not open in the game yet" : "Not started"}: ${list(rest.map(r => r.name))}.`));
+    rest.length > 0 && notBegun(`${place}/${group}`, group, rest, draw));
+}
+function notBegun(key, group, rest, draw) {
+  const open = opened.has(key);
+  return h("div", {}, h("div", { class: "line off can", onclick: e => { if (!e.target.closest("button")) turn(key)(); } },
+    h("div", { class: "grow" }, h("b", {}, `${group === "later" ? "Not open in the game yet" : "Not started"} (${rest.length})`), !open && h("div", { class: "faint small" }, rest.map(r => r.name).join(", "))), opens(key, open)),
+  open && h("div", { class: "hits" }, rest.map(draw)));
 }
 function progress(src, c) {
-  return byProgressGroup(c.progress).map(group => progressGroup(group, p => p.state !== "none", p => h("div", { class: p.state === "none" ? "line off" : "line" }, progressIcon(p),
+  const key = p => `${ident(src, c)}/${p.group}/${p.name}`;
+  return byProgressGroup(c.progress).map(group => progressGroup(group, p => p.state !== "none", p => openable(key(p), { class: p.state === "none" ? "line off" : "line" }, [progressIcon(p),
     h("div", { class: "grow" }, h("b", {}, p.name), h("div", { class: "faint small" }, [p.key, thisWeek(p), p.state !== "ready" && p.note, p.bank && "In the bank", isKey(p) && p.one && "One in the group is enough"].filter(Boolean).join(". "))),
-    h("span", { style: { flex: "none" }, class: p.state === "ready" ? "ok small" : p.state === "missing" ? "error small" : "dim small" }, progressText(p)))));
+    h("span", { style: { flex: "none" }, class: p.state === "ready" ? "ok small" : p.state === "missing" ? "error small" : "dim small" }, progressText(p))], p.parts?.length > 0 && (() => deeds(p))), ident(src, c)));
 }
 /** Everyone who knows each recipe, by profession and name. */
 function knownBy() {
@@ -275,10 +324,10 @@ function recipesPage() {
 }
 
 function progressPage() {
-  const line = r => h("div", { class: "line" }, progressIcon(r), h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, r.key)), progressChips(r));
+  const line = r => openable(`all/${r.group}/${r.name}`, { class: "line" }, [progressIcon(r), h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, r.key)), progressChips(r)], r.all.length > 0 && (() => deedsOfAll(r)));
   const [list, update] = live(() => {
     const rows = progressRows();
-    return rows.length ? h("section", { class: "panel stack" }, byProgressGroup(rows).map(group => progressGroup(group, r => r.who.length > 0, line)))
+    return rows.length ? h("section", { class: "panel stack" }, byProgressGroup(rows).map(group => progressGroup(group, r => r.who.length > 0, line, "all")))
       : nothingFound("progress", ["progress"], "progress");
   });
   return h("div", { class: "page" }, heading("Progress", "Who can enter what, and how far everyone is."), h("div", { class: "tools" }, searchBox("Raid, key, quest or name", update), scopePicks(), clearFilters()), list);

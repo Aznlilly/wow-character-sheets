@@ -438,6 +438,9 @@ fn storage(data: &Data, chosen: &[&Character], shows: &dyn Fn(&Character, &str) 
                 // The name on top can be far out of sight by now.
                 title.extend([("   ".into(), DIM), (c.full_name(), class_color(c))]);
             }
+            if let Some((day, _)) = crate::share::time(c.part_seen(part)).split_once(' ') {
+                title.push((format!("   recorded {day}"), DIM));
+            }
             page.put(row, 1, 1, ACROSS * 2 - 1, Content::Colored(title)).bold = true;
             for line in all.chunks(ACROSS) {
                 let (row, below) = (page.row(52), page.row(20));
@@ -518,6 +521,16 @@ fn crafting(data: &Data, chosen: &[&Character], shows: &dyn Fn(&Character, &str)
     page.done()
 }
 
+/// "Missing: this, that", as far as it fits in a note.
+fn missing(o: &Milestone) -> String {
+    let names: Vec<_> = o.parts.iter().filter(|p| p.state == "missing").map(|p| p.name.as_str()).collect();
+    match names.len() {
+        0 => String::new(),
+        1..=8 => format!("\n  Missing: {}", names.join("; ")),
+        n => format!("\n  Missing: {}; and {} more", names[..7].join("; "), n - 7),
+    }
+}
+
 /// Who can enter what, and how far everyone is with raids, quests and unlocks.
 fn progress(people: &[&Character]) -> Canvas {
     let mut page = Canvas::new(4, "Progress", &[24, 46, 290, 20, 330, 20, 330, 20, 80, 24]);
@@ -589,6 +602,7 @@ fn progress(people: &[&Character]) -> Canvas {
                 spot.note = Some(begun.iter().map(|(c, o)| {
                     let week = o.week.zip(o.reset).map(|(week, reset)| format!("\n  {week} in the week until {}", crate::share::time(reset))).unwrap_or_default();
                     format!("{}{}{week}{}", c.full_name(), far(o), o.note.as_ref().map(|n| format!("\n  {n}")).unwrap_or_default())
+                        + &missing(o)
                 }).collect::<Vec<_>>().join("\n"));
             }
             let spot = page.put(row, 8, 2, 1, Content::Text(format!("{} of {}", ready.len(), owners.len())));

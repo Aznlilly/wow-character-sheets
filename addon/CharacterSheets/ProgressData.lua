@@ -132,7 +132,7 @@ ns.CLASS_QUESTS = {
 	{ "SHAMAN", 20, "Water Totem", "Call of Water", { 96, 94505 }, { 63, 100, 220, 1103, 1528, 1529, 1530, 1534, 1535, 1536, 2985, 2986, 94494, 94495, 94497, 94499, 94500, 94501, 94502, 94503 } },
 	{ "SHAMAN", 30, "Air Totem", "Call of Air", { 1531, 1532, 94789, 96136 } },
 	{ "SHAMAN", 30, "The Tempest's Weapons", "The Tempest's Weapons", { 79442, 96016 }, { 79358, 79360, 79361, 79364, 79365, 79366, 96135, 96264 } },
-	{ "SHAMAN", 50, "Sunken Temple reward", "Da Voodoo", { 8413 }, { 8410, 8411, 8412 } },
+	{ "SHAMAN", 50, "Sunken Temple reward", "Da Voodoo", { 8413 }, { 8410, 8411, 8412 }, "Horde" },
 	{ "SHAMAN", 54, "Dire Maul class book", "Frost Shock and You", { 7505 } },
 
 	{ "MAGE", 10, "First staff or orb", "Quest from your trainer", { 1861, 1880, 1882, 1884, 93797 }, { 1860, 1879, 1881, 93791 } },

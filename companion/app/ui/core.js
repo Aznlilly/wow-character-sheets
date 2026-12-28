@@ -102,6 +102,7 @@ function isEmpty(c, name) {
 }
 const list = (words, and = "and") => words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} ${and} ${words.at(-1)}`;
 
+const DAY = 86400;
 function ago(seconds) {
   if (!seconds) return "never";
   const s = Date.now() / 1000 - seconds;
@@ -341,9 +342,10 @@ function progressRows() {
     if (state !== "shown") continue;
     for (const p of from.c.progress) {
       const key = `${p.group}\n${p.name}`;
-      const row = rows.get(key) || { ...p, quality: 1, who: [] };
+      const row = rows.get(key) || { ...p, quality: 1, who: [], all: [] };
       row.icon ??= p.icon;
       if (p.state !== "none") row.who.push({ src, c, p });
+      if (p.parts?.length) row.all.push({ src, c, p });
       rows.set(key, row);
     }
   }

@@ -1121,11 +1121,15 @@ fn progress_goes_through_a_sheet() {
     let mut data = sample();
     let mut raid = milestone("boss", "Barrow Deeps", "started", 4, 9);
     (raid.week, raid.reset) = (Some(2), Some(1_798_390_800));
+    let deed = |name: &str, state: &str| sheets_core::model::Deed::new(name, Some(state));
+    raid.parts = vec![deed("First", "done"), deed("Second", "missing")];
     let mut key = milestone("raid", "Onyxia's Lair", "ready", 16, 16);
     (key.icon, key.bank) = (Some(133), true);
     let mut door = milestone("door", "Scholomance", "started", 1, 5);
     (door.one, door.note) = (true, Some("Next is “Barov”".into()));
-    let quests = milestone("dungeon", "Scholomance", "ready", 7, 7);
+    let mut quests = milestone("dungeon", "Scholomance", "started", 1, 4);
+    // Some quests have commas in their names, and some share one.
+    quests.parts = vec![deed("Doctor Theolen Krastinov, the Butcher", "done"), deed("Storm, Earth, and Fire", "active"), deed("The Lich, Ras Frostwhisper", "missing"), deed("The Lich, Ras Frostwhisper", "missing")];
     data.characters[0].progress = vec![raid.clone(), key.clone(), door.clone(), milestone("class", "Epic mount", "none", 0, 0), quests.clone()];
     data.characters.iter_mut().for_each(|c| { c.scanned.insert("progress".into(), 1_798_300_000); c.unrecorded.retain(|p| p != "progress"); });
     let shared = friends::read("S", &as_sheet(&data, &everything())).unwrap();
@@ -1133,7 +1137,12 @@ fn progress_goes_through_a_sheet() {
     key.bank = false;
     let read = &shared.data.characters.iter().find(|c| c.full_name() == data.characters[0].full_name()).unwrap().progress;
     assert_eq!(format!("{read:?}"), format!("{:?}", [raid, key, door, quests]));
+    // The addon gets the same names.
+    let source = handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(&shared.sections), live: false, figures: &Default::default() };
+    let lua = handoff::lua(&[source], &[], &data, 1);
+    assert!(lua.contains(r#"{name="Storm, Earth, and Fire",state="active",}"#) && lua.contains(r#"{name="The Lich, Ras Frostwhisper",}"#), "{lua}");
     let page = format!("{:?}", drawn(&data, &everything()));
+    assert!(page.contains("Missing: The Lich, Ras Frostwhisper; The Lich"));
     assert!(page.contains("Raid progress") && page.contains("Dungeon quests") && page.contains("2 in the week until 2026-12-27 17:00 UTC"));
     // It stays out unless it was chosen, and the sheet says so.
     let without = as_sheet(&data, &Share { progress: false, ..everything() });
@@ -1192,4 +1201,79 @@ fn empty_slots_are_not_items() {
     assert!(serde_json::to_string(&sheet.tabs).unwrap().contains("Item 0"));
     let read = &friends::read("S", &sheet).unwrap().data.characters[0];
     assert_eq!((read.gear.keys().copied().collect::<Vec<_>>(), read.bags[0].slots.len()), (vec![4, 9], 1));
+}
+
+/// One account's file, where Pip's parts are given as (part, time).
+fn pip(times: &[(&str, i64)], stack: i64, extra: &str) -> String {
+    let times = times.iter().map(|(part, at)| format!(r#"["{part}"] = {at}, "#)).collect::<String>();
+    let bags = |n: i64| format!(r#"{{ {{ ["size"] = 4, ["slots"] = {{ {{ ["id"] = 100, ["count"] = {n} }} }} }} }}"#);
+    format!(
+        r#"["name"] = "Pip", ["level"] = {stack}, ["money"] = {stack}, ["bags"] = {}, ["bank"] = {}, ["scanned"] = {{ {times} }}, ["times"] = {{ {times} }}, {extra}"#,
+        bags(stack),
+        bags(stack)
+    )
+}
+fn file(account: &str, characters: &str, friends: &str) -> Data {
+    let lua = format!(
+        r#"CharacterSheetsDB = {{ ["schema"] = 1, ["items"] = {{ [100] = {{ ["name"] = "Copper Bar" }} }}, ["recipes"] = {{ [2657] = {{ ["name"] = "Smelt Copper", ["itemID"] = 2840, ["reagents"] = {{}} }} }},
+        ["characters"] = {{ {characters} }}, ["friends"] = {{ {friends} }} }}"#
+    );
+    let mut data = Data::from_lua(lua.as_bytes()).unwrap();
+    data.characters.iter_mut().for_each(|c| c.account = account.into());
+    data
+}
+
+#[test]
+fn the_newest_copy_of_each_part_wins_between_own_accounts() {
+    let recipes = |id: i64| format!(r#"["professions"] = {{ {{ ["name"] = "Mining", ["rank"] = {id}, ["maxRank"] = 9999 }} }}, ["recipes"] = {{ {{ ["name"] = "Mining", ["known"] = {{ [{id}] = true }} }} }}"#);
+    // Pip's own file is from before the last login, except for the bank.
+    let own = pip(&[("character", 1000), ("bags", 1000), ("bank", 3000), ("professions", 1000), ("recipes", 1000)], 1, &recipes(2657));
+    let live = pip(&[("info", 2000), ("gold", 2000), ("bags", 2000), ("bank", 2000), ("professions", 900), ("recipes", 2000)], 2, &recipes(77));
+    let friend = |kind: &str, more: &str| {
+        format!(
+            r#"{{ ["added"] = "Pip", ["kind"] = "{kind}", ["theirKind"] = "{kind}", ["parts"] = {{ "gold", "bags", "bank", "professions", "recipes" }},
+            ["recipes"] = {{ [77] = {{ ["name"] = "Smelt Copper", ["itemID"] = 2840 }} }}, ["characters"] = {{ ["Player-1-0B"] = {{ {live} }}, {more} }} }}"#
+        )
+    };
+    let new = r#"["Player-1-0C"] = { ["name"] = "Newling", ["level"] = 3, ["times"] = { ["info"] = 2500 } }"#;
+    let first = file("ONE", &format!(r#"["Player-1-0B"] = {{ {own} }}"#), "");
+    let second = file("TWO", r#"["Player-1-0A"] = { ["name"] = "Mira", ["scanned"] = { ["character"] = 2600 } }"#, &friend("own", new));
+    for order in [[&first, &second], [&second, &first]] {
+        let all = Data::together(order);
+        let c = all.characters.iter().find(|c| c.name == "Pip").unwrap();
+        let count = |bags: &[sheets_core::model::Container]| bags[0].slots[&1].count;
+        assert_eq!((c.account.as_str(), c.level, c.money, count(&c.bags), count(&c.bank)), ("ONE", 2, 2, 2, 1));
+        assert_eq!((c.part_seen("bags"), c.part_seen("bank"), c.part_seen("gold")), (2000, 3000, 2000));
+        // The rank here is newer, and the recipe has the number it has in this account.
+        assert_eq!((c.professions.len(), c.professions[0].rank, &c.professions[0].recipes[..]), (1, 2657, &[2657][..]));
+        // Made on that account since it last saved. Nothing that hasn't arrived is claimed.
+        let newling = all.characters.iter().find(|c| c.name == "Newling").unwrap();
+        assert!(newling.account == "ONE" && !newling.recorded("bags") && all.characters.len() == 3);
+    }
+    // A friend's word never changes an own character, and neither does a time in the future.
+    for wrong in [friend("friend", new), friend("own", "").replace("2000", "99999999999")] {
+        let all = Data::together([&first, &file("TWO", "", &wrong)]);
+        assert_eq!((all.characters.len(), all.characters[0].money), (1, 1));
+    }
+    // An account that is turned off doesn't come back through the other one's copy.
+    assert_eq!(Data::together([&second]).characters.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Mira"]);
+    // A sheet with only the first account is the same whatever the second one knows.
+    let share = Share { scope: Scope::Accounts, accounts: vec!["ONE".into()], ..everything() };
+    let files: BTreeMap<String, Data> = [("ONE".to_string(), first.clone()), ("TWO".to_string(), second.clone())].into();
+    let only = share::data_for(&files, &Data::together([&first, &second]), &share);
+    assert_eq!(tabs(&only, &share), tabs(&first, &share));
+}
+
+#[test]
+fn sheets_say_how_old_each_part_is() {
+    let mut data = file("ONE", &format!(r#"["Player-1-0B"] = {{ {} }}"#, pip(&[("character", 1_798_391_100), ("bags", 1_798_391_100), ("bank", 1_797_786_300)], 1, "")), "");
+    let read = |data: &Data, share: &Share| friends::read("S", &as_sheet(data, share)).unwrap().data.characters[0].clone();
+    let c = read(&data, &everything());
+    assert_eq!((c.part_seen("bags"), c.part_seen("gold"), c.part_seen("bank")), (1_798_391_100, 1_798_391_100, 1_797_786_300));
+    assert!(all_text(&data, &everything()).contains("recorded 2026-12-20"));
+    // The time of something private isn't told.
+    let quiet = Share { bank: false, ..everything() };
+    assert!(!read(&data, &quiet).scanned.contains_key("bank") && !all_text(&data, &quiet).contains("2026-12-20"));
+    data.characters[0].scanned.clear();
+    read(&data, &everything());
 }

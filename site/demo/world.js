@@ -103,11 +103,21 @@ const crafts = (list, max = 300) => list.map(([name, rank, known = 9]) => ({ id:
 const GOALS = [["boss", "Onyxia's Lair", "Bosses beaten", 1], ["boss", "Barrow Deeps", "Bosses beaten", 9], ["boss", "Hyjal Summit", "Bosses beaten", 13],
   ["raid", "Onyxia's Lair", "Drakefire Amulet", 16], ["raid", "Barrow Deeps, last bosses", "Brooch of the Wardens", 2], ["door", "City of Dalaran", "Dalaran Sewer Key", 2], ["door", "Scholomance", "Skeleton Key", 5],
   ["shortcut", "Scarlet Monastery", "The Scarlet Key", 0], ["shortcut", "Blackrock Depths", "Shadowforge Key", 2], ["unlock", "Riding", "Apprentice at level 40, Journeyman at 60", 2], ["unlock", "Cozy Sleeping Bag", "A trail of notes, from level 14", 6],
-  ["dungeon", "The Deadmines", "From level 17", 6], ["dungeon", "Uldaman", "From level 41", 9], ["dungeon", "Scholomance", "From level 58", 8]];
+  ["dungeon", "The Deadmines", "From level 17", 6], ["dungeon", "Uldaman", "From level 41", 18], ["dungeon", "Scholomance", "From level 58", 8]];
+// What some of them consist of, by name.
+const STEPS = {
+  "dungeon The Deadmines": ["The Defias Brotherhood", "Oh Brother. . .", "Collecting Memories", "Red Silk Bandanas", "Underground Assault", "Destruction in Deadmines"],
+  "dungeon Scholomance": ["Dawn's Gambit", "Doctor Theolen Krastinov, the Butcher", "Kirtonos the Herald", "The Lich, Ras Frostwhisper", "Krastinov's Bag of Horrors", "Plagued Hatchlings", "Betina Bigglezink", "Barov Family Fortune"],
+  "dungeon Uldaman": ["Solution to Doom", "The Platinum Discs", "Power Stones", "Uldaman Reagent Run", "Agmond's Fate", "A Sign of Hope", "Amulet of Secrets", "The Lost Tablets of Will", "Reclaimed Treasures", "The Shattered Necklace", "Lore for a Price", "Back to Uldaman", "Find the Gems", "Restoring the Necklace", "The Hidden Chamber", "The Platinum Discs", "Restoring the Necklace", "The Lost Dwarves"],
+  "raid Onyxia's Lair": ["Dragonkin Menace", "The True Masters", "The True Masters", "The True Masters", "The True Masters", "The True Masters", "The True Masters", "Marshal Windsor", "Abandoned Hope", "A Crumpled Up Note", "A Shred of Hope", "Jail Break!", "Stormwind Rendezvous", "The Great Masquerade", "The Dragon's Eye", "Drakefire Amulet"],
+  "unlock Cozy Sleeping Bag": ["... and that note you found", "Stepping Stones", "Scramble", "Wet Job", "Eagle's Fist", "This Must Be The Place"],
+  "door City of Dalaran": ["An Alarming Request", "Heart of Disruption"],
+};
 const progress = (done, all = true) => GOALS.map(([group, name, key, steps]) => {
   const at = done[`${group} ${name}`] ?? 0, step = Array.isArray(at) ? at[0] : at, week = Array.isArray(at) ? at[1] : null;
   const state = step === true || (steps && step >= steps) ? "ready" : step ? "started" : "none";
-  return { group, name, key, steps, step: step === true ? steps : step, state, icon: null, note: null, bank: false, one: ["door", "shortcut"].includes(group) || name.endsWith("bosses"), week, reset: week === null ? null : NOW + 3 * 86400 };
+  return { group, name, key, steps, step: step === true ? steps : step, state, icon: null, note: null, bank: false, one: ["door", "shortcut"].includes(group) || name.endsWith("bosses"), week, reset: week === null ? null : NOW + 3 * 86400,
+    parts: (STEPS[`${group} ${name}`] || []).map((quest, i) => ({ name: quest, state: state === "ready" || i < step ? "done" : state === "started" && i === step ? "active" : "missing" })) };
 }).filter(p => all || p.state !== "none");
 
 // ---- people
@@ -129,7 +139,7 @@ DATA.characters = [
     bank: [filled(28, 4, [...g("Silk Cloth", "Wool Cloth", "Linen Cloth", "Silver Thread", "Shimmer Dust", "Glowing Essence"), TREASURE[0]])],
     mail: [mail("Bram Oakhollow", "For your next robe", 12, 5, [[GOODS["Silk Cloth"], 20], [GOODS["Silver Thread"], 6]]), mail("Pip Lark", "Found this, thought of you", 26, 0, [[TREASURE[0], 1]])],
     progress: progress({ "door City of Dalaran": true, "shortcut Scarlet Monastery": true, "raid Onyxia's Lair": 0, "unlock Riding": 1, "unlock Cozy Sleeping Bag": 6, "dungeon The Deadmines": 5, "dungeon Uldaman": 2 }), professions: crafts([["Tailoring", 233], ["Enchanting", 210], ["Fishing", 75]]) }),
-  person("fern", "two", "Fern Stillwater", 28, "Night Elf", "Druid", 24, 26, {
+  person("fern", "two", "Fern Stillwater", 28, "Night Elf", "Druid", 24, 74, {
     gear: wear(28, "Leather", ["Agility", "Spirit", ""], [[1, "Antlered Circlet", 2, "crown"], [3, "Mossback Spaulders", 2], [15, "Cloak of Green Rain", 2], [5, "Harness of the Glade", 3], [9, "Bark Wraps", 1], [10, "Gardener's Gloves", 2], [6, "Woven Vine Belt", 2], [7, "Mossback Leggings", 2], [8, "Traveler's Boots", 2], [11, "Ring of First Frost", 2], [16, "Riverstone Mace", 3, "hammer"], [17, "Bundle of Dry Reeds", 2, "sprout"]]),
     bags: [filled(16, 6, [USABLE[0], ...g("Lakeleaf", "Sunpetal", "Mossroot", "Nightbell", "Raw River Trout")])], bank: [filled(28, 11, g("Lakeleaf", "Sunpetal", "Mossroot", "Nightbell"))],
     progress: progress({ "unlock Cozy Sleeping Bag": 4, "dungeon The Deadmines": 6 }), professions: crafts([["Alchemy", 142], ["Herbalism", 150], ["Cooking", 119]], 150) }),
@@ -137,6 +147,8 @@ DATA.characters = [
     gear: wear(17, "Leather", ["Agility", "Stamina", ""], [[3, "Patched Shoulderpads", 1], [15, "Threadbare Cape", 1], [5, "Dockside Vest", 2], [4, "Striped Sailor's Shirt", 1], [9, "Rope Bracers", 1], [10, "Nimble Fingers", 2], [6, "Many-Pocketed Belt", 2], [7, "Dockside Breeches", 1], [8, "Traveler's Boots", 2], [11, "Borrowed Ring", 2], [16, "Letter Opener", 2], [17, "Butter Knife", 1, "sword"]]),
     bags: [filled(16, 1, [USABLE[4], USABLE[5], ...g("Light Leather", "Linen Cloth")])], unrecorded: ["bank", "mail"], progress: progress({ "unlock Cozy Sleeping Bag": 1, "dungeon The Deadmines": 1 }), professions: crafts([["Leatherworking", 71, 1], ["Skinning", 78], ["First Aid", 40]], 150) }),
 ];
+// A bank is often recorded less recently than the rest.
+DATA.characters[0].scanned.bank = NOW - 6 * 86400;
 const copy = value => structuredClone(value);
 /** Someone who shares a sheet, or shares in the game when `more` says so. */
 function friend(id, name, minutes, sections, characters, more) {
@@ -145,9 +157,9 @@ function friend(id, name, minutes, sections, characters, more) {
 const share = (id, name, parts, more) => ({ id, name, scope: "accounts", accounts: ["one", "two"], characters: [], skip: [], own: {}, auto: true, accountNames: false, sheetId: `demo-${id}`, title: null, publishedAt: NOW - 240, ...Object.fromEntries(PARTS.map(([key]) => [key, parts.includes(key)])), ...more });
 const EVERYTHING = PARTS.map(p => p[0]);
 const world = {
-  game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: "0.14.0", versions: { app: "0.15.0", addon: "0.14.0", sheet: 9 }, updates: { app: null, waiting: false, checkedAt: NOW - 1800, problem: null }, updateHours: 6,
+  game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: "0.15.0", versions: { app: "0.16.0", addon: "0.15.0", sheet: 10 }, updates: { app: null, waiting: false, checkedAt: NOW - 1800, problem: null }, updateHours: 6,
   data: DATA, dataError: null, savedAt: NOW - 130, googleReady: true, signedIn: true, shareErrors: {}, friendMinutes: 15, quitOnClose: false, hideInGame: false,
-  accounts: [{ id: "one", name: "Main", used: true, characters: 2 }, { id: "two", name: "Alts", used: true, characters: 2 }],
+  accounts: [{ id: "one", name: "Main", used: true, characters: 2, savedAt: NOW - 150 }, { id: "two", name: "Alts", used: true, characters: 2, savedAt: NOW - 3 * 86400 }],
   shares: [share("a", "My characters", EVERYTHING, { accountNames: true }), share("b", "What I can craft", ["professions", "recipes"])],
   friends: [friend("jo", "Jo", 6, ["gear", "bags", "professions", "recipes"], [
     person("pip", "", "Pip Lark", 58, "Human", "Priest", 0, 0, { gear: wear(58, "Cloth", ["Spirit", "Intellect", "Increases healing done by spells by up to 22."], [[1, "Halo of Plain Tin", 3, "crown"], [3, "Mantle of Kind Words", 3], [15, "Shawl of the Night Watch", 2], [5, "Vestments of Morning", 4], [10, "Gloves of Kind Words", 3], [6, "Cord of Plain Prayer", 2], [7, "Skirt of Morning", 3], [8, "Sandals of the Mile", 3], [11, "Ring of Second Chances", 4], [13, "Little Brass Bell", 3], [16, "Candlebearer", 3, "staff"], [18, "Wand of Low Light", 2, "wand"]]), bags: [filled(16, 7, [USABLE[1], USABLE[2], ...g("Sunpetal", "Silk Cloth", "Nightbell")])], professions: crafts([["Alchemy", 288], ["Herbalism", 291], ["First Aid", 300]]) }),

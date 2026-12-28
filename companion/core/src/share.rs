@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 /// The version of the sheets this app makes: which tabs and columns they have, and
 /// how they look. `versions check` raises it when any of that changes, and existing
 /// sheets are then laid out again.
-pub const LAYOUT: u32 = 9;
+pub const LAYOUT: u32 = 10;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -199,6 +199,28 @@ fn number(n: i64) -> Cell {
     Cell::Number(n as f64)
 }
 
+/// The columns with the quests or bosses of a progress row, and what they are called there.
+pub const DEEDS: [(&str, &str); 3] = [("done", "Finished"), ("active", "In the quest log"), ("missing", "Missing")];
+/// Quests have commas in their names.
+pub const BETWEEN: &str = "; ";
+
+fn deeds(a: &crate::model::Milestone, state: &str) -> String {
+    a.parts.iter().filter(|p| p.state == state).map(|p| p.name.as_str()).collect::<Vec<_>>().join(BETWEEN)
+}
+
+/// A bank is often much older than the bags. Friends' apps use these to keep the
+/// newest copy of each part.
+pub const PART_TIMES: [(&str, &str); 8] = [
+    ("gear", "Gear recorded"),
+    ("bags", "Bags recorded"),
+    ("bank", "Bank recorded"),
+    ("mail", "Mail recorded"),
+    ("professions", "Professions recorded"),
+    ("recipes", "Recipes recorded"),
+    ("progress", "Progress recorded"),
+    ("gold", "Gold recorded"),
+];
+
 /// "2026-12-27 17:05 UTC", which people can read and friends' apps can too.
 pub(crate) fn time(at: i64) -> String {
     if at <= 0 {
@@ -237,14 +259,11 @@ pub fn read_time(text: &str) -> Option<i64> {
 /// Only what was recorded on the accounts in this sheet. Item details from
 /// another account could otherwise fill gaps and give that account away.
 pub fn data_for(accounts: &BTreeMap<String, Data>, everyone: &Data, share: &Share) -> Data {
-    let mut data = Data::default();
-    for (id, account) in accounts {
-        // `everyone` leaves out the accounts that are turned off.
-        if everyone.characters.iter().any(|c| c.account == *id && share.includes(c)) {
-            data.merge(account.clone());
-        }
-    }
-    data
+    // `everyone` leaves out the accounts that are turned off.
+    let chosen = accounts.iter().filter(|(id, _)| everyone.characters.iter().any(|c| c.account == **id && share.includes(c)));
+    // Newer copies that only an account outside this sheet has stay out as well: the
+    // sheet would otherwise change whenever that account was played.
+    Data::together(chosen.map(|(_, account)| account))
 }
 
 /// The same for the same tabs, so a sheet isn't touched when nothing in it
@@ -434,13 +453,16 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
                     text(&a.key),
                     text(if !a.is_key() { "" } else if a.one { ONE_NEEDS_IT } else { ALL_NEED_IT }),
                     a.icon.map_or(text(""), number),
+                    text(deeds(a, "done")),
+                    text(deeds(a, "active")),
+                    text(deeds(a, "missing")),
                 ]
             })
             .collect();
         tabs.push(Tab {
             id: TAB_IDS[7],
             title: "Progress",
-            header: vec!["Character", "Kind", "What", "Status", "Done", "Out of", "Done this week", "Week ends", "Next", "Details", "Who needs it", "Icon"],
+            header: vec!["Character", "Kind", "What", "Status", "Done", "Out of", "Done this week", "Week ends", "Next", "Details", "Who needs it", "Icon", DEEDS[0].1, DEEDS[1].1, DEEDS[2].1],
             rows,
         });
     }
@@ -473,13 +495,20 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
     tabs.push(Tab {
         id: TAB_IDS[6],
         title: "What's shared",
-        header: vec!["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Gold", "Last recorded", SHEET_VERSION],
+        header: ["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Gold", "Last recorded", SHEET_VERSION]
+            .into_iter()
+            .chain(PART_TIMES.map(|(_, title)| title))
+            .collect(),
         rows: chosen
             .iter()
             .map(|c| {
                 std::iter::once(text(c.full_name()))
                     .chain(PARTS.iter().map(|part| text(state(c, part))))
                     .chain([yes_no(share.shares(c, "gold")), text(time(c.last_seen())), number(LAYOUT.into())])
+                    .chain(PART_TIMES.map(|(part, _)| {
+                        let there = share.shares(c, part) && c.recorded(part);
+                        text(if there { time(c.part_seen(part)) } else { String::new() })
+                    }))
                     .collect()
             })
             .collect(),

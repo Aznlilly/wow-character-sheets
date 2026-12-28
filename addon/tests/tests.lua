@@ -329,6 +329,14 @@ for _, row in ipairs(NS.Professions({ parts = { professions = { data = { [356] =
 end
 check("primary professions come first", table.concat(order, ",") == "Mining,Tailoring,Cooking,Erste Hilfe,Fishing")
 
+do
+	local now = GetServerTime()
+	local char = { scanned = { gear = now - 60, bank = now - 9 * 86400, professions = now - 60 }, times = nil }
+	local entry = { parts = { gear = { char = char }, bank = { char = char }, professions = { char = char }, recipes = { char = { times = { recipes = now - 3 * 86400 } } } } }
+	check("every tab has its own age", NS.RecordedAt(entry, "gear") == now - 60 and NS.RecordedAt(entry, "bank") == now - 9 * 86400 and NS.RecordedAt(entry, "mail") == nil)
+	check("professions are as old as their recipes", NS.RecordedAt(entry, "professions") == now - 3 * 86400)
+end
+
 -- ---- Data saved by another version of the addon
 local function reload(saved, schema, upgrades)
 	CharacterSheetsDB, NS.schema, NS.upgrades, NS.keptAside, NS.errors.saved = saved, schema, upgrades, nil, nil

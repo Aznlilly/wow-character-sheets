@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Character Sheets
 ## Notes: Share your characters with friends: gear, bags, bank, mail, professions, recipes and raid progress. See theirs next to yours and search everyone at once.
-## Version: 0.14.0
+## Version: 0.15.0
 ## IconTexture: Interface\AddOns\CharacterSheets\Media\logo.tga
 ## SavedVariables: CharacterSheetsDB
 
@@ -11,6 +11,7 @@ Core.lua
 Update.lua
 Scan.lua
 ProgressData.lua
+ProgressQuests.lua
 Progress.lua
 Data.lua
 Sync.lua

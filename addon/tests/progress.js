@@ -41,8 +41,52 @@ module.exports = world => {
     end
     local key
     for _, row in ipairs(NS.Character().progress) do if row.key == "The Scarlet Key" then key = row end end
+    -- What is behind a row, by name.
+    function states(row)
+      local out = {}
+      for _, part in ipairs(row and row.parts or {}) do out[#out + 1] = part.name .. "=" .. (part.state or "missing") end
+      return table.concat(out, ", ")
+    end
+    local chain = states(mine("raid", "Onyxia's Lair"))
+    check("the steps of a key", chain:find("^Dragonkin Menace=done, The True Masters=done, The True Masters=active, The True Masters=missing") and #mine("raid", "Onyxia's Lair").parts == 16)
+    check("bosses by name", states(deeps) == "First=done, Second=done, Third=missing")
+    check("no names for a raid nobody was in", mine("boss", "Onyxia's Lair").parts == nil)
+    for _, row in ipairs(NS.Character().progress) do
+      if row.group == "dungeon" then check(row.name .. " names each quest", #row.parts == row.steps and not states(row):find("Quest %d")) end
+    end
     check("a key on the keyring counts", key and key.state == "ready")
     check("a dungeon counts its quests", count(NS.Character().progress, "dungeon") > 20)`);
+
+  // Every list only has what the character's side, race and class can do.
+  A(`local char, sides = NS.Character(), { Alliance = "Horde", Horde = "Alliance" }
+    local kept = { UnitRace, UnitFactionGroup, UnitClass, GetServerTime }
+    local listed = {}
+    for _, dungeon in ipairs(NS.DUNGEONS) do
+      for _, side in ipairs({ "Alliance", "Horde" }) do
+        for _, id in ipairs(dungeon[side] or {}) do for _, one in ipairs(type(id) == "table" and id or { id }) do listed[one] = side end end
+      end
+    end
+    local function as(race, faction, class)
+      UnitRace, UnitFactionGroup, UnitClass = function() return race, race end, function() return faction, faction end, function() return class, class end
+      local other = { guid = race .. faction .. class, name = "X", classFile = class, raceFile = race }
+      NS.scans.progress(other)
+      return other.progress
+    end
+    local function names(list, name) for _, row in ipairs(list) do if row.name == name then return states(row) end end end
+    for race, faction in pairs({ Human = "Alliance", Gnome = "Alliance", Orc = "Horde", Tauren = "Horde", Skyborne = "Horde" }) do
+      for _, row in ipairs(as(race, faction, "WARRIOR")) do
+        for _, part in ipairs(row.parts or {}) do check(row.name .. " has nothing of the other side", listed[part.id] ~= sides[faction]) end
+      end
+    end
+    check("Horde only", names(as("Dwarf", "Alliance", "SHAMAN"), "Sunken Temple reward") == nil and names(as("Orc", "Horde", "SHAMAN"), "Sunken Temple reward"):find("Da Voodoo", 1, true))
+    check("a way for each race", names(as("NightElf", "Alliance", "DRUID"), "Bear Form"):find("Back to Darnassus", 1, true) and names(as("Tauren", "Horde", "DRUID"), "Bear Form"):find("Back to Thunder Bluff", 1, true)
+      and names(as("Skyborne", "Horde", "DRUID"), "Bear Form"):find("Strength and Mercy", 1, true) and not names(as("Tauren", "Horde", "DRUID"), "Bear Form"):find("Darnassus", 1, true))
+    check("several ways to choose from", names(as("Human", "Alliance", "WARRIOR"), "First warrior weapon") == "Dead-tooth Jack=missing, Grey Iron Weapons=missing, Weapons of Elunite=missing")
+    Game.active[1681], Game.quests[1680] = true, true
+    check("the way that was begun", names(as("Human", "Alliance", "WARRIOR"), "First warrior weapon") == "Tormus Deepforge=done, Ironband's Compound=active, Grey Iron Weapons=missing")
+    Game.active[1681], Game.quests[1680] = nil, nil
+    UnitRace, UnitFactionGroup, UnitClass = unpack(kept)
+    NS.scans.progress(char)`);
 
   // It starts off, for everyone.
   A(`NS.AddFriend("Pip Oakhollow")`);
@@ -58,20 +102,38 @@ module.exports = world => {
     check("shared", rows(got, "boss", "Barrow Deeps").week == 2 and rows(got, "boss", "Barrow Deeps").reset == ServerTime + 86400 and rows(got, "raid", "Onyxia's Lair").step == 2)
     check("only what was started goes out", not rows(got, "boss", "Onyxia's Lair") and #got < 12)
     for _, row in ipairs(got) do check("where a key lies stays private", row.bank == nil) end
+    -- The same names, from the numbers.
+    local function states(row) local out = {}; for _, part in ipairs(row.parts) do out[#out + 1] = part.name .. "=" .. (part.state or "missing") end return table.concat(out, ", ") end
+    check("what is behind it", states(rows(got, "raid", "Onyxia's Lair")):find("^Dragonkin Menace=done, The True Masters=done, The True Masters=active, The True Masters=missing") and states(rows(got, "boss", "Barrow Deeps")) == "First=done, Second=done, Third=missing")
+    NS.OpenWindow("progress")
+    local list = CharacterSheetsWindow.pages.progress.list
+    local function find(text) for at, line in ipairs(list.lines) do if (line.text or line.step) == text then return line, at end end end
+    check("closed at first", find("Barrow Deeps").open == false and not find("Third"))
+    find("Barrow Deeps").click()
+    check("opens", find("Barrow Deeps").open and find("Third").right:find("^Missing") and find("First").right:find("Missing") == nil)
+    find("Barrow Deeps").click()
+    check("closes", not find("Third"))
+    -- What this character hasn't begun is one line, which opens too.
+    local folded
+    for _, line in ipairs(list.lines) do if line.text and line.text:find("^Not started") and line.sub:find("Deadmines") then folded = line end end
+    folded.click(); find("The Deadmines").click()
+    check("quests nobody has begun", find("Red Silk Bandanas").right:find("Missing", 1, true))
     NS.OpenWindow("progress"); NS.SearchFor("onyxia")`);
   const before = sent.a;
   settle();
   A(`Fire("QUEST_TURNED_IN")`);
   settle();
   if (sent.a !== before) throw new Error("Progress that stayed the same was sent again");
+  const said = log.length;
   A(`Game.quests[4184] = true; Game.active[4184] = nil; Fire("QUEST_TURNED_IN")`);
   settle();
   B(`check("a change arrives", rows(theirs("Player-9-000A").progress, "raid", "Onyxia's Lair").step == 3)`);
-  if (sent.a - before > (c ? 4 : 2)) throw new Error("One quest took " + (sent.a - before) + " messages");
+  if (log.slice(said).some(m => m.from === "b" && /^h/i.test(m.text))) throw new Error("A change could not be put together from its rows");
+  if (sent.a - before > (c ? 5 : 3)) throw new Error("One quest took " + (sent.a - before) + " messages");
 
   // An older addon doesn't know this part. It gets everything else, once.
   if (c) {
-    C(`local got = theirs("Player-9-000A"); check("an older addon still gets the rest", got and got.name == "Mira" and got.professions and got.progress == nil and NS.errors.sync == nil)`);
+    C(`local got = theirs("Player-9-000A"); check("an older addon still gets the rest", got and got.name == "Mira" and got.professions and not (got.progress and got.progress[1].parts) and NS.errors.sync == nil)`);
     const quiet = sent.a;
     for (let i = 0; i < 5; i++) settle();
     if (sent.a !== quiet) throw new Error("An older addon keeps asking");

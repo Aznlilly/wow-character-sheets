@@ -1,8 +1,8 @@
 //! Reads a sheet this app published on a friend's computer back into characters.
 //! People can edit their sheets, so columns are found by name and anything
 //! unexpected is skipped.
-use crate::model::{is_secondary, picture_from_link, Milestone, Character, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
-use crate::share::{read_time, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, QUALITIES, SLOTS, TAB_IDS};
+use crate::model::{is_secondary, picture_from_link, Character, Deed, Milestone, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
+use crate::share::{read_time, BETWEEN, DEEDS, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, QUALITIES, SLOTS, TAB_IDS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -201,6 +201,14 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
             if let (Some(who), Some(at)) = (t.text(row, "Character").and_then(|who| index.get(&who).copied()), at) {
                 characters[who].scanned.insert("sheet".into(), at);
             }
+            // Sheets before version 10 only have the one time.
+            if let Some(&who) = t.text(row, "Character").and_then(|who| index.get(&who)) {
+                for (part, title) in PART_TIMES {
+                    if let Some(at) = t.text(row, title).and_then(|time| read_time(&time)) {
+                        characters[who].scanned.insert(part.into(), at);
+                    }
+                }
+            }
             if let (Some(who), Some(NOT_SHARED)) = (t.text(row, "Character").and_then(|who| index.get(&who).copied()), t.text(row, "Gold").as_deref()) {
                 if people.has("Gold") {
                     characters[who].private.push("gold".into());
@@ -290,6 +298,13 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
                 bank: false,
                 week: t.number(row, "Done this week").map(|n| n as i64),
                 reset: t.text(row, "Week ends").and_then(|time| read_time(&time)),
+                parts: DEEDS
+                    .iter()
+                    .flat_map(|(state, column)| {
+                        let names = t.text(row, column).unwrap_or_default();
+                        names.split(BETWEEN).filter(|n| !n.is_empty()).map(|n| Deed::new(n, Some(state))).collect::<Vec<_>>()
+                    })
+                    .collect(),
             });
         }
     }

@@ -21,7 +21,15 @@ local function Any(ids, test)
 	return false
 end
 
--- How many quests are done, out of how many, and the next one.
+-- What a row consists of: quests or bosses, done, in the quest log ("active"), or neither.
+local function Part(id, name, state)
+	return { id = id, name = name or ns.QUESTS[id] or ("Quest " .. id), state = state or nil }
+end
+local function StateOf(id)
+	return Done(id) and "done" or Active(id) and "active" or nil
+end
+
+-- How many quests are done, out of how many, the next one, and all of them.
 local function Quests(thing, faction)
 	local all, quests = thing.quests, {}
 	all = all and (all[faction] or all[1] and all) or {}
@@ -38,15 +46,18 @@ local function Quests(thing, faction)
 	if thing.any then
 		return last > 0 and 1 or 0, 1, quests[1].quest
 	end
-	for _, step in ipairs(quests) do
+	local parts = {}
+	for index, step in ipairs(quests) do
 		-- Nobody gets a later quest without the ones before it.
-		if step.done or step.place < last then
+		local over = step.done or step.place < last
+		parts[index] = Part(step.quest[1], step.quest[2], over and "done" or StateOf(step.quest[1]))
+		if over then
 			done = done + 1
 		elseif not following or Active(step.quest[1]) and not following.active then
 			following = { step.quest[1], step.quest[2], active = Active(step.quest[1]) }
 		end
 	end
-	return done, #quests, following
+	return done, #quests, following, parts
 end
 
 -- Every item in the bags, worn, on the keyring, and in the bank as it was last seen.
@@ -85,10 +96,10 @@ local function Carried(char)
 end
 
 local function Look(thing, faction, find)
-	local done, steps, following = Quests(thing, faction)
+	local done, steps, following, parts = Quests(thing, faction)
 	local row = {
 		name = thing.name, key = thing.key, group = thing.group, one = thing.one,
-		state = "none", step = done, steps = thing.any and 0 or steps,
+		state = "none", step = done, steps = thing.any and 0 or steps, parts = steps > 1 and parts or nil,
 	}
 	local where
 	for _, id in ipairs(thing.items or {}) do
@@ -139,13 +150,20 @@ end
 
 -- How many quests of a list are done.
 local function Count(done, steps, lists, list)
+	list.parts = list.parts or {}
 	for _, ids in ipairs(lists or {}) do
 		steps = steps + 1
-		if Any(ids, Done) then
-			done = done + 1
-		elseif Any(ids, Active) then
-			list.active = true
+		-- Of several versions of one quest, the one that this character has or had.
+		local part
+		for _, id in ipairs(type(ids) == "table" and ids or { ids }) do
+			local state = StateOf(id)
+			if not part or state == "done" or state and not part.state then
+				part = Part(id, nil, state)
+			end
 		end
+		list.parts[#list.parts + 1] = part
+		done = done + (part.state == "done" and 1 or 0)
+		list.active = list.active or part.state == "active"
 	end
 	return done, steps
 end
@@ -174,8 +192,13 @@ local function Raids(char, rows)
 			local week = 0
 			for boss = 1, total or 0 do
 				local who, _, dead = GetSavedInstanceEncounterInfo(index, boss)
-				if ns.Clean(dead) and ns.Clean(who) then
-					raid.bosses[ns.Clean(who)] = true
+				who = ns.Clean(who)
+				if who then
+					raid.names = raid.names or {}
+					raid.names[boss] = who
+				end
+				if ns.Clean(dead) and who then
+					raid.bosses[who] = true
 					week = week + 1
 				end
 			end
@@ -200,10 +223,29 @@ local function Raids(char, rows)
 			done = done + 1
 		end
 		done = math.min(math.max(done, raid.week or 0), raid.total)
+		-- The game only tells the names once someone is saved to the raid.
+		local parts, listed = {}, {}
+		for boss = 1, raid.names and raid.total or 0 do
+			local who = raid.names[boss]
+			if who and not listed[who] then
+				listed[who] = true
+				parts[#parts + 1] = { name = who, state = raid.bosses[who] and "done" or nil }
+			end
+		end
+		local others = {}
+		for who in pairs(raid.bosses) do
+			if not listed[who] then
+				others[#others + 1] = { name = who, state = "done" }
+			end
+		end
+		table.sort(others, function(a, b) return a.name < b.name end)
+		for _, part in ipairs(others) do
+			parts[#parts + 1] = part
+		end
 		local current = raid.reset and raid.reset > now and raid.week or nil
 		rows[#rows + 1] = {
 			name = name, key = "Bosses beaten", group = "boss", state = State(done, raid.total), step = done, steps = raid.total,
-			week = current, reset = current and raid.reset or nil,
+			week = current, reset = current and raid.reset or nil, parts = #parts > 0 and parts or nil,
 		}
 	end
 	char.raids = kept
@@ -227,18 +269,84 @@ local function Unlocks(rows)
 		local done, steps = Count(0, 0, unlock[3], list)
 		if Any(unlock[3][steps], Done) then
 			done = steps
+			for _, part in ipairs(list.parts) do
+				part.state = "done"
+			end
 		end
-		rows[#rows + 1] = { name = unlock[1], key = unlock[2], group = "unlock", state = State(done, steps, list.active), step = done, steps = steps }
+		rows[#rows + 1] = { name = unlock[1], key = unlock[2], group = "unlock", state = State(done, steps, list.active), step = done, steps = steps, parts = list.parts }
 	end
 end
 
-local function ClassQuests(class, faction, rows)
+local SIDES = {
+	Human = "Alliance", Dwarf = "Alliance", NightElf = "Alliance", Gnome = "Alliance",
+	Orc = "Horde", Scourge = "Horde", Tauren = "Horde", Troll = "Horde", SkyborneA = "Alliance", SkyborneH = "Horde",
+}
+
+-- The steps of a class quest for this character. Many have a way for each race, and some
+-- have several to choose from: then it is the one that was begun.
+local function Steps(key, race, faction)
+	race = race and race:lower():find("skyborn") and "Skyborne" .. faction:sub(1, 1) or race
+	local best, points, choice, own = nil, -1, {}, false
+	for _, way in ipairs(ns.CLASS_STEPS[key] or {}) do
+		local fits, exact = not way[1], false
+		for who in (way[1] or ""):gmatch("%S+") do
+			-- A race this version doesn't know gets everything of its side.
+			fits = fits or who == faction or who == race or not SIDES[race] and SIDES[who] == faction
+			exact = exact or who == race
+		end
+		if fits then
+			local begun = 0
+			for index = 2, #way do
+				begun = begun + (StateOf(way[index]) and 1 or 0)
+			end
+			-- What is meant for the race goes before what is open to the whole side.
+			begun = begun + (exact and 0.5 or 0)
+			if begun > points then
+				best, points = way, begun
+			end
+			if exact and not own then
+				own, choice = true, {}
+			end
+			if exact or not own then
+				choice[#choice + 1] = way
+			end
+		end
+	end
+	if not best then
+		return nil
+	end
+	local parts, last = {}, 0
+	if points < 1 then
+		local names, different = {}, 0
+		for index, way in ipairs(choice) do
+			local id = way[#way]
+			parts[index] = Part(id)
+			different = different + (names[ns.QUESTS[id]] and 0 or 1)
+			names[ns.QUESTS[id] or id] = true
+		end
+		if #choice > 1 and different == #choice then
+			return parts, "One of these is enough"
+		end
+		parts = {}
+	end
+	for index = 2, #best do
+		last = Done(best[index]) and index or last
+	end
+	for index = 2, #best do
+		parts[#parts + 1] = Part(best[index], nil, index <= last and "done" or StateOf(best[index]))
+	end
+	return parts
+end
+
+local function ClassQuests(class, race, faction, rows)
 	for _, quest in ipairs(ns.CLASS_QUESTS) do
 		if quest[1] == class and (not quest[7] or quest[7] == faction) then
 			local begun = Any(quest[5], Active) or Any(quest[6] or {}, Active) or Any(quest[6] or {}, Done)
+			local parts, note = Steps(class .. "/" .. quest[3], race, faction)
 			rows[#rows + 1] = {
 				name = quest[3], key = ("Level %d: %s"):format(quest[2], quest[4]), group = "class",
 				state = Any(quest[5], Done) and "ready" or begun and "started" or "none", step = 0, steps = 0,
+				parts = parts and #parts > 1 and parts or nil, note = note,
 			}
 		end
 	end
@@ -251,7 +359,7 @@ local function Dungeons(faction, rows)
 		done, steps = Count(done, steps, dungeon[faction], list)
 		if steps > 0 then
 			rows[#rows + 1] = {
-				name = dungeon[1], key = "From level " .. dungeon[2], group = "dungeon", state = State(done, steps, list.active), step = done, steps = steps,
+				name = dungeon[1], key = "From level " .. dungeon[2], group = "dungeon", state = State(done, steps, list.active), step = done, steps = steps, parts = list.parts,
 			}
 		end
 	end
@@ -287,6 +395,15 @@ local function Same(a, b)
 				return false
 			end
 		end
+		local parts, others = row.parts or {}, b[index].parts or {}
+		if #parts ~= #others then
+			return false
+		end
+		for at, part in ipairs(parts) do
+			if part.id ~= others[at].id or part.name ~= others[at].name or part.state ~= others[at].state then
+				return false
+			end
+		end
 	end
 	return true
 end
@@ -313,7 +430,7 @@ function ns.scans.progress(char)
 		end
 	end
 	Unlocks(rows)
-	ClassQuests(char.classFile, faction, rows)
+	ClassQuests(char.classFile, char.raceFile, faction, rows)
 	Dungeons(faction, rows)
 	-- Quests stay done. Less than before means the game hasn't loaded them yet, or
 	-- that a key is gone. Looking again tells.

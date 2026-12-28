@@ -150,6 +150,13 @@ fn character(c: &Character, source: &Source) -> String {
             t.text("name", Some(&a.name)).text("key", Some(&a.key)).text("group", Some(&a.group)).text("state", Some(&a.state));
             t.number("step", Some(a.step)).number("steps", Some(a.steps)).text("note", a.note.as_deref()).number("icon", a.icon);
             t.number("week", a.week).number("reset", a.reset);
+            if !a.parts.is_empty() {
+                t.raw("parts", &list(a.parts.iter().map(|p| {
+                    let mut part = Table::default();
+                    part.text("name", Some(&p.name)).text("state", Some(p.state.as_str()).filter(|s| *s != "missing"));
+                    part.end()
+                })));
+            }
             for (key, on) in [("one", a.one), ("bank", a.bank)] {
                 if on {
                     t.raw(key, "true");
