@@ -858,7 +858,7 @@ function pages.characters(parent)
 				end
 				cards[index] = {
 					crest = entry.char, text = ns.FullName(entry.char), color = skin.ClassColor(entry.char), sub = About(entry.char),
-					facts = facts, click = function() OpenCharacter(entry) end,
+					facts = facts, saved = (entry.saved or 0) > 0 and "Saved " .. ns.Clock(entry.saved) or nil, click = function() OpenCharacter(entry) end,
 				}
 			end
 			InRows(lines, cards, skin.CARDS, "cards")

@@ -15,3 +15,6 @@ client_secret*.json
 
 # Copied into the site when it is published, see .github/workflows/site.yml
 /site/demo/ui/
+
+# Plans for later. Kept on this PC and in the project, never in the repo
+/future-plans/

@@ -713,14 +713,15 @@ kinds.tree = {
 	end,
 }
 
--- Cards next to each other are as tall as the one with the most facts.
-local CARD_TOP, FACT = 62, 18
+-- Cards next to each other are as tall as the one with the most facts, with the
+-- time at the bottom.
+local CARD_TOP, FACT, SAVED = 62, 18, 22
 local function CardHeight(line)
-	local most = 0
+	local most, saved = 0, false
 	for _, card in ipairs(line.cards) do
-		most = math.max(most, #card.facts)
+		most, saved = math.max(most, #card.facts), saved or card.saved ~= nil
 	end
-	return CARD_TOP + (most > 0 and most * FACT + 8 or 0)
+	return CARD_TOP + (most > 0 and most * FACT + 8 or 0) + (saved and SAVED or 0)
 end
 
 kinds.cards = {
@@ -739,6 +740,9 @@ kinds.cards = {
 			card.name:SetPoint("TOPRIGHT", -10, -11)
 			card.about:SetPoint("TOPLEFT", 60, -33)
 			card.about:SetPoint("TOPRIGHT", -10, -33)
+			card.saved = skin.Text(card, "small", "faint")
+			card.saved:SetPoint("BOTTOMLEFT", 12, 10)
+			card.saved:SetPoint("BOTTOMRIGHT", -12, 10)
 			card.facts = {}
 			card:SetScript("OnEnter", function(self) skin.Paint(self.tint, self.color, 0.22) end)
 			card:SetScript("OnLeave", function(self) skin.Paint(self.tint, self.color, 0.12) end)
@@ -754,6 +758,7 @@ kinds.cards = {
 			card.name:SetText(content.text)
 			skin.Paint(card.name, content.color)
 			card.about:SetText(content.sub)
+			card.saved:SetText(content.saved or "")
 			Reuse(card.facts, #content.facts, function(at)
 				local fact = CreateFrame("Frame", nil, card)
 				fact:SetPoint("TOPLEFT", 12, -CARD_TOP - (at - 1) * FACT)

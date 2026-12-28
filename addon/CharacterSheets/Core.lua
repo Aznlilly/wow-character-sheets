@@ -1,7 +1,7 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.19.0"
+ns.version = "0.20.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.

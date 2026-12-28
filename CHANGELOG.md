@@ -13,6 +13,22 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+
+## Sheet 16 (2026-12-28)
+
+- New: the Overview and the Armory say when each character was last saved, in UTC.
+- Fix: "Last recorded" no longer counts the gold history, which is also worked out for characters nobody played.
+
+## Addon 0.20.0 (2026-12-28)
+
+- New: every character card says when that character was last saved, on your own clock.
+- Fix: characters you hadn't played no longer looked freshly updated because of their gold history.
+
+## App 0.23.0 (2026-12-28)
+
+- New: every character card says when the game last saved that character, on your own clock.
+- Fix: characters you hadn't played no longer looked freshly updated because of their gold history.
+
 ## App 0.22.1 (2026-12-27)
 
 - Fix: "Check now" looks at the app and the addon each on their own, installs a newer addon right away, and says what happened with both.

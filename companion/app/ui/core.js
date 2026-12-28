@@ -101,10 +101,14 @@ function part(src, c, name) {
   const rank = s => s.state === "private" ? 2 : s.state === "unrecorded" ? 1 : 0;
   return states.sort((a, b) => rank(a) - rank(b) || seenAt(b.from.c, name) - seenAt(a.from.c, name))[0];
 }
-/** When something was recorded, for one part if that is known. What claims to come from the future proves nothing. */
+/** The app speaks English, so months do too. The rest is how this computer writes dates. */
+const DATES = navigator.language.startsWith("en") ? [] : "en-GB";
+const possible = at => at <= Date.now() / 1000 + 600;
+/** When something was recorded, for one part if that is known. What claims to come from the future proves nothing,
+    and the gold history is worked out later, also for characters nobody played. */
 function seenAt(c, name) {
-  const at = c.scanned[name] ?? (name === "gold" ? c.scanned.character : undefined) ?? Math.max(0, ...Object.values(c.scanned));
-  return at > Date.now() / 1000 + 600 ? 0 : at;
+  const at = c.scanned[name] ?? (name === "gold" ? c.scanned.character : undefined) ?? Math.max(0, ...Object.entries(c.scanned).filter(([key, at]) => key !== "history" && possible(at)).map(([, at]) => at));
+  return possible(at) ? at : 0;
 }
 function isEmpty(c, name) {
   if (name === "gear") return !Object.keys(c.gear).length;
@@ -130,6 +134,14 @@ function ago(seconds) {
   if (s < 3600) return format.format(-Math.floor(s / 60), "minute");
   if (s < 86400) return format.format(-Math.floor(s / 3600), "hour");
   return format.format(-Math.floor(s / 86400), "day");
+}
+/** A day and time on this computer's clock. What is stored and shared is always UTC. */
+function clock(seconds) {
+  const at = new Date(seconds * 1000), now = new Date();
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(at).setHours(0, 0, 0, 0)) / (DAY * 1000));
+  const day = days <= 0 ? "today" : days === 1 ? "yesterday"
+    : at.toLocaleDateString(DATES, { day: "numeric", month: "short", year: at.getFullYear() === now.getFullYear() ? undefined : "numeric" });
+  return `${day}, ${at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
 }
 function money(copper) {
   return `${Math.floor(copper / 10000).toLocaleString()}g ${Math.floor(copper / 100) % 100}s`;

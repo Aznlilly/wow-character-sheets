@@ -133,7 +133,8 @@ function GetMoneyString(money) return money .. "c" end
 function GetCursorPosition() return 200, 100 end
 function IsModifiedClick() return false end
 function ReloadUI() Reloaded = true end
-date = os.date
+date, time = os.date, os.time
+function GetCVarBool(name) return name == "timeMgrUseMilitaryTime" and Game24 == true end
 math.atan2 = math.atan2 or math.atan
 ITEM_QUALITY_COLORS = { [1] = { r = 1, g = 1, b = 1 }, [3] = { r = 0, g = 0.4, b = 0.9 } }
 C_ClassColor = { GetClassColor = function() return { r = 0.2, g = 0.8, b = 0.9 } end }

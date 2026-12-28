@@ -17,6 +17,17 @@ module.exports = world => {
   `;
   all(game);
   later(0);
+  // The time on the cards: on the reader's own clock, whatever it is set to.
+  A(`local was = ServerTime
+    local function at(day, hour, minute, month) return os.time({ year = 2026, month = month or 3, day = day, hour = hour, min = minute }) end
+    ServerTime = at(10, 0, 20)
+    check("earlier today", NS.Clock(at(10, 0, 5)) == "today, 12:05 AM")
+    check("yesterday, minutes ago", NS.Clock(at(9, 23, 58)) == "yesterday, 11:58 PM")
+    check("this year", NS.Clock(at(8, 9, 7)) == "8 Mar, 9:07 AM")
+    check("another year", NS.Clock(at(1, 13, 0) - 365 * 86400):find("^1 Mar 2025, ") ~= nil)
+    ServerTime = at(1, 8, 0); check("the last day of the month before", NS.Clock(at(28, 15, 30, 2)) == "yesterday, 3:30 PM")
+    Game24 = true; check("a 24-hour clock", NS.Clock(at(28, 15, 30, 2)) == "yesterday, 15:30"); Game24 = nil
+    ServerTime = was`);
   A(`check("days are counted where the player lives", date("*t", 951825600 + (11016 - NS.Day(951825600)) * 86400).day == 29 and NS.DayText(11016) == "29 Feb 2000" and NS.Day(951868800) - NS.Day(951782400) == 1)
     CharacterSheetsDB = { characters = { ["Player-9-000Z"] = { guid = "Player-9-000Z", name = "Alt", surname = "Vale", money = 500000, scanned = { character = ${start} - 12 * 86400 } } } }
     Fire("ADDON_LOADED", "CharacterSheets")
@@ -37,6 +48,10 @@ module.exports = world => {
   later(4);
   A(`money(95050); check("days without playing take no room", said(NS.Character().history) == "0:1500 1:900")
     local mira, alt = entry("Player-9-000A"), entry("Player-9-000Z")
+    check("the card has the newest time", mira.saved == ServerTime and alt.saved == ServerTime - 16 * 86400)
+    NS.db.characters["Player-9-000Z"].scanned.bank = ServerTime + 9 * 86400
+    check("never one from the future", entry("Player-9-000Z").saved == nil)
+    NS.db.characters["Player-9-000Z"].scanned.bank = nil
     local line = NS.GoldLine({ NS.GoldPoints(mira), NS.GoldPoints(alt) })
     check("together", line.now == 595050 and line.first == Zero - 12)
     check("a new character isn't income", NS.LineAt(line, Zero - 12) == 650000 and NS.LineAt(line, Zero - 1) == 650000)

@@ -2,7 +2,7 @@
 //! The plain tabs hold the same data for sorting, and friends' apps read those.
 use crate::gold::{chart_days, chart_scale, points, Line};
 use crate::model::{is_secondary, Challenge, Character, Data, Milestone, Reputation, Stack, TalentTree, FULL_PICTURE, PROGRESS_GROUPS, PROGRESS_STATES};
-use crate::share::{Share, LAYOUT, SLOTS};
+use crate::share::{time, Share, LAYOUT, SLOTS};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -240,6 +240,12 @@ fn about(c: &Character) -> String {
     [level, c.race.clone(), c.class.clone()].into_iter().flatten().collect::<Vec<_>>().join(" ")
 }
 
+/// In UTC and saying so: a sheet has one clock for everyone who opens it.
+fn saved(c: &Character) -> String {
+    let at = time(c.last_seen());
+    if at.is_empty() { at } else { format!("Saved {at}") }
+}
+
 fn average_level(data: &Data, c: &Character) -> Option<i64> {
     // A shirt and a tabard don't count.
     let worn = c.gear.iter().filter(|(slot, _)| !matches!(slot, 4 | 19));
@@ -322,19 +328,20 @@ fn overview(data: &Data, share: &Share, names: &BTreeMap<String, String>, chosen
         for c in people {
             let color = class_color(c);
             page.row(10);
-            let (row, below) = (page.row(40), page.row(36));
-            page.fill(row, 1, 2, 8, tint(color, 14));
-            page.fill(row, 1, 2, 1, color);
+            let (row, below, last) = (page.row(38), page.row(22), page.row(24));
+            page.fill(row, 1, 3, 8, tint(color, 14));
+            page.fill(row, 1, 3, 1, color);
             if let Some(picture) = &c.picture {
-                page.put(row, 2, 2, 1, Content::Picture(format!("{picture}-avatar.jpg"))).across = 1;
+                page.put(row, 2, 3, 1, Content::Picture(format!("{picture}-avatar.jpg"))).across = 1;
             } else {
-                let spot = page.put(row, 2, 2, 1, Content::Text(c.name.chars().take(1).collect()));
+                let spot = page.put(row, 2, 3, 1, Content::Text(c.name.chars().take(1).collect()));
                 (spot.size, spot.display, spot.across, spot.color) = (28, true, 1, color);
             }
             let name = page.text(row, 4, 1, c.full_name(), 17, color);
             (name.display, name.down) = (true, 2);
             let guild = c.guild.as_ref().map(|g| format!("  <{g}>")).unwrap_or_default();
             page.text(below, 4, 1, about(c) + &guild, 9, DIM).down = 0;
+            page.text(last, 4, 1, saved(c), 8, DIM).down = 0;
             if share.shares(c, "professions") {
                 let known: Vec<_> = c.professions.iter().filter(|p| p.max_rank > 0).collect();
                 let line = |some: &[&crate::model::Profession]| some.iter().map(|p| format!("{} {}", p.name, p.rank)).collect::<Vec<_>>().join(",  ");
@@ -378,6 +385,8 @@ fn armory(data: &Data, share: &Share, people: &[&Character]) -> Canvas {
         (name.display, name.down) = (true, 2);
         let guild = c.guild.as_ref().map(|g| format!(" of <{g}>")).unwrap_or_default();
         page.text(below, 2, 5, about(c) + &guild, 10, DIM).down = 0;
+        let last = page.row(20);
+        page.text(last, 2, 5, saved(c), 9, DIM).down = 0;
         let mut fact = |column: usize, columns: usize, value: String, label: &str, color: u32| {
             let spot = page.text(row, column, columns, value, 18, color);
             (spot.across, spot.down, spot.display) = (2, 2, true);

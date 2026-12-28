@@ -27,10 +27,12 @@ local function IsThisAccount(source)
 end
 
 -- When anything about a character was last recorded, on the computer it came from.
+-- The gold history doesn't count: it is worked out from older gold, also for characters
+-- nobody played.
 function ns.LastSeen(char)
 	local last = char.at or 0
-	for _, at in pairs(char.scanned or {}) do
-		last = math.max(last, at)
+	for part, at in pairs(char.scanned or {}) do
+		last = part ~= "history" and math.max(last, at) or last
 	end
 	return last
 end
@@ -54,6 +56,27 @@ function ns.Ago(at)
 		return hours .. (hours == 1 and " hour ago" or " hours ago")
 	end
 	return date("%d %b %Y", at)
+end
+
+-- A day and time on this computer's clock, the way the game's own clock shows it.
+-- What is stored and shared is always UTC.
+function ns.Clock(at)
+	local now = GetServerTime()
+	local time = GetCVarBool("timeMgrUseMilitaryTime") and date("%H:%M", at) or date("%I:%M %p", at):gsub("^0", "")
+	local day = date("%d %b %Y", at)
+	if day == date("%d %b %Y", now) then
+		day = "today"
+	else
+		-- Noon, because a day can have 23 or 25 hours.
+		local today = date("*t", now)
+		local yesterday = _G.time({ year = today.year, month = today.month, day = today.day - 1, hour = 12 })
+		if day == date("%d %b %Y", yesterday) then
+			day = "yesterday"
+		else
+			day = date(date("%Y", at) == date("%Y", now) and "%d %b" or "%d %b %Y", at):gsub("^0", "")
+		end
+	end
+	return day .. ", " .. time
 end
 
 -- everything: also what the settings hide.
@@ -124,6 +147,11 @@ function ns.Entries(everything)
 				if at > (entry.newest or 0) then
 					entry.newest, entry.char = at, char
 					entry.at = not source.this and math.max(at, char.at or 0) or nil
+				end
+				-- The newest thing any copy has, for the time on the card.
+				local saved = ns.LastSeen(char)
+				if saved <= GetServerTime() + 300 then
+					entry.saved = math.max(saved, entry.saved or 0)
 				end
 				entry.friend = entry.friend or source.friend
 				local figure = char.figure or (source.figures and source.figures[id] and source.figures[id].figure)

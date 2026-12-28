@@ -761,7 +761,13 @@ fn drawn_tabs_follow_the_same_choices() {
     assert!(!bare.contains("-main-raw") && !bare.contains("Gold") && !bare.contains("Item level") && !bare.contains("Bank alts"));
     assert!(!bare.contains("Mining"));
 
+    // A sheet has one clock for everyone, so its times say which one it is.
+    data.characters[0].scanned = [("bags".to_string(), 1_800_000_000), ("bank".to_string(), 1_700_000_000), ("history".to_string(), 1_800_090_000)].into();
     let all = drawn(&data, &Share { account_names: true, ..everything() });
+    for tab in ["Overview", "Armory"] {
+        let canvas = all.iter().find(|c| c.title == tab).unwrap();
+        assert!(canvas.spots.iter().any(|s| s.content == Content::Text("Saved 2027-01-15 08:00 UTC".into())), "{tab}");
+    }
     for canvas in &all {
         for s in &canvas.spots {
             assert!(s.rows > 0 && s.row + s.rows <= canvas.rows.len() && s.column + s.columns <= canvas.columns.len(), "{}: {s:?}", canvas.title);

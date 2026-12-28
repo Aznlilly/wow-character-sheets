@@ -476,8 +476,10 @@ impl Character {
         }
     }
 
+    /// When the game last recorded anything. The gold history doesn't count: it is worked
+    /// out from older gold, also for characters nobody played.
     pub fn last_seen(&self) -> i64 {
-        self.scanned.values().copied().max().unwrap_or(0)
+        self.scanned.iter().filter(|(part, _)| *part != "history").map(|(_, at)| *at).max().unwrap_or(0)
     }
 }
 

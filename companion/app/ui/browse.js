@@ -50,13 +50,15 @@ function totals(mine) {
 }
 function card({ src, c }) {
   const wealth = part(src, c, "gold"), crafts = part(src, c, "professions").from.c.professions.filter(p => p.maxRank).sort(professionOrder);
+  const saved = seenAt(c);
   const missing = src.mine ? ["bank", "mail"].filter(p => c.unrecorded.includes(p)) : [];
   return h("button", { class: "card", style: classStyle(c), onclick: () => openCharacter(c) },
     h("div", { class: "row nowrap" }, crest(c, "l"), h("div", {}, h("h3", { class: "cut" }, fullName(c)), h("div", { class: "dim small" }, about(c)), c.guild && h("div", { class: "faint small cut" }, `<${c.guild}>`))),
     h("div", { class: "facts" },
       wealth.state !== "private" && h("div", {}, h("span", {}, "Gold"), h("b", { class: "coin" }, money(wealth.from.c.money))),
       crafts.map(p => h("div", {}, h("span", {}, p.name), h("b", {}, `${p.rank} / ${p.maxRank}`))),
-      missing.length > 0 && h("p", { class: "faint" }, `Not recorded yet: ${list(missing)}`)));
+      missing.length > 0 && h("p", { class: "faint" }, `Not recorded yet: ${list(missing)}`)),
+    saved > 0 && h("div", { class: "saved", title: `The newest data the game saved for this character: ${new Date(saved * 1000).toLocaleString(DATES, { dateStyle: "full", timeStyle: "long" })}` }, `Saved ${clock(saved)}`));
 }
 
 // ---- one character

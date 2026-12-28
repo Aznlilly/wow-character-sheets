@@ -86,7 +86,7 @@ main > * { max-width: 1120px; margin-inline: auto; }
 .split { display: flex; gap: 3px; height: 8px; margin-top: 18px; } .split i { border-radius: 4px; background: var(--gold); min-width: 4px; } .split i:nth-child(2n) { opacity: .6; } .split i:nth-child(3n) { opacity: .35; }
 .group { display: flex; align-items: baseline; gap: 12px; margin: 10px 0 12px; } .group h2 { font: 22px/1.2 var(--display); } .group .coin { margin-left: auto; }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
-.card { position: relative; overflow: hidden; display: grid; gap: 14px; align-content: start; text-align: left; padding: 16px; border: 0; border-radius: var(--radius); background: linear-gradient(135deg, color-mix(in srgb, var(--class) 17%, var(--panel)), var(--panel) 62%); }
+.card { position: relative; overflow: hidden; display: flex; flex-direction: column; gap: 14px; text-align: left; padding: 16px; border: 0; border-radius: var(--radius); background: linear-gradient(135deg, color-mix(in srgb, var(--class) 17%, var(--panel)), var(--panel) 62%); }
 .card:hover { background: linear-gradient(135deg, color-mix(in srgb, var(--class) 27%, var(--panel)), var(--raised) 70%); }
 .card h3 { font: 19px/1.2 var(--display); color: var(--class); } .card .facts { display: grid; gap: 4px; font-size: 13px; color: var(--dim); } .facts > div { display: flex; justify-content: space-between; gap: 12px; } .facts b { font-weight: 550; white-space: nowrap; } .facts b:not(.coin) { color: var(--text); }
 .hero { display: flex; align-items: center; gap: 24px; padding: 26px 28px; border-radius: 16px; background: linear-gradient(110deg, color-mix(in srgb, var(--class) 30%, var(--panel)), var(--panel) 70%); }
@@ -95,6 +95,7 @@ main > * { max-width: 1120px; margin-inline: auto; }
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; } .tabs ~ * { flex-shrink: 0; } .tabs button { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; border: 0; border-radius: 9px; background: none; color: var(--dim); font-weight: 600; } .tabs button:hover { color: var(--text); } .tabs button[aria-selected=true] { background: var(--raised); color: var(--text); }
 @media (max-width: 1400px) { .tabs svg { display: none; } }
 @media (max-width: 1130px) { .tabrow { flex-wrap: wrap; } .tabrow .tabs { flex: 1 0 100%; } }
+.card .saved { margin-top: auto; font-size: 12px; color: var(--faint); }
 .stamp { color: var(--faint); font-size: 13px; }
 
 .stage { padding: 26px 24px 22px; container-type: inline-size; background: radial-gradient(46% 62% at 50% 46%, color-mix(in srgb, var(--class) 24%, var(--panel)), var(--panel)); }

@@ -1692,7 +1692,7 @@ local function ReadUnits(friend, content)
 				if data then
 					READ[part](char, data, friend)
 					friend.sums[guid][part], char.times[part] = sum, at
-					char.at = math.max(at, char.at or 0)
+					char.at = part ~= "history" and math.max(at, char.at or 0) or char.at
 				else
 					-- What is here stays until all of it comes again.
 					friend.sums[guid][part], missing = nil, true
