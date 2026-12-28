@@ -7,6 +7,7 @@ use sheets_core::locate;
 use sheets_core::share::Share;
 use sheets_core::updates::SELF_CHECK;
 use state::{App, Preview, View};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -80,10 +81,25 @@ fn sign_in(handle: AppHandle, app: State<App>) -> Reply<()> {
     let client = app.client().ok_or(state::NO_CLIENT)?;
     let sign_in = SignIn::start(&Default::default(), &client)?;
     handle.opener().open_url(&sign_in.url, None::<&str>).map_err(|e| format!("Couldn't open your browser: {e}"))?;
-    let grant = sign_in.wait()?;
+    app.gave_up.store(false, Ordering::Relaxed);
+    let grant = sign_in.wait(&app.gave_up)?;
     app.google().complete(&client, &grant)?;
     show(&handle);
     Ok(())
+}
+
+/// Stops waiting for the browser.
+#[tauri::command]
+fn give_up(app: State<App>) {
+    app.gave_up.store(true, Ordering::Relaxed);
+}
+
+/// Shows a friend's sheet in the browser, to see whether this person can open it.
+#[tauri::command]
+fn open_link(handle: AppHandle, link: String) -> Reply<()> {
+    // Only ever Google's own address, whatever was pasted.
+    let sheet = sheets_core::friends::id_from_link(&link).ok_or("That isn't a link to a Google Sheet.")?;
+    handle.opener().open_url(format!("https://docs.google.com/spreadsheets/d/{sheet}/edit"), None::<&str>).map_err(|e| e.to_string())
 }
 
 /// Opens Google's file window. `link` narrows it to one sheet.
@@ -96,7 +112,8 @@ fn add_friend(handle: AppHandle, app: State<App>, link: String, name: String, in
     };
     let sign_in = SignIn::start_pick(&Default::default(), &client, only.as_deref())?;
     handle.opener().open_url(&sign_in.url, None::<&str>).map_err(|e| format!("Couldn't open your browser: {e}"))?;
-    let grant = sign_in.wait()?;
+    app.gave_up.store(false, Ordering::Relaxed);
+    let grant = sign_in.wait(&app.gave_up)?;
     let result = app.add_friends(&client, &grant, name.trim(), in_game.as_deref());
     show(&handle);
     result
@@ -290,7 +307,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             view, choose_game, save_account, install_addon, look_for_updates, set_update_hours, restart, sign_in, sign_out, save_share, remove_share, publish, preview, figure,
-            open_sheet, add_friend, refresh_friends, rename_friend, remove_friend, set_friend_minutes, autostart, set_autostart, set_quit_on_close, set_hide_in_game
+            open_sheet, open_link, give_up, add_friend, refresh_friends, rename_friend, remove_friend, set_friend_minutes, autostart, set_autostart, set_quit_on_close, set_hide_in_game
         ])
         .run(context)
         .expect("the app could not start");

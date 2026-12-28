@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use sheets_core::addon::{is_newer, version_number, Addon};
 use sheets_core::figure::{self, Figure};
 use sheets_core::friends::{self, Shared, Sheet};
-use sheets_core::google::{Google, Grant, OauthClient, SystemStore, SHEET_GONE};
+use sheets_core::google::{Google, Grant, OauthClient, SystemStore, NOTHING_CHOSEN, SHEET_GONE};
 use sheets_core::handoff;
 use sheets_core::locate::{self, AddonState, Kept, NextStep, SavedFile};
 use sheets_core::model::{Data, LiveFriend, SheetFriend, SCHEMA};
@@ -14,6 +14,7 @@ use sheets_core::visual::{canvases, Canvas};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -242,6 +243,8 @@ pub struct App {
     updates: Mutex<UpdateState>,
     inner: Mutex<Inner>,
     google: Mutex<Google>,
+    /// Someone gave up on what they were doing in the browser.
+    pub gave_up: AtomicBool,
 }
 
 #[derive(Serialize)]
@@ -422,6 +425,7 @@ impl App {
             updates: Mutex::default(),
             inner: Mutex::new(Inner { settings, shared, newest_addon, ..Default::default() }),
             google: Mutex::new(Google::new(Default::default(), Box::new(SystemStore))),
+            gave_up: AtomicBool::new(false),
         };
         if updated {
             let _ = app.save(&app.inner());
@@ -903,7 +907,7 @@ impl App {
         let own: Vec<String> = self.inner().settings.shares.iter().filter_map(|s| s.sheet_id.clone()).collect();
         self.google().complete_pick(client, grant, &own)?;
         if grant.picked.is_empty() {
-            return Err("No sheet was chosen.".into());
+            return Err(NOTHING_CHOSEN.into());
         }
         let mut problems = Vec::new();
         for id in &grant.picked {

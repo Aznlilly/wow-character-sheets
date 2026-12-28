@@ -10,6 +10,7 @@ use sheets_core::{friends, google, handoff, locate, model::Character, share};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -280,7 +281,7 @@ fn signs_in_creates_a_sheet_and_updates_it() {
         visit(&format!("{redirect}/?state=forged&code=EVIL"));
         visit(&format!("{redirect}/?state={state}&code=GOOD"));
     });
-    let grant = sign_in.wait().unwrap();
+    let grant = sign_in.wait(&AtomicBool::new(false)).unwrap();
     browser.join().unwrap();
 
     let mut google = Google::new(endpoints, Box::new(store.clone()));
@@ -401,7 +402,7 @@ fn opens_a_friends_sheet_after_choosing_it() {
         assert_eq!((param("trigger_onepick").as_str(), param("file_ids").as_str(), param("prompt").as_str()), ("true", FRIEND, "consent"));
         let back = format!("{}/?state={}&code=GOOD&picked_file_ids={FRIEND},../bad", param("redirect_uri"), param("state"));
         let browser = std::thread::spawn(move || visit(&back));
-        let grant = sign_in.wait().unwrap();
+        let grant = sign_in.wait(&AtomicBool::new(false)).unwrap();
         browser.join().unwrap();
         assert_eq!(grant.picked, [FRIEND]);
         grant
@@ -2004,4 +2005,29 @@ fn an_own_sheet_changed_by_hand_is_noticed_and_put_right() {
         assert_eq!(google.changed(&client(), id, &plain, &[]).unwrap(), None);
         assert!(*KEPT.lock().unwrap() == clean);
     }
+}
+
+#[test]
+fn closing_googles_window_says_so_and_waiting_can_stop() {
+    let (endpoints, _) = fake_google(working);
+    let param = |sign_in: &SignIn, n: &str| url::Url::parse(&sign_in.url).unwrap().query_pairs().find(|(k, _)| k == n).unwrap().1.into_owned();
+    let answer = |ends: &str| {
+        let sign_in = SignIn::start_pick(&endpoints, &client(), Some("AN-ID-THAT-IS-LONG-ENOUGH")).unwrap();
+        assert_eq!(param(&sign_in, "file_ids"), "AN-ID-THAT-IS-LONG-ENOUGH");
+        let address = format!("{}/?state={}&{ends}", param(&sign_in, "redirect_uri"), param(&sign_in, "state"));
+        let browser = std::thread::spawn(move || visit(&address));
+        let grant = sign_in.wait(&AtomicBool::new(false));
+        browser.join().unwrap();
+        grant.map(|g| g.picked)
+    };
+    // Google can send people back with or without an answer.
+    assert_eq!(answer("error=access_denied"), Err(google::NOTHING_CHOSEN.to_string()));
+    assert_eq!(answer("code=X"), Ok(vec![]));
+    assert_eq!(answer("code=X&picked_file_ids=AN-ID-THAT-IS-LONG-ENOUGH"), Ok(vec!["AN-ID-THAT-IS-LONG-ENOUGH".to_string()]));
+    // Or not at all, when they close the tab.
+    let sign_in = SignIn::start_pick(&endpoints, &client(), None).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let person = std::thread::spawn({ let stop = stop.clone(); move || { std::thread::sleep(Duration::from_millis(200)); stop.store(true, std::sync::atomic::Ordering::Relaxed); } });
+    assert_eq!(sign_in.wait(&stop).err().as_deref(), Some("Cancelled."));
+    person.join().unwrap();
 }

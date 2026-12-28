@@ -7,6 +7,7 @@ The app, the addon and the sheets each have their own version. Write what change
 ### App
 
 
+
 ### Addon
 
 
@@ -14,6 +15,13 @@ The app, the addon and the sheets each have their own version. Write what change
 
 ### Sheet
 
+
+## App 0.21.0 (2026-12-27)
+
+- New: open a friend's sheet in your browser from the Friends page, or copy its link.
+- Fix: when Google's window shows no sheet, the app now says what to check, and can open your friend's link so you see whether it's shared with you.
+- Fix: before you add a friend's sheet, the steps say that your friend has to share it with your Google account. After copying a link, your friend's app says so too.
+- Fix: you can cancel when you closed Google's window or the browser. Before, the app waited five minutes.
 
 ## Sheet 14 (2026-12-27)
 

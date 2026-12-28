@@ -13,12 +13,14 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 /// Shown whenever Google no longer accepts the saved sign-in.
 pub const SIGNED_OUT: &str = "Your Google sign-in has expired. Sign in again.";
+pub const NOTHING_CHOSEN: &str = "No sheet was chosen.";
 pub const SHEET_GONE: &str = "This sheet no longer exists in Google Drive. Publish again to create a new one.";
 
 /// The identity of this app at Google, from the file Google Cloud downloads.
@@ -776,6 +778,8 @@ pub struct SignIn {
     state: String,
     verifier: String,
     redirect: String,
+    /// The person also chooses files in Google's window.
+    picks: bool,
 }
 
 pub struct Grant {
@@ -801,6 +805,7 @@ impl SignIn {
             url.query_pairs_mut().append_pair("file_ids", id);
         }
         sign_in.url = url.into();
+        sign_in.picks = true;
         Ok(sign_in)
     }
 
@@ -825,13 +830,17 @@ impl SignIn {
             ],
         )
         .map_err(|e| e.to_string())?;
-        Ok(SignIn { url: url.into(), listener, state, verifier, redirect })
+        Ok(SignIn { url: url.into(), listener, state, verifier, redirect, picks: false })
     }
 
-    pub fn wait(self) -> Result<Grant, String> {
+    /// Waits until Google sends the person back, or `stop` says they gave up here.
+    pub fn wait(self, stop: &AtomicBool) -> Result<Grant, String> {
         self.listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let deadline = Instant::now() + SIGN_IN_TIMEOUT;
         while Instant::now() < deadline {
+            if stop.load(Ordering::Relaxed) {
+                return Err("Cancelled.".into());
+            }
             let Ok((mut stream, _)) = self.listener.accept() else {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
@@ -854,7 +863,10 @@ impl SignIn {
                 continue;
             }
             let code = param("code");
-            let message = if code.is_some() {
+            let picked: Vec<String> = param("picked_file_ids").unwrap_or_default().split(',').filter(|id| valid_id(id)).map(String::from).collect();
+            let message = if self.picks && picked.is_empty() {
+                "No sheet was chosen. Go back to Character Sheets to see what you can do. You can close this tab."
+            } else if code.is_some() {
                 "You're signed in. You can close this tab and go back to Character Sheets."
             } else {
                 "Sign-in was cancelled. You can close this tab."
@@ -870,15 +882,11 @@ impl SignIn {
             );
             return match code {
                 Some(code) => Ok(Grant {
-                    picked: param("picked_file_ids")
-                        .unwrap_or_default()
-                        .split(',')
-                        .filter(|id| valid_id(id))
-                        .map(String::from)
-                        .collect(),
+                    picked,
                     code, verifier: self.verifier,
                     redirect: self.redirect,
                 }),
+                None if self.picks => Err(NOTHING_CHOSEN.into()),
                 None => Err("Sign-in was cancelled.".into()),
             };
         }
