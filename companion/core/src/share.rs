@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 /// The version of the sheets this app makes: which tabs and columns they have, and
 /// how they look. `versions check` raises it when any of that changes, and existing
 /// sheets are then laid out again.
-pub const LAYOUT: u32 = 12;
+pub const LAYOUT: u32 = 13;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -153,6 +153,7 @@ pub enum Cell {
 pub struct Tab {
     /// Fixed per kind of tab, so an update finds the tab it wrote before.
     pub id: i64,
+    /// Unlike that of any other tab, the drawn ones too, or Google refuses the whole update.
     pub title: &'static str,
     pub header: Vec<&'static str>,
     pub rows: Vec<Vec<Cell>>,
@@ -484,7 +485,7 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
             .collect();
         tabs.push(Tab {
             id: TAB_IDS[7],
-            title: "Progress",
+            title: "Progress list",
             header: vec!["Character", "Kind", "What", "Status", "Done", "Out of", "Done this week", "Week ends", "Next", "Details", "Who needs it", "Icon", DEEDS[0].1, DEEDS[1].1, DEEDS[2].1],
             rows,
         });
@@ -510,7 +511,7 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
             .collect();
         tabs.push(Tab {
             id: TAB_IDS[10],
-            title: "Talents",
+            title: "Talents list",
             header: vec!["Character", "Set", "Tree", "Talent", "Points", "Maximum", "Points in tree", "Details", "Icon", PLACE],
             rows,
         });
@@ -524,7 +525,7 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
                 vec![text(c.full_name()), text(&r.group), text(&r.name), text(&r.label), far(r.value), far(r.most), text(format!("{} {}", r.id, r.standing))]
             })
             .collect();
-        tabs.push(Tab { id: TAB_IDS[11], title: "Reputation", header: vec!["Character", "Kind", "Faction", "Standing", "Reputation", "Out of", PLACE], rows });
+        tabs.push(Tab { id: TAB_IDS[11], title: "Reputation list", header: vec!["Character", "Kind", "Faction", "Standing", "Reputation", "Out of", PLACE], rows });
     }
 
     if any("legacy") {

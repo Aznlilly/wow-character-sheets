@@ -1,6 +1,6 @@
 use sheets_core::google::{requests, Endpoints, Google, OauthClient, SignIn, TokenStore, SHEET_GONE, SIGNED_OUT};
 use sheets_core::luadata::{parse, Value};
-use sheets_core::model::{sort_professions, Data, Profession, Line, Stack};
+use sheets_core::model::{sort_professions, Data, PARTS, Profession, Line, Stack};
 use sheets_core::addon::{is_newer, Addon};
 use sheets_core::figure::{self, Figure};
 use sheets_core::share::{Cell, Scope, Share, Tab};
@@ -23,6 +23,11 @@ fn tabs(data: &Data, share: &Share) -> Vec<Tab> {
 fn drawn(data: &Data, share: &Share) -> Vec<Canvas> {
     let names = [("LOGIN#1", "Main"), ("LOGIN#2", "Bank alts")].map(|(id, name)| (id.to_string(), name.to_string()));
     canvases(data, share, &names.into())
+}
+
+/// Tabs that are there already, with names of their own.
+fn named(ids: impl IntoIterator<Item = i64>) -> BTreeMap<i64, String> {
+    ids.into_iter().map(|id| (id, format!("Tab {id}"))).collect()
 }
 
 fn sample() -> Data {
@@ -147,7 +152,7 @@ fn full_share_uses_special_names_and_totals_stacks() {
 #[test]
 fn turning_a_section_off_deletes_its_tab() {
     let data = sample();
-    let all: BTreeSet<i64> = tabs(&data, &everything()).iter().map(|t| t.id).chain([0, 42]).collect();
+    let all = named(tabs(&data, &everything()).iter().map(|t| t.id).chain([0, 42]));
     let fewer = tabs(&data, &Share { gear: false, ..everything() });
     let out = requests(&all, &fewer, &[], ',');
     let deleted: Vec<_> = out.iter().filter(|r| r.get("deleteSheet").is_some()).collect();
@@ -247,7 +252,7 @@ fn working(line: &str, _: &str) -> (u16, String) {
     (200, match line.split(' ').nth(1).unwrap() {
         "/token" => r#"{"access_token":"A","expires_in":3600,"refresh_token":"R","scope":"https://www.googleapis.com/auth/drive.file"}"#,
         "/sheets" => r#"{"spreadsheetId":"NEW","sheets":[{"properties":{"sheetId":71001}}]}"#,
-        "/sheets/NEW?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets.properties.sheetId" => r#"{"properties":{"importFunctionsExternalUrlAccessAllowed":true,"locale":"de_DE"},"sheets":[{"properties":{"sheetId":71001}},{"properties":{}}]}"#,
+        "/sheets/NEW?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets.properties(sheetId,title)" => r#"{"properties":{"importFunctionsExternalUrlAccessAllowed":true,"locale":"de_DE"},"sheets":[{"properties":{"sheetId":71001}},{"properties":{}}]}"#,
         _ => "{}",
     }.into())
 }
@@ -711,7 +716,7 @@ fn gold_is_only_there_when_shared_and_totals_cover_only_the_sheet() {
     let hidden = tabs(&data, &Share { gold: false, account_names: true, ..everything() });
     assert!(hidden.iter().all(|t| t.title != "Gold") && !hidden[0].header.contains(&"Gold"));
     // Turning it off later also removes the tab that was there.
-    let existing = [71001, 71006].into();
+    let existing = named([71001, 71006]);
     assert!(requests(&existing, &hidden, &[], ',').iter().any(|r| r["deleteSheet"]["sheetId"] == 71006));
     assert!(!Share::default().gold);
 }
@@ -721,7 +726,7 @@ fn sheets_hide_what_only_apps_read() {
     let mut data = sample();
     data.characters[0].picture = Some("https://render.worldofwarcraft.com/forever-us/character/7/2/2".into());
     let out = tabs(&data, &everything());
-    let sent = requests(&BTreeSet::new(), &out, &[], ',');
+    let sent = requests(&BTreeMap::new(), &out, &[], ',');
     let hidden: Vec<(i64, i64)> = sent
         .iter()
         .map(|r| &r["updateDimensionProperties"])
@@ -767,13 +772,13 @@ fn drawn_tabs_follow_the_same_choices() {
             }
         }
     }
-    let sent = requests(&BTreeSet::from([71101]), &tabs(&data, &everything()), &all, ',');
+    let sent = requests(&named([71101]), &tabs(&data, &everything()), &all, ',');
     let text = serde_json::to_string(&sent).unwrap();
     for formula in text.split("formulaValue\":\"").skip(1) {
         assert!(formula.starts_with("=IFERROR(IMAGE(\\\"https://render.worldofwarcraft.com/forever-us/"), "{}", &formula[..90]);
     }
     assert!(text.contains(r#""stringValue":"=IMPORTXML(1) Oakhollow""#));
-    let without = requests(&BTreeSet::from([71101, 71102]), &tabs(&data, &none), &drawn(&data, &none), ',');
+    let without = requests(&named([71101, 71102]), &tabs(&data, &none), &drawn(&data, &none), ',');
     assert!(without.iter().any(|r| r["deleteSheet"]["sheetId"] == 71102));
     if let Ok(path) = std::env::var("LAYOUT") {
         data.characters[0].name = "Bram".into();
@@ -795,7 +800,7 @@ fn drawn_tabs_follow_the_same_choices() {
             c.scanned.insert("progress".into(), 1_798_300_000);
         }
         let share = Share { account_names: true, ..everything() };
-        std::fs::write(path, serde_json::to_string(&(requests(&BTreeSet::new(), &tabs(&data, &share), &drawn(&data, &share), ','), drawn(&data, &share))).unwrap()).unwrap();
+        std::fs::write(path, serde_json::to_string(&(requests(&BTreeMap::new(), &tabs(&data, &share), &drawn(&data, &share), ','), drawn(&data, &share))).unwrap()).unwrap();
     }
 }
 
@@ -828,13 +833,170 @@ fn every_recipe_says_who_knows_it() {
     let text = format!("{:?}", drawn(&data, &two));
     assert!(!text.contains("Thistlewickenshire"));
     // Colors start where Google counts them, and never past the end.
-    for request in requests(&BTreeSet::new(), &tabs(&data, &share), &drawn(&data, &share), ',') {
+    for request in requests(&BTreeMap::new(), &tabs(&data, &share), &drawn(&data, &share), ',') {
         for cell in request["updateCells"]["rows"].as_array().into_iter().flatten().flat_map(|r| r["values"].as_array().unwrap()) {
             let length = cell["userEnteredValue"]["stringValue"].as_str().unwrap_or_default().encode_utf16().count() as u64;
             let starts: Vec<u64> = cell["textFormatRuns"].as_array().into_iter().flatten().map(|r| r["startIndex"].as_u64().unwrap()).collect();
             assert!(starts.is_sorted_by(|a, b| a < b) && starts.iter().all(|at| *at < length), "{starts:?} {length}");
         }
     }
+}
+
+/// The tabs of a spreadsheet: id to (name, rows, columns).
+type Book = BTreeMap<i64, (String, i64, i64)>;
+
+/// Applies an update the way Google does: all of it, or a reason why not. Knows the
+/// rules that this app's requests could break.
+fn update(book: &mut Book, sent: &[serde_json::Value]) -> Result<(), String> {
+    let mut next = book.clone();
+    let mut merged: BTreeMap<i64, BTreeSet<(i64, i64)>> = BTreeMap::new();
+    for (at, request) in sent.iter().enumerate() {
+        let (kind, body) = request.as_object().unwrap().iter().next().unwrap();
+        let wrong = |why: String| Err(format!("Invalid requests[{at}].{kind}: {why}"));
+        if kind == "addSheet" || kind == "updateSheetProperties" {
+            let look = &body["properties"];
+            let id = look["sheetId"].as_i64().unwrap();
+            let (rows, columns) = (look["gridProperties"]["rowCount"].as_i64().unwrap(), look["gridProperties"]["columnCount"].as_i64().unwrap());
+            let frozen = |key: &str| look["gridProperties"][key].as_i64().unwrap_or(0);
+            if rows <= frozen("frozenRowCount") || columns <= frozen("frozenColumnCount") {
+                return wrong("everything is frozen".into());
+            }
+            if kind == "addSheet" {
+                let title = look["title"].as_str().unwrap_or_default();
+                if title.is_empty() || next.contains_key(&id) || look["index"].as_i64().unwrap_or(0) > next.len() as i64 {
+                    return wrong("no name, a taken id or a place past the end".into());
+                }
+                if next.values().any(|(name, ..)| name.to_lowercase() == title.to_lowercase()) {
+                    return wrong(format!("A sheet with the name \"{title}\" already exists. Please enter another name."));
+                }
+                next.insert(id, (title.into(), rows, columns));
+            } else {
+                assert!(!body["fields"].as_str().unwrap().contains("title"), "a name someone gave a tab stays");
+                let Some(tab) = next.get_mut(&id) else { return wrong(format!("No grid with id: {id}")) };
+                (tab.1, tab.2) = (rows, columns);
+            }
+            continue;
+        }
+        if kind == "deleteSheet" {
+            if next.remove(&body["sheetId"].as_i64().unwrap()).is_none() || next.is_empty() {
+                return wrong("nothing to delete, or nothing left".into());
+            }
+            continue;
+        }
+        let range = [&body["range"], &body["filter"]["range"], &body["dimensions"]].into_iter().find(|r| r.is_object()).unwrap();
+        let id = range["sheetId"].as_i64().unwrap();
+        let Some((_, rows, columns)) = next.get(&id) else { return wrong(format!("No grid with id: {id}")) };
+        let inside = |start: &str, end: &str, most: i64| {
+            let (start, end) = (range[start].as_i64().unwrap_or(0), range[end].as_i64().unwrap_or(most));
+            (start < end && end <= most).then_some(start..end)
+        };
+        let most = if range["dimension"] == "COLUMNS" { *columns } else { *rows };
+        let (Some(down), Some(across), Some(_)) = (inside("startRowIndex", "endRowIndex", *rows), inside("startColumnIndex", "endColumnIndex", *columns), inside("startIndex", "endIndex", most)) else {
+            return wrong(format!("range outside the grid: {range}"));
+        };
+        if kind == "mergeCells" {
+            let taken = merged.entry(id).or_default();
+            if !down.flat_map(|r| across.clone().map(move |c| (r, c))).all(|cell| taken.insert(cell)) {
+                return wrong("cells merged twice".into());
+            }
+        }
+        let cells = body["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
+        if cells.len() as i64 > *rows || cells.iter().any(|r| r["values"].as_array().unwrap().len() as i64 > *columns) {
+            return wrong("more cells than the grid has".into());
+        }
+        for cell in cells.iter().flat_map(|r| r["values"].as_array().unwrap()) {
+            let length = cell["userEnteredValue"]["stringValue"].as_str().unwrap_or_default().encode_utf16().count() as i64;
+            let starts: Vec<i64> = cell["textFormatRuns"].as_array().into_iter().flatten().map(|r| r["startIndex"].as_i64().unwrap()).collect();
+            if length > 50_000 || !starts.is_sorted_by(|a, b| a < b) || starts.iter().any(|at| *at >= length) {
+                return wrong("text too long, or colored past its end".into());
+            }
+        }
+    }
+    *book = next;
+    Ok(())
+}
+
+/// Characters with something of every part.
+fn all_parts() -> Data {
+    let mut data = sample();
+    for more in [TALENTS, LEGACY] {
+        data.characters.extend(Data::from_lua(more.as_bytes()).unwrap().characters);
+    }
+    let mut progress = data.characters.last().unwrap().clone();
+    progress.name = "Goals".into();
+    progress.progress = vec![milestone("boss", "Barrow Deeps", "started", 4, 9), milestone("raid", "Onyxia's Lair", "ready", 16, 16), milestone("door", "Scholomance", "none", 0, 5)];
+    progress.scanned.insert("progress".into(), 1_798_300_000);
+    progress.unrecorded.retain(|p| p != "progress");
+    data.characters.push(progress);
+    data
+}
+
+#[test]
+fn no_two_tabs_share_a_name() {
+    let data = all_parts();
+    let (plain, pages) = (tabs(&data, &everything()), drawn(&data, &everything()));
+    assert_eq!((plain.len(), pages.len()), (12, 8), "every tab there is");
+    let mut names: Vec<String> = plain.iter().map(|t| t.title.to_lowercase()).chain(pages.iter().map(|c| c.title.to_lowercase())).collect();
+    names.sort();
+    assert!(names.windows(2).all(|two| two[0] != two[1]), "{names:?}");
+}
+
+#[test]
+fn google_accepts_every_choice_of_parts() {
+    let data = all_parts();
+    let share = |parts: usize| {
+        let mut share = serde_json::json!({"scope": "all"});
+        for (at, part) in PARTS.iter().chain(&["gold"]).enumerate() {
+            share[*part] = (parts >> at & 1 == 1).into();
+        }
+        serde_json::from_value::<Share>(share).unwrap()
+    };
+    let publish = |book: &mut Book, share: &Share| {
+        let names = book.iter().map(|(id, tab)| (*id, tab.0.clone())).collect();
+        update(book, &requests(&names, &tabs(&data, share), &drawn(&data, share), ','))
+    };
+    let own = |title: &str| (title.to_string(), 100, 26);
+    let everything = (1 << (PARTS.len() + 1)) - 1;
+    // Each part alone, all but that one, and all: in a new sheet, again, and after other choices.
+    let choices: Vec<usize> = (0..=PARTS.len()).flat_map(|at| [1 << at, everything ^ (1 << at)]).chain([0, everything]).collect();
+    for from in &choices {
+        let mut book = Book::from([(0, own("Notes"))]);
+        for step in [from, from, &everything, from] {
+            publish(&mut book, &share(*step)).unwrap();
+        }
+        let (plain, pages) = (tabs(&data, &share(*from)), drawn(&data, &share(*from)));
+        assert_eq!(book.len(), 1 + plain.len() + pages.len());
+    }
+    // Tabs people made or renamed keep their names, and ours go around them.
+    let mut book = Book::from([(0, own("progress")), (5, own("Talents list")), (71101, own("Gear"))]);
+    publish(&mut book, &share(everything)).unwrap();
+    assert_eq!((book[&0].0.as_str(), book[&71101].0.as_str()), ("progress", "Gear"));
+    assert_eq!((book[&71105].0.as_str(), book[&71011].0.as_str(), book[&71002].0.as_str()), ("Progress (2)", "Talents list (2)", "Gear (2)"));
+}
+
+#[test]
+fn a_new_sheet_starts_with_every_tab_once() {
+    let data = all_parts();
+    let (endpoints, log) = fake_google(|line, body| {
+        if line.starts_with("POST /sheets HTTP") {
+            let sheets: serde_json::Value = serde_json::from_str(body).unwrap();
+            return (200, serde_json::json!({"spreadsheetId": "NEW", "sheets": sheets["sheets"]}).to_string());
+        }
+        working(line, body)
+    });
+    let mut google = Google::new(endpoints, Box::new(Memory(Arc::new(Mutex::new(Some("R".into()))))));
+    let (plain, pages) = (tabs(&data, &everything()), drawn(&data, &everything()));
+    google.publish(&client(), None, "All", &plain, &pages, &mut |_| ()).unwrap();
+    let log = log.lock().unwrap();
+    let body = |part: &str| serde_json::from_str::<serde_json::Value>(&log.iter().find(|(line, _)| line.contains(part)).unwrap().1).unwrap();
+    let mut book = Book::new();
+    for tab in body("POST /sheets HTTP")["sheets"].as_array().unwrap() {
+        let title = tab["properties"]["title"].as_str().unwrap().to_string();
+        assert!(book.values().all(|(name, ..)| *name != title), "{title} twice");
+        book.insert(tab["properties"]["sheetId"].as_i64().unwrap(), (title, 1000, 26));
+    }
+    assert_eq!(book.len(), 20);
+    update(&mut book, body("NEW:batchUpdate")["requests"].as_array().unwrap()).unwrap();
 }
 
 #[test]

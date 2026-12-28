@@ -9,6 +9,7 @@ The app, the addon and the sheets each have their own version. Write what change
 
 
 
+
 ### Addon
 
 
@@ -17,6 +18,15 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+
+
+## Sheet 13 (2026-12-27)
+
+- Fix: the plain tabs are now called Progress list, Talents list and Reputation list, so each tab has a name of its own.
+
+## App 0.19.1 (2026-12-27)
+
+- Fix: sheets with Progress, Talents or Reputation in them update again. Google refused the whole update, because two tabs had the same name. A tab of your own with one of our names is no problem either.
 
 ## Sheet 12 (2026-12-27)
 

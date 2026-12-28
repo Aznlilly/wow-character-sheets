@@ -18,7 +18,7 @@ use sheets_core::google::requests;
 use sheets_core::model::Data;
 use sheets_core::share::{tabs, Scope, Share, LAYOUT};
 use sheets_core::visual::canvases;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -207,7 +207,7 @@ fn sheet_content(root: &Path) -> Result<String> {
         ..Default::default()
     };
     let (tabs, canvases) = (tabs(&data, &share, &names), canvases(&data, &share, &names));
-    let sent = requests(&BTreeSet::new(), &tabs, &canvases, ',');
+    let sent = requests(&BTreeMap::new(), &tabs, &canvases, ',');
     let numbered = [format!("sheet version {LAYOUT}"), format!("Number({LAYOUT}.0)]")];
     let all = format!("{tabs:?}{sent:?}").replace(&numbered[0], "sheet version").replace(&numbered[1], "Number]");
     Ok(hash(all.as_bytes()))

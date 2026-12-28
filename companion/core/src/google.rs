@@ -10,7 +10,7 @@ use reqwest::blocking::{Client, Response};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::time::{Duration, Instant};
@@ -289,24 +289,25 @@ impl Google {
         let token = self.access_token(client)?;
         let (id, existing, pictures_allowed, between) = match sheet_id {
             Some(id) => {
-                let url = format!("{}/{id}?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets.properties.sheetId", self.endpoints.sheets);
+                let url = format!("{}/{id}?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets.properties(sheetId,title)", self.endpoints.sheets);
                 let reply = self.http.get(url).bearer_auth(&token).send().map_err(offline)?;
                 if reply.status().as_u16() == 404 {
                     return Err(SHEET_GONE.into());
                 }
                 let about = accept(reply)?;
-                (id.to_string(), sheet_ids(&about), pictures_allowed(&about), separator(&about))
+                (id.to_string(), sheet_names(&about), pictures_allowed(&about), separator(&about))
             }
             None => {
-                let all = canvases.iter().map(|c| (c.id, c.title)).chain(tabs.iter().map(|t| (t.id, t.title)));
-                let sheets: Vec<Value> = all.map(|(id, title)| json!({"properties": {"sheetId": id, "title": title}})).collect();
+                let titles = new_titles(&BTreeMap::new(), tabs, canvases);
+                let ids = canvases.iter().map(|c| c.id).chain(tabs.iter().map(|t| t.id));
+                let sheets: Vec<Value> = ids.map(|id| json!({"properties": {"sheetId": id, "title": titles[&id]}})).collect();
                 let body = json!({"properties": {"title": title}, "sheets": sheets});
                 let request = self.http.post(&self.endpoints.sheets).bearer_auth(&token).json(&body);
                 let reply = accept(request.send().map_err(offline)?)?;
                 let id = reply["spreadsheetId"].as_str().ok_or("Google didn't return the new sheet.")?.to_string();
                 // Record it now, so a failure below can't lead to a second sheet.
                 created(&id);
-                (id, sheet_ids(&reply), pictures_allowed(&reply), separator(&reply))
+                (id, sheet_names(&reply), pictures_allowed(&reply), separator(&reply))
             }
         };
         let body = json!({"requests": requests(&existing, tabs, canvases, between)});
@@ -325,10 +326,30 @@ impl Google {
     }
 }
 
-fn sheet_ids(spreadsheet: &Value) -> BTreeSet<i64> {
+/// The tabs a spreadsheet has: their ids, and what they are called now.
+fn sheet_names(spreadsheet: &Value) -> BTreeMap<i64, String> {
     let sheets = spreadsheet["sheets"].as_array().into_iter().flatten();
     // Google leaves the id out when it is 0.
-    sheets.map(|s| s["properties"]["sheetId"].as_i64().unwrap_or(0)).collect()
+    sheets.map(|s| (s["properties"]["sheetId"].as_i64().unwrap_or(0), s["properties"]["title"].as_str().unwrap_or_default().to_string())).collect()
+}
+
+/// What to call the tabs that aren't there yet. Google refuses a whole update when two
+/// tabs have the same name, whatever the case, and people can add and rename tabs.
+fn new_titles(existing: &BTreeMap<i64, String>, tabs: &[Tab], canvases: &[Canvas]) -> BTreeMap<i64, String> {
+    let mut taken: BTreeSet<String> = existing.values().map(|title| title.to_lowercase()).collect();
+    let all = canvases.iter().map(|c| (c.id, c.title)).chain(tabs.iter().map(|t| (t.id, t.title)));
+    let mut titles = BTreeMap::new();
+    for (id, title) in all.filter(|(id, _)| !existing.contains_key(id)) {
+        let mut free = title.to_string();
+        for number in 2.. {
+            if taken.insert(free.to_lowercase()) {
+                break;
+            }
+            free = format!("{title} ({number})");
+        }
+        titles.insert(id, free);
+    }
+    titles
 }
 
 fn pictures_allowed(spreadsheet: &Value) -> bool {
@@ -414,10 +435,10 @@ fn fixed_width(column: &str) -> Option<i64> {
 }
 
 /// One of the tabs with pictures. Every cell is written, so nothing old stays.
-fn draw(existing: &BTreeSet<i64>, at: usize, canvas: &Canvas, between: char, out: &mut Vec<Value>) {
+fn draw(new: Option<&String>, at: usize, canvas: &Canvas, between: char, out: &mut Vec<Value>) {
     let grid = json!({"rowCount": canvas.rows.len(), "columnCount": canvas.columns.len(), "hideGridlines": true});
-    let look = json!({"sheetId": canvas.id, "index": at, "title": canvas.title, "gridProperties": grid, "tabColorStyle": rgb(0xE0B040)});
-    if existing.contains(&canvas.id) {
+    let look = json!({"sheetId": canvas.id, "index": at, "title": new, "gridProperties": grid, "tabColorStyle": rgb(0xE0B040)});
+    if new.is_none() {
         // Merged cells would be in the way of a smaller grid.
         out.push(json!({"unmergeCells": {"range": {"sheetId": canvas.id}}}));
         out.push(json!({"updateSheetProperties": {
@@ -520,10 +541,12 @@ fn draw(existing: &BTreeSet<i64>, at: usize, canvas: &Canvas, between: char, out
     }
 }
 
-pub fn requests(existing: &BTreeSet<i64>, tabs: &[Tab], canvases: &[Canvas], between: char) -> Vec<Value> {
+/// `existing` are the tabs that are there now, with their names.
+pub fn requests(existing: &BTreeMap<i64, String>, tabs: &[Tab], canvases: &[Canvas], between: char) -> Vec<Value> {
+    let titles = new_titles(existing, tabs, canvases);
     let mut out = Vec::new();
     for (at, canvas) in canvases.iter().enumerate() {
-        draw(existing, at, canvas, between, &mut out);
+        draw(titles.get(&canvas.id), at, canvas, between, &mut out);
     }
     for tab in tabs {
         let columns = tab.header.len();
@@ -535,8 +558,8 @@ pub fn requests(existing: &BTreeSet<i64>, tabs: &[Tab], canvases: &[Canvas], bet
             "frozenColumnCount": 1,
             "hideGridlines": true,
         });
-        let look = json!({"sheetId": tab.id, "title": tab.title, "gridProperties": grid, "tabColorStyle": rgb(0x9AA0A6)});
-        if existing.contains(&tab.id) {
+        let look = json!({"sheetId": tab.id, "title": titles.get(&tab.id), "gridProperties": grid, "tabColorStyle": rgb(0x9AA0A6)});
+        if existing.contains_key(&tab.id) {
             out.push(json!({"updateSheetProperties": {
                 "properties": look,
                 "fields": "tabColorStyle,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount,hideGridlines)",
@@ -615,7 +638,7 @@ pub fn requests(existing: &BTreeSet<i64>, tabs: &[Tab], canvases: &[Canvas], bet
     // Turning a section off has to take its data out of the sheet as well.
     let wanted = |id: i64| tabs.iter().any(|t| t.id == id) || canvases.iter().any(|c| c.id == id);
     for id in TAB_IDS.into_iter().chain(CANVAS_IDS) {
-        if existing.contains(&id) && !wanted(id) {
+        if existing.contains_key(&id) && !wanted(id) {
             out.push(json!({"deleteSheet": {"sheetId": id}}));
         }
     }
