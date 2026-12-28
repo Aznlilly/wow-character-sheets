@@ -2126,6 +2126,13 @@ function pages.settings(parent)
 				end } } }
 			end
 		end
+		if ns.justUpdated or ns.keptAside == "mixed" then
+			if not new then
+				lines[1] = { heading = "Update" }
+			end
+			lines[#lines + 1] = { text = ns.justUpdated and "Version " .. ns.version .. " is loaded" or "One more step", switches = {}, last = true, sub = ns.justUpdated and ns.HowToSave() or ns.AsideText() }
+			lines[#lines + 1] = { buttons = { { text = ns.justUpdated and "Save now" or "Reload now", click = function() ReloadUI() end } }, text = "The same as typing /reload." }
+		end
 		for _, line in ipairs({
 			{ heading = "Who this window shows" },
 			switch("My other WoW accounts", "The ones you share with on the Sharing page" .. (ns.shared and ", and those from the companion app" or ""), "hideAccounts", true),
@@ -2138,7 +2145,7 @@ function pages.settings(parent)
 				ns.PlaceWindow()
 			end } } },
 			{ heading = "Help" },
-			{ text = "Version " .. ns.version, switches = {}, last = true, sub = ns.keptAside and ns.AsideText() or "The companion app installs new versions of this addon. Restart the game after that." },
+			{ text = "Version " .. ns.version, switches = {}, last = true, sub = ns.keptAside and ns.AsideText() or "This page and the chat say when there is a new one, and whether it needs a /reload or a full close." },
 			{ buttons = { { text = "Check that it's working", click = function() ns.StartCheck() end } }, text = "Tests the addon and tells you what's left to do." },
 			{ buttons = { { text = "Show the first steps", click = function()
 				settings.welcomed = nil

@@ -9,6 +9,8 @@ Lets you and your friends share your characters in WoW: Forever: gear, bags, ban
 3. Copy the whole `CharacterSheets` folder into `AddOns`.
 4. Restart the game if it was running.
 
+To update, put the new folder over the old one. A message in the chat, and the addon's settings, say whether that version needs a `/reload` or the game closed completely. With `/reload`, do it twice: the first loads the new version, the second saves your characters with it. After a full close, starting the game loads it, and your next `/reload` or logout saves.
+
 ## Use
 
 - Click the gold card on the minimap to open the window. Everything is in there. Right-click it for settings.

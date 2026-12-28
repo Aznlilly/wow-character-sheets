@@ -27,6 +27,9 @@ pub struct Data {
     /// Only a claim, so it's a reason to look, never what to install.
     #[serde(skip)]
     pub heard_of: Option<String>,
+    /// The version of the addon that saved this.
+    #[serde(skip)]
+    pub saved_by: Option<String>,
 }
 
 /// What a friend's addon sent. Never merged into the owner's own characters, so
@@ -407,6 +410,7 @@ impl Data {
             }
         }
         data.friends = db.get("friends").numbered().map(|(_, f)| live_friend(f, &data)).collect();
+        data.saved_by = db.get("addonVersion").str().filter(|v| version_number(v).is_some());
         data.heard_of = db.get("update").get("version").str().filter(|v| version_number(v).is_some());
         for (id, choices) in db.get("sheetAdds").entries() {
             for (guid, wanted) in choices.entries() {

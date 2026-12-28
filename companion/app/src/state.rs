@@ -6,7 +6,7 @@ use sheets_core::figure::{self, Figure};
 use sheets_core::friends::{self, Shared, Sheet};
 use sheets_core::google::{Google, Grant, OauthClient, SystemStore, SHEET_GONE};
 use sheets_core::handoff;
-use sheets_core::locate::{self, AddonState, Kept, SavedFile};
+use sheets_core::locate::{self, AddonState, Kept, NextStep, SavedFile};
 use sheets_core::model::{Data, LiveFriend, SCHEMA};
 use sheets_core::share::{checksum, data_for, tabs, Cell, Share, FOR_THE_APP, LAYOUT};
 use sheets_core::updates::{self, Updates};
@@ -106,6 +106,8 @@ struct Inner {
     hand_off_at: Option<Instant>,
     /// The addon version this app has ready, for the notice in the game.
     newest_addon: String,
+    /// Whether the game has to be closed for it.
+    newest_needs_close: bool,
     /// Figures the armory didn't have, and when it was asked.
     no_figure: HashMap<String, Instant>,
 }
@@ -126,6 +128,13 @@ struct Friend {
 }
 
 impl Inner {
+    /// Told by the account that saved last.
+    fn addon_step(&self) -> Option<NextStep> {
+        let last = self.loaded.iter().flatten().max_by_key(|f| f.modified)?;
+        let saved_by = self.by_account.get(&last.account)?.saved_by.as_deref();
+        locate::next_step(self.settings.game.as_deref()?, saved_by, last.modified)
+    }
+
     fn combine(&mut self) {
         self.data = Data::together(self.settings.accounts.iter().filter(|a| a.used).filter_map(|a| self.by_account.get(&a.id)));
         self.hand_off_at = Some(Instant::now());
@@ -176,7 +185,7 @@ impl Inner {
             let own = live.iter().filter(|(_, f, _)| f.own).flat_map(|(_, f, _)| f.dressed());
             text += &handoff::own_figures(own, figures);
         }
-        text += &handoff::newest(&self.newest_addon, self.settings.manual_updates);
+        text += &handoff::newest(&self.newest_addon, self.settings.manual_updates, self.newest_needs_close);
         let written = locate::write_shared(game, &text);
         // The game may be reading the file right now, so a failure is tried again.
         self.hand_off_at = written.is_err().then(|| Instant::now() + Duration::from_secs(30));
@@ -240,6 +249,8 @@ pub struct View {
     addon_removed: bool,
     /// The version in the game's folder, if any.
     addon_version: Option<String>,
+    /// What to do in the game before a new addon is in use.
+    addon_step: Option<NextStep>,
     versions: Versions,
     updates: UpdateState,
     /// 0 is never, only when asked.
@@ -275,6 +286,8 @@ struct UpdateState {
     app: Option<String>,
     /// A new addon goes in once the game is closed.
     waiting: bool,
+    /// It went in while the game was running.
+    needs_reload: bool,
     checked_at: Option<i64>,
     problem: Option<String>,
     /// Why the addon couldn't be put in the game.
@@ -430,6 +443,7 @@ impl App {
             addon: inner.settings.game.as_deref().map(|game| locate::addon_state(game, &addon)),
             addon_removed: inner.settings.addon_placed && inner.settings.game.as_deref().is_some_and(|g| locate::addon_state(g, &addon) == AddonState::Missing),
             addon_version: inner.settings.game.as_deref().and_then(locate::addon_version),
+            addon_step: inner.addon_step(),
             versions: Versions { app: self.version.clone(), addon: addon.version.clone(), sheet: LAYOUT },
             updates,
             update_hours: inner.settings.update_hours(),
@@ -568,6 +582,7 @@ impl App {
         let before = serde_json::to_string(&*self.updates()).ok();
         let mut installed = false;
         if self.inner().settings.manual_updates {
+            self.look_at_files();
             self.updates().waiting = false;
         } else {
             let due = self.updates().next.is_none_or(|at| at <= Instant::now());
@@ -630,6 +645,16 @@ impl App {
         Ok(())
     }
 
+    /// Lets the addon say what its next version needs.
+    fn look_at_files(&self) {
+        let (addon, game) = (self.addon(), self.game());
+        let close = game.is_some_and(|game| locate::needs_close(&game, &addon));
+        let mut inner = self.inner();
+        if inner.newest_needs_close != close {
+            (inner.newest_needs_close, inner.hand_off_at) = (close, Some(Instant::now()));
+        }
+    }
+
     /// Not for those who only update when they ask.
     pub fn keep_addon_at_start(&self) -> bool {
         !self.inner().settings.manual_updates && self.keep_addon()
@@ -645,10 +670,15 @@ impl App {
             (game, inner.settings.addon_placed)
         };
         let mut placed = before;
+        self.look_at_files();
         let kept = locate::keep_addon(&game, &addon, &mut placed);
         self.updates().waiting = kept == Ok(Kept::Waiting);
-        let installed = kept == Ok(Kept::Installed);
+        let installed = matches!(kept, Ok(Kept::Installed | Kept::NeedsReload));
+        if installed {
+            self.updates().needs_reload = kept == Ok(Kept::NeedsReload);
+        }
         let mut inner = self.inner();
+
         if placed != before && inner.settings.game.as_ref() == Some(&game) {
             inner.settings.addon_placed = placed;
             let _ = self.save(&inner);
@@ -665,15 +695,22 @@ impl App {
         installed
     }
 
+    /// When someone presses the button.
     pub fn install_addon(&self) -> Result<(), String> {
         let addon = self.addon();
         let mut inner = self.inner();
-        locate::install_addon(inner.settings.game.as_deref().ok_or("Choose your WoW folder first.")?, &addon)?;
+        let game = inner.settings.game.clone().ok_or("Choose your WoW folder first.")?;
+        let running = locate::addon_state(&game, &addon) != AddonState::Missing && locate::game_running(&game);
+        if running && locate::needs_close(&game, &addon) {
+            return Err("This version brings new files, so WoW has to be closed completely first. Close it, then try again.".into());
+        }
+        locate::install_addon(&game, &addon)?;
         inner.settings.addon_placed = true;
         inner.hand_off_at = Some(Instant::now());
         self.save(&inner)?;
         drop(inner);
-        self.updates().addon_problem = None;
+        let mut updates = self.updates();
+        (updates.addon_problem, updates.needs_reload, updates.waiting) = (None, running, false);
         Ok(())
     }
 

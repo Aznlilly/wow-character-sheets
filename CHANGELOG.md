@@ -7,11 +7,23 @@ The app, the addon and the sheets each have their own version. Write what change
 ### App
 
 
+
 ### Addon
+
 
 
 ### Sheet
 
+
+## Addon 0.16.0 (2026-12-27)
+
+- New: the notice about a new version says whether it needs a /reload or WoW closed completely.
+- New: after an update, a message says to /reload once more or log out, so your characters are saved with the new version. Settings has a button for it.
+
+## App 0.17.0 (2026-12-27)
+
+- New: addon updates go in while you play when a /reload is enough. The change takes a moment, and if a /reload happens right then, the addon notices and leaves your data alone.
+- New: says whether an addon update needs a /reload or WoW closed completely, and what is left to do until your data is saved with it.
 
 ## Sheet 10 (2026-12-27)
 

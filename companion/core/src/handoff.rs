@@ -271,6 +271,6 @@ pub fn lua(sources: &[Source], shares: &[Share], mine: &Data, at: i64) -> String
 
 /// Tells the addon which version of it this app has ready, and whether the app puts
 /// it in by itself.
-pub fn newest(addon: &str, manual: bool) -> String {
-    format!("ns.shared.app={{addon={},manual={manual}}}\n", quoted(addon))
+pub fn newest(addon: &str, manual: bool, close: bool) -> String {
+    format!("ns.shared.app={{addon={},manual={manual},close={close}}}\n", quoted(addon))
 }

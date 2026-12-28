@@ -181,6 +181,15 @@ fn add_name(names: &mut BTreeSet<String>, name: &str) {
     }
 }
 
+/// A character counts by the whole name only. A first name alone is often a word or
+/// someone in the game too.
+fn add_character(names: &mut BTreeSet<String>, name: &str) {
+    let name = name.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    if name.chars().count() >= 4 {
+        names.insert(name);
+    }
+}
+
 /// The names in the app's settings and in the addon's saved data.
 fn names_here(app: &Path, names: &mut BTreeSet<String>) {
     let settings: serde_json::Value = std::fs::read(app.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
@@ -196,13 +205,18 @@ fn names_here(app: &Path, names: &mut BTreeSet<String>) {
     for file in locate::saved_files(&game) {
         let Ok(bytes) = std::fs::read(&file.path) else { continue };
         for character in Data::from_lua(&bytes).map(|d| d.characters).unwrap_or_default() {
-            add_name(names, &character.full_name());
+            add_character(names, &character.full_name());
         }
         // Everyone shared with in the game, and what they are called there.
         for saved in luadata::parse(&bytes).unwrap_or_default().values() {
             for (_, friend) in saved.get("friends").entries() {
-                let characters = friend.get("characters").entries().map(|(_, c)| c);
-                for name in characters.chain([friend]).flat_map(|v| ["added", "name", "surname", "label"].map(|key| v.get(key).str())).flatten() {
+                for (_, character) in friend.get("characters").entries() {
+                    let name = ["name", "surname"].map(|key| character.get(key).str().unwrap_or_default()).join(" ");
+                    add_character(names, &name);
+                }
+                // They were added by a character's name, and can have a label of their own.
+                add_character(names, &friend.get("added").str().unwrap_or_default());
+                for name in ["name", "label"].iter().filter_map(|key| friend.get(key).str()) {
                     add_name(names, &name);
                 }
             }
@@ -323,9 +337,13 @@ mod tests {
         std::fs::write(app.join("settings.json"), settings.to_string()).unwrap();
         let mut names = BTreeSet::new();
         names_here(&app, &mut names);
-        for name in ["loginname", "friendly", "mira vale", "mira", "vale"] {
+        for name in ["loginname", "friendly", "mira vale"] {
             assert!(names.contains(name), "{name}: {names:?}");
         }
+        // Characters count by the whole name, whatever else is a word.
+        assert!(!names.contains("mira") && !names.contains("vale"), "{names:?}");
+        let rules = Rules::new(&names, Vec::new()).unwrap();
+        assert!(rules.line(b"Speak with Mira", false).is_empty() && !rules.line(b"by Mira Vale.", false).is_empty());
         // The app's own word for an account is no one's name. A real one still counts.
         assert!(!names.iter().any(|n| n.contains("account")), "{names:?}");
         for label in ["Account 1", "wow account 12", "Account"] {

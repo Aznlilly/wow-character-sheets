@@ -35,6 +35,14 @@ pub fn toc_version(toc: &str) -> Option<String> {
     version_number(version).map(|_| version.to_string())
 }
 
+/// What the game only reads when it starts: the list of files and the rest, but not
+/// the version or the description.
+pub fn toc_without_version(toc: &[u8]) -> Vec<String> {
+    let text = String::from_utf8_lossy(toc);
+    let lines = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("## Version:") && !l.starts_with("## Notes:"));
+    lines.filter(|l| !l.starts_with("# ")).map(String::from).collect()
+}
+
 pub struct Addon {
     pub version: String,
     /// The layout of the data it saves. See `model::SCHEMA`.
@@ -64,6 +72,20 @@ impl Addon {
 
     pub fn built_in() -> Addon {
         Addon::new(BUILT_IN.iter().map(|(name, content)| (name.to_string(), content.to_vec())).collect()).expect("the build checks this")
+    }
+
+    /// The order to replace files in while the game runs: from the last one it loads to
+    /// the first. The game reads them the other way around, so on a /reload in between,
+    /// the last file is already new while the first is still old. Both state the
+    /// version, and the addon then leaves the saved data alone (see Core.lua).
+    /// The .toc comes at the end: an update that stopped halfway is done again.
+    pub fn replace_order(&self) -> Vec<&String> {
+        let toc = String::from_utf8_lossy(&self.files[TOC]).into_owned();
+        let place = |name: &str| toc.lines().position(|l| l.trim() == name);
+        let mut names: Vec<&String> = self.files.keys().collect();
+        // Files the .toc doesn't list go first, then the listed ones backwards.
+        names.sort_by_key(|name| (*name == TOC, place(name).map(std::cmp::Reverse)));
+        names
     }
 
     /// All files in one text, for a release.

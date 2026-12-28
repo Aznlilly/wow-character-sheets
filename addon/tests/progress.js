@@ -129,11 +129,12 @@ module.exports = world => {
   settle();
   B(`check("a change arrives", rows(theirs("Player-9-000A").progress, "raid", "Onyxia's Lair").step == 3)`);
   if (log.slice(said).some(m => m.from === "b" && /^h/i.test(m.text))) throw new Error("A change could not be put together from its rows");
-  if (sent.a - before > (c ? 5 : 3)) throw new Error("One quest took " + (sent.a - before) + " messages");
+  if (sent.a - before > (c ? 6 : 3)) throw new Error("One quest took " + (sent.a - before) + " messages");
 
-  // An older addon doesn't know this part. It gets everything else, once.
+  // An older addon gets what it knows, once: all but the quests behind a row before 0.15.
   if (c) {
-    C(`local got = theirs("Player-9-000A"); check("an older addon still gets the rest", got and got.name == "Mira" and got.professions and not (got.progress and got.progress[1].parts) and NS.errors.sync == nil)`);
+    const deeds = require("fs").readFileSync(old + "/Sync.lua", "utf8").includes(`"N:deeds"`);
+    C(`local got = theirs("Player-9-000A"); check("an older addon still gets the rest", got and got.name == "Mira" and got.professions and (got.progress and got.progress[1].parts ~= nil or false) == ${deeds} and NS.errors.sync == nil)`);
     const quiet = sent.a;
     for (let i = 0; i < 5; i++) settle();
     if (sent.a !== quiet) throw new Error("An older addon keeps asking");

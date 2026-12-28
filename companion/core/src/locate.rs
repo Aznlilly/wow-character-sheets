@@ -1,5 +1,5 @@
 //! Finds the game, installs the addon and reads its saved files.
-use crate::addon::{is_newer, toc_version, Addon, TOC};
+use crate::addon::{is_newer, toc_version, toc_without_version, Addon, TOC};
 use crate::model::Data;
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -113,6 +113,8 @@ pub enum Kept {
     /// Nothing to do, or nothing that should happen without asking.
     AsIs,
     Installed,
+    /// It went in while the game runs, which loads it on the next /reload.
+    NeedsReload,
     /// Goes in once the game is closed.
     Waiting,
 }
@@ -134,14 +136,27 @@ pub fn keep_addon(game: &Path, addon: &Addon, placed: &mut bool) -> Result<Kept,
     if !due {
         return Ok(Kept::AsIs);
     }
-    // On /reload a running game could load half of the old and half of the new files.
-    // An addon that wasn't there when it started isn't loaded at all.
-    if state != AddonState::Missing && game_running(game) {
+    // An addon that wasn't there when the game started isn't loaded at all.
+    let running = state != AddonState::Missing && game_running(game);
+    if running && needs_close(game, addon) {
         return Ok(Kept::Waiting);
     }
     install_addon(game, addon)?;
     *placed = true;
-    Ok(Kept::Installed)
+    Ok(if running { Kept::NeedsReload } else { Kept::Installed })
+}
+
+/// Whether a running game can't take this version in with a /reload. That is sure to
+/// work for changed code only. New files, pictures and fonts are looked up when the
+/// game starts, and so is most of the .toc.
+pub fn needs_close(game: &Path, addon: &Addon) -> bool {
+    let folder = addon_folder(game);
+    addon.files.iter().any(|(name, content)| match fs::read(folder.join(name)) {
+        Err(_) => true,
+        Ok(old) if old.is_empty() => true,
+        Ok(old) if name == TOC => toc_without_version(&old) != toc_without_version(content),
+        Ok(old) => old != *content && !name.ends_with(".lua") && !name.ends_with(".txt"),
+    })
 }
 
 pub fn install_addon(game: &Path, addon: &Addon) -> Result<(), String> {
@@ -149,21 +164,60 @@ pub fn install_addon(game: &Path, addon: &Addon) -> Result<(), String> {
         return Err("The game has a newer addon than this app. Update the app instead.".into());
     }
     let folder = addon_folder(game);
+    let new = |name: &str| folder.join(format!("{name}.new"));
+    let changed: Vec<&String> = addon.replace_order().into_iter().filter(|name| !fs::read(folder.join(name)).is_ok_and(|old| old == addon.files[*name])).collect();
     let write = || -> std::io::Result<()> {
-        // The version comes last: an update that stopped halfway is done again.
-        let (toc, others): (Vec<_>, Vec<_>) = addon.files.iter().partition(|(name, _)| *name == TOC);
-        for (name, content) in others.into_iter().chain(toc) {
-            let path = folder.join(name);
+        // Everything is written next to the old files first. Changing over then takes
+        // a moment, and a full drive leaves the old addon as it was.
+        for name in &changed {
+            let path = new(name);
             fs::create_dir_all(path.parent().unwrap_or(&folder))?;
-            fs::write(path, content)?;
+            fs::write(path, &addon.files[*name])?;
         }
-        Ok(())
+        changed.iter().try_for_each(|name| change_over(&new(name), &folder.join(name)))
     };
-    write().map_err(|e| match e.kind() {
+    let written = write();
+    if written.is_err() {
+        changed.iter().for_each(|name| drop(fs::remove_file(new(name))));
+    }
+    written.map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => format!("Windows doesn't let the app write to {}. Close the game and try again. If that doesn't help, start this app once with \"Run as administrator\".", folder.display()),
         std::io::ErrorKind::StorageFull => "There is no room left on the game's drive for the addon.".into(),
         _ => format!("Couldn't copy the addon to {}: {e}", folder.display()),
     })
+}
+
+/// The game may be reading the old file at this moment, so it gets a few tries.
+fn change_over(new: &Path, old: &Path) -> std::io::Result<()> {
+    for _ in 0..20 {
+        if fs::rename(new, old).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    fs::rename(new, old)
+}
+
+/// Whether the running game has loaded the addon that is installed, as far as the
+/// saved files tell.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum NextStep {
+    /// Nothing was saved since it went in.
+    Load,
+    /// The game saved with the version before, and loaded this one right after.
+    Save,
+}
+
+/// What is left to do after an update, or nothing once the game saved with it.
+/// `saved_by` is the version that wrote the newest saved file, at `saved_at`.
+pub fn next_step(game: &Path, saved_by: Option<&str>, saved_at: Option<SystemTime>) -> Option<NextStep> {
+    let toc = addon_folder(game).join(TOC);
+    if !is_newer(&addon_version(game)?, saved_by?) {
+        return None;
+    }
+    let went_in = fs::metadata(toc).ok()?.modified().ok()?;
+    Some(if saved_at? > went_in { NextStep::Save } else { NextStep::Load })
 }
 
 /// Whether a program from the game's folder is running. When that can't be told,

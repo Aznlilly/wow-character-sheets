@@ -13,7 +13,7 @@
 //! the addon, but a new addon alone doesn't make a new app.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sheets_core::addon::{version_number, Addon};
+use sheets_core::addon::{toc_without_version, version_number, Addon, TOC};
 use sheets_core::google::requests;
 use sheets_core::model::Data;
 use sheets_core::share::{tabs, Scope, Share, LAYOUT};
@@ -24,6 +24,8 @@ use std::path::{Path, PathBuf};
 
 const RECORD: &str = "versions.json";
 const CHANGELOG: &str = "CHANGELOG.md";
+const ADDON: &str = "addon/CharacterSheets";
+const CLOSE: &str = "ns.closeBefore = \"";
 const NEXT: &str = "## Next";
 const DATA: &str = "companion/core/tests/data/CharacterSheets.lua";
 
@@ -33,6 +35,9 @@ type Result<T> = std::result::Result<T, String>;
 struct Built {
     version: String,
     content: String,
+    /// The addon's files that a /reload doesn't pick up for sure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at_start: Option<String>,
 }
 
 struct Part {
@@ -58,7 +63,7 @@ const PARTS: [Part; 3] = [
     Part {
         key: "addon",
         name: "Addon",
-        places: &[("addon/CharacterSheets/CharacterSheets.toc", "## Version: ", ""), ("addon/CharacterSheets/Core.lua", "ns.version = \"", "\"")],
+        places: &[("addon/CharacterSheets/CharacterSheets.toc", "## Version: ", ""), ("addon/CharacterSheets/Core.lua", "ns.version = \"", "\""), ("addon/CharacterSheets/Minimap.lua", "ns.lastFile = \"", "\"")],
         sources: &["addon/CharacterSheets"],
     },
     Part { key: "sheet", name: "Sheet", places: &[("companion/core/src/share.rs", "pub const LAYOUT: u32 = ", ";")], sources: &[] },
@@ -131,6 +136,40 @@ impl Part {
         }
         Ok(hash(&sum.finalize()))
     }
+}
+
+/// Which files the addon has, its pictures and fonts, and its .toc: the same things
+/// that `locate::needs_close` compares.
+fn at_start(root: &Path) -> Result<String> {
+    let mut files = Vec::new();
+    collect(&root.join(ADDON), &mut files)?;
+    files.sort();
+    let mut sum = Sha256::new();
+    for path in files.iter().filter(|f| f.extension().is_none_or(|e| e != "txt")) {
+                sum.update(path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/"));
+        if path.extension().is_none_or(|e| e != "lua") {
+            let bytes = fs::read(path).map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+            sum.update(if path.ends_with(TOC) { toc_without_version(&bytes).join("\n").into_bytes() } else { bytes });
+        }
+    }
+    Ok(hash(&sum.finalize()))
+}
+
+/// Tells the addon whether whoever has an older version must close the game for it.
+fn mark_close(root: &Path, record: &BTreeMap<String, Built>) -> Result<()> {
+    let addon = &PARTS[1];
+    let Some(before) = record.get(addon.key).and_then(|last| last.at_start.as_ref()) else { return Ok(()) };
+    let close = *before != at_start(root)?;
+    let version = addon.version(root)?;
+    let (file, text) = (addon.places[1].0, read(root, addon.places[1].0)?);
+    let stated = text.lines().find_map(|l| stated(l, CLOSE, "\"")).ok_or(format!("{file} doesn't state {CLOSE}"))?;
+    if close && stated != version {
+        write(root, file, &text.replacen(&format!("{CLOSE}{stated}\""), &format!("{CLOSE}{version}\""), 1))?;
+    }
+    if version != record[addon.key].version {
+        println!("         This addon needs {}.", if close { "the game closed: it has new files, pictures or fonts" } else { "only a /reload" });
+    }
+    Ok(())
 }
 
 /// Line endings differ between computers, and a new version alone is no change.
@@ -224,7 +263,7 @@ fn check(root: &Path) -> Result<()> {
     for (part, old, new) in raise {
         part.set_version(root, &old, &new)?;
     }
-    Ok(())
+    mark_close(root, &record)
 }
 
 /// Moves the notes of a finished version out of "Next".
@@ -265,7 +304,8 @@ fn record(root: &Path, date: &str) -> Result<()> {
     let before = record.clone();
     let mut changelog = read(root, CHANGELOG)?;
     for part in &PARTS {
-        let built = Built { version: part.version(root)?, content: part.content(root)? };
+        let at_start = if part.key == "addon" { Some(at_start(root)?) } else { None };
+        let built = Built { version: part.version(root)?, content: part.content(root)?, at_start };
         let last = record.get(part.key);
         if last.is_some_and(|l| l.version == built.version && l.content != built.content) {
             return Err(format!("{} changed while it was being built. Build again.", part.name));
@@ -384,6 +424,31 @@ mod tests {
         assert!(notes(&log, "App").is_empty());
         assert_eq!(finished_notes(&root, "app").unwrap(), "- New: a thing.\n- Fix: another.");
         assert!(log.find(NEXT) < log.find(&title) && log.find(&title) < log.find("(2026-01-01)"));
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_addon_knows_which_updates_need_the_game_closed() {
+        let root = project("close");
+        let core = "addon/CharacterSheets/Core.lua";
+        let says = |root: &Path| read(root, core).unwrap().lines().find_map(|l| stated(l, CLOSE, "\"").map(String::from)).unwrap();
+        let before = says(&root);
+        change(&root, LUA, "local", "local ");
+        check(&root).unwrap();
+        assert_eq!(says(&root), before, "changed code only needs a /reload");
+        record(&root, "2026-01-02").unwrap();
+        for (file, date) in [("addon/CharacterSheets/New.lua", "2026-01-03"), ("addon/CharacterSheets/Media/logo.tga", "2026-01-04")] {
+            write(&root, file, "new").unwrap();
+            check(&root).unwrap();
+            check(&root).unwrap();
+            assert_eq!(says(&root), PARTS[1].version(&root).unwrap(), "{file}");
+            record(&root, date).unwrap();
+            check(&root).unwrap();
+        }
+        let last = says(&root);
+        change(&root, LUA, "local", "local ");
+        check(&root).unwrap();
+        assert!(says(&root) == last && PARTS[1].version(&root).unwrap() != last, "it stays with the version that needed it");
         fs::remove_dir_all(root).unwrap();
     }
 

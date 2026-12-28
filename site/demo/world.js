@@ -157,7 +157,7 @@ function friend(id, name, minutes, sections, characters, more) {
 const share = (id, name, parts, more) => ({ id, name, scope: "accounts", accounts: ["one", "two"], characters: [], skip: [], own: {}, auto: true, accountNames: false, sheetId: `demo-${id}`, title: null, publishedAt: NOW - 240, ...Object.fromEntries(PARTS.map(([key]) => [key, parts.includes(key)])), ...more });
 const EVERYTHING = PARTS.map(p => p[0]);
 const world = {
-  game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: "0.15.0", versions: { app: "0.16.0", addon: "0.15.0", sheet: 10 }, updates: { app: null, waiting: false, checkedAt: NOW - 1800, problem: null }, updateHours: 6,
+  game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: "0.16.0", addonStep: null, versions: { app: "0.17.0", addon: "0.16.0", sheet: 10 }, updates: { app: null, waiting: false, needsReload: false, checkedAt: NOW - 1800, problem: null }, updateHours: 6,
   data: DATA, dataError: null, savedAt: NOW - 130, googleReady: true, signedIn: true, shareErrors: {}, friendMinutes: 15, quitOnClose: false, hideInGame: false,
   accounts: [{ id: "one", name: "Main", used: true, characters: 2, savedAt: NOW - 150 }, { id: "two", name: "Alts", used: true, characters: 2, savedAt: NOW - 3 * 86400 }],
   shares: [share("a", "My characters", EVERYTHING, { accountNames: true }), share("b", "What I can craft", ["professions", "recipes"])],

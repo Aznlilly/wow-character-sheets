@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const SAMPLE: &[u8] = include_bytes!("data/CharacterSheets.lua");
 
@@ -947,6 +948,85 @@ fn the_addon_is_installed_and_kept_whole() {
 }
 
 #[test]
+fn an_update_goes_in_while_the_game_runs_when_a_reload_is_enough() {
+    use locate::{addon_state, keep_addon, needs_close, next_step, AddonState, Kept, NextStep};
+    let game = std::env::temp_dir().join(format!("reload-addon-{}", std::process::id()));
+    let folder = game.join("Interface/AddOns/CharacterSheets");
+    let mut addon = Addon::built_in();
+    let mut placed = true;
+    locate::install_addon(&game, &addon).unwrap();
+    let old = addon.version.clone();
+    let update = |addon: &mut Addon, version: &str| {
+        for (name, content) in addon.files.iter_mut().filter(|(name, _)| ["Core.lua", "Minimap.lua", "CharacterSheets.toc"].contains(&name.as_str())) {
+            *content = String::from_utf8(content.clone()).unwrap().replacen(&addon.version, version, 1).into_bytes();
+            assert!(String::from_utf8_lossy(content).contains(version), "{name}");
+        }
+        addon.version = version.into();
+    };
+    std::fs::write(game.join("running"), "").unwrap();
+    update(&mut addon, "90.0.0");
+    assert!(!needs_close(&game, &addon));
+    // The newest saved file still comes from the old version.
+    let went_in = |file: &str| std::fs::metadata(folder.join(file)).unwrap().modified().unwrap();
+    let kept = keep_addon(&game, &addon, &mut placed);
+    assert_eq!(kept, Ok(if cfg!(windows) { Kept::Installed } else { Kept::NeedsReload }));
+    assert_eq!(addon_state(&game, &addon), AddonState::Installed);
+    assert!(std::fs::read_dir(&folder).unwrap().flatten().all(|f| !f.file_name().to_string_lossy().ends_with(".new")));
+    let (before, after) = (went_in("CharacterSheets.toc") - Duration::from_secs(5), went_in("CharacterSheets.toc") + Duration::from_secs(5));
+    assert_eq!(next_step(&game, Some(&old), Some(before)), Some(NextStep::Load));
+    assert_eq!(next_step(&game, Some(&old), Some(after)), Some(NextStep::Save));
+    assert_eq!(next_step(&game, Some("90.0.0"), Some(after)), None);
+    assert_eq!(next_step(&game, None, None), None, "nobody played yet");
+
+    // Files the game only finds when it starts.
+    let picture = addon.files.keys().find(|n| n.ends_with(".tga")).unwrap().clone();
+    let toc = String::from_utf8(addon.files["CharacterSheets.toc"].clone()).unwrap();
+    for (name, content) in [(picture.as_str(), b"another".to_vec()), ("New.lua", b"-- new".to_vec()), ("CharacterSheets.toc", (toc + "\nNew.lua\n").into_bytes())] {
+        let same = addon.files.insert(name.into(), content);
+        assert!(needs_close(&game, &addon), "{name}");
+        match same {
+            Some(same) => addon.files.insert(name.into(), same),
+            None => addon.files.remove(name),
+        };
+    }
+    addon.files.insert("Read me.txt".into(), b"other words".to_vec());
+    assert!(!needs_close(&game, &addon));
+    std::fs::remove_dir_all(game).unwrap();
+}
+
+/// A /reload can happen at any point of the change. The addon tells by its first and
+/// last file whether it got a mix.
+#[test]
+fn a_reload_during_an_update_never_goes_unnoticed() {
+    let addon = Addon::built_in();
+    let order = addon.replace_order();
+    assert_eq!(order.last().unwrap().as_str(), "CharacterSheets.toc");
+    let toc = String::from_utf8(addon.files["CharacterSheets.toc"].clone()).unwrap();
+    let loads: Vec<&str> = toc.lines().map(str::trim).filter(|l| l.ends_with(".lua") && *l != "Shared.lua").collect();
+    assert_eq!((loads[0], *loads.last().unwrap()), ("Core.lua", "Minimap.lua"));
+    let says = |file: &str, text: &str| String::from_utf8_lossy(&addon.files[file]).contains(&format!("{text} = \"{}\"", addon.version));
+    assert!(says("Core.lua", "ns.version") && says("Minimap.lua", "ns.lastFile"));
+    let at: Vec<usize> = loads.iter().map(|f| order.iter().position(|o| o == f).unwrap()).collect();
+    // The game reads file after file. Between two of them, any number is replaced.
+    let mut states: std::collections::BTreeSet<(usize, bool, bool, bool)> = [(0, false, false, false)].into();
+    for (n, place) in at.iter().enumerate() {
+        let mut next = std::collections::BTreeSet::new();
+        for (done, first, old, new) in states {
+            for done in done..=order.len() {
+                let is_new = *place < done;
+                next.insert((done, if n == 0 { is_new } else { first }, old || !is_new, new || is_new));
+                if n + 1 == at.len() {
+                    let first = if n == 0 { is_new } else { first };
+                    let mixed = (old || !is_new) && (new || is_new);
+                    assert!(!mixed || first != is_new, "a mix that looks whole");
+                }
+            }
+        }
+        states = next;
+    }
+}
+
+#[test]
 fn a_newer_addon_is_left_alone() {
     let game = std::env::temp_dir().join(format!("newer-addon-{}", std::process::id()));
     let mut addon = Addon::built_in();
@@ -1177,7 +1257,7 @@ fn a_newer_addon_is_only_a_reason_to_look() {
     };
     assert_eq!(heard(r#""0.14.0""#).as_deref(), Some("0.14.0"));
     assert_eq!([heard(r#""https://example.com""#), heard("nil"), heard("5")], [None, None, None]);
-    assert_eq!(handoff::newest("0.14.0", false), "ns.shared.app={addon=\"0.14.0\",manual=false}\n");
+    assert_eq!(handoff::newest("0.14.0", false, true), "ns.shared.app={addon=\"0.14.0\",manual=false,close=true}\n");
 }
 
 #[test]

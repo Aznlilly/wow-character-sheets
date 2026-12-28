@@ -44,14 +44,15 @@ function sidebar() {
       others.map(list => fold(list[0].src.person, list[0].src.name, list, others.length < 3))),
     h("div", { class: "foot" },
       state.updates.app && h("div", { class: "nudge" }, h("span", { class: "grow" }, `Version ${state.updates.app} is ready`), button("Restart", restart, { kind: "main small", disabled: busy })),
-      state.updates.waiting ? h("div", { class: "nudge" }, "New addon ready. Close the game and it goes in by itself.")
+      state.updates.waiting ? h("div", { class: "nudge" }, `Addon ${state.versions.addon} is ready. It needs a full close: exit WoW and it goes in by itself.`)
+        : state.updates.needsReload && state.addonStep ? h("div", { class: "nudge" }, state.addonStep === "load" ? `Addon ${state.addonVersion} is in. Type /reload in the game twice: once to load it, once to save your data with it.` : `Addon ${state.addonVersion} is loaded. Type /reload once more, or log out, to save your data with it.`)
         : state.updates.addonProblem ? h("div", { class: "nudge" }, h("span", { class: "grow" }, "The addon couldn't be installed"), button("See why", () => go({ name: "settings" }), { kind: "main small" }))
         : (state.addon === "damaged" || (state.addon === "outdated" && state.addonVersion !== state.versions.addon)) && h("div", { class: "nudge" }, h("span", { class: "grow" }, state.addon === "damaged" ? "The addon is missing files" : "Addon update ready"), button(state.addon === "damaged" ? "Repair" : "Update", installAddon, { kind: "main small", disabled: busy })),
       nav("settings", "settings", "Settings", state.dataError ? alarm(state.dataError) : h("span", { class: "count", title: "The version of this app" }, `v${state.versions.app}`)),
       h("div", { class: "watch", title: ["The game saves an account when it logs out.", ...(manyAccounts() ? state.accounts.filter(a => a.used && a.savedAt).map(a => `${a.name}: ${ago(a.savedAt)}`) : [])].join("\n") }, h("span", { class: `dot ${state.dataError ? "bad" : state.savedAt ? "good" : ""}` }), state.savedAt ? `Game saved ${ago(state.savedAt)}` : "Waiting for the game to save")),
   ];
 }
-const installAddon = () => act("addon", () => invoke("install_addon"), "Addon installed. Start the game, or restart it if it's open.");
+const installAddon = () => act("addon", () => invoke("install_addon"), () => state.updates.needsReload ? "Addon installed. In the game, type /reload twice." : "Addon installed. It loads when you start the game.");
 const restart = () => act("restart", () => invoke("restart"));
 const lookForUpdates = () => act("look", async () => { await invoke("look_for_updates"); }, "That was the check. Anything new is on its way.");
 const chooseGame = () => act("game", () => invoke("choose_game"));
@@ -64,8 +65,11 @@ function settingsPage() {
   const section = (title, ...rows) => h("section", { class: "setting" }, h("h2", {}, title), h("div", { class: "panel" }, rows));
   const v = state.versions, old = state.addonVersion || "unknown";
   const addon = {
-    installed: `Version ${v.addon}. Installed and up to date.`,
-    outdated: state.updates.waiting ? `Version ${v.addon} is ready. The game has ${old}. It goes in by itself once the game is closed.` : old === v.addon ? `Version ${v.addon}. Some of its files were changed. That's fine if it was you. Reinstalling brings the originals back.` : `Version ${v.addon} is ready. The game has ${old}. Restart the game after updating.`,
+    installed: `Version ${v.addon}. ` + ({
+      load: "Installed. If the game is open, type /reload twice: the first loads it, the second saves your data with it. If not, it loads when you start the game, and your next /reload or logout saves.",
+      save: "Installed and loaded. Type /reload once more, or log out, so your data is saved with it.",
+    }[state.addonStep] || "Installed and up to date."),
+    outdated: state.updates.waiting ? `Version ${v.addon} is ready. The game has ${old}. It needs a full close: exit WoW and it goes in by itself. It loads when you start the game, and your next /reload or logout saves your data with it.` : old === v.addon ? `Version ${v.addon}. Some of its files were changed. That's fine if it was you. Reinstalling brings the originals back.` : `Version ${v.addon} is ready. The game has ${old}.`,
     damaged: `Some of its files are missing. ${state.updates.waiting ? "They come back by themselves once the game is closed." : "Repairing puts them back."}`,
     newer: `Version ${old} is installed. This app comes with an older one, ${v.addon}, so it leaves yours alone.`,
   }[state.addon] || (!state.game ? "Goes in by itself once the game is found." : state.addonRemoved ? "It was taken out of the game, so the app leaves it out. Install puts it back." : "Not installed yet.");
@@ -74,7 +78,7 @@ function settingsPage() {
     state.dataError && h("div", { class: "note error" }, svg("warn"), state.dataError),
     section("Game",
       fact("folder", "WoW: Forever", state.game || "Not found. Choose your World of Warcraft folder.", button(state.game ? "Change" : "Choose folder", chooseGame, { disabled: busy })),
-      fact("download", "Addon", addon, !["installed", "newer"].includes(state.addon) && button(install, installAddon, { kind: install === "Reinstall" ? "" : "main", disabled: busy || !state.game })),
+      fact("download", "Addon", addon, !["installed", "newer"].includes(state.addon) && !state.updates.waiting && button(install, installAddon, { kind: install === "Reinstall" ? "" : "main", disabled: busy || !state.game })),
       state.updates.addonProblem && h("p", { class: "error small" }, state.updates.addonProblem),
       option("in-game", "game", "Show everyone in the game", "The addon's window also gets your other WoW accounts and your friends. It picks up changes when you log in.", !state.hideInGame, change(async on => { await invoke("set_hide_in_game", { on: !on }); state.hideInGame = !on; }))),
     state.accounts.length > 0 && section(manyAccounts() ? "WoW accounts" : "WoW account", state.accounts.map(accountRow),
@@ -85,7 +89,7 @@ function settingsPage() {
       fact("characters", `Version ${v.app}`, `Comes with addon ${v.addon} and makes sheet version ${v.sheet}.` + (state.updates.app ? ` Version ${state.updates.app} starts next time.` : state.updates.checkedAt ? ` Checked for new versions ${ago(state.updates.checkedAt)}.` : ""),
         state.updates.app ? button("Restart", restart, { kind: "main", disabled: busy }) : button(busy === "look" ? "Checking…" : "Check now", lookForUpdates, { disabled: busy })),
       state.updates.problem && h("p", { class: "error small" }, state.updates.problem),
-      h("div", { class: "option fixed" }, h("div", {}, h("h3", {}, "Check for updates"), h("p", {}, state.updateHours ? "New versions of the app and the addon come from this project's page on GitHub by themselves. The addon goes in while the game is closed." : "Nothing is updated until you press Check now.")),
+      h("div", { class: "option fixed" }, h("div", {}, h("h3", {}, "Check for updates"), h("p", {}, state.updateHours ? "New versions of the app and the addon come from this project's page on GitHub by themselves. The addon goes in while you play when a /reload is enough. Otherwise it waits until WoW is closed." : "Nothing is updated until you press Check now.")),
         h("select", { id: "update-hours", "aria-label": "How often to check for updates", onchange: e => act("updates", () => invoke("set_update_hours", { hours: Number(e.target.value) })) },
           UPDATES.map(([hours, text]) => h("option", { value: hours, selected: state.updateHours === hours }, text)))),
       option("autostart", null, "Start with Windows", "Opens quietly next to the clock, so your sheets stay up to date.", startsWithWindows, change(async on => { await invoke("set_autostart", { on }); startsWithWindows = on; })),
@@ -107,7 +111,7 @@ function welcomePage() {
   const has = state.addon === "installed" || state.addon === "newer";
   const steps = [
     [!!state.game, "Find the game", state.game ? state.game : "It wasn't found by itself. Choose your World of Warcraft folder.", button("Choose folder", chooseGame, { kind: "main", disabled: busy })],
-    [has, "Add the addon", has ? "Done for you. Start the game, or restart it if it's open, and look for the gold card on the minimap." : state.updates.addonProblem || (state.addonRemoved && state.addon === "missing" ? "It was taken out of the game. Without it, nothing new is recorded." : "It records your characters while you play."), button({ outdated: "Update", damaged: "Repair" }[state.addon] || (state.updates.addonProblem ? "Try again" : "Install"), installAddon, { kind: "main", disabled: busy })],
+    [has, "Add the addon", has ? "Done for you. Start the game, or close and start it again if it's open, and look for the gold card on the minimap." : state.updates.addonProblem || (state.addonRemoved && state.addon === "missing" ? "It was taken out of the game. Without it, nothing new is recorded." : "It records your characters while you play."), button({ outdated: "Update", damaged: "Repair" }[state.addon] || (state.updates.addonProblem ? "Try again" : "Install"), installAddon, { kind: "main", disabled: busy })],
     [state.data.characters.length > 0, "Play, then log out", state.data.characters.length ? `${plural(state.data.characters.length, "character")} recorded.` : "Your characters appear here by themselves. To get everything, on each character:",
       null, [["bank", "Open your bank"], ["mail", "Open a mailbox"], ["professions", "Open each profession's window"]]],
   ];

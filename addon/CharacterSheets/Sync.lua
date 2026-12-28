@@ -986,6 +986,7 @@ end
 local function SendVersion(friend)
 	local peer = Peer(friend)
 	peer.queue[#peer.queue + 1] = "V:" .. ns.version
+	peer.queue[#peer.queue + 1] = "N:close=" .. ns.closeBefore
 	peer.queue[#peer.queue + 1] = "C:1"
 	peer.queue[#peer.queue + 1] = "N:progress"
 	peer.queue[#peer.queue + 1] = "N:deeds"
@@ -1809,6 +1810,10 @@ local function Received(prefix, text, channel, sender)
 				peer.version = text:sub(3)
 				ns.SawVersion(peer.version)
 				Changed()
+			elseif text:find("^N:close=") then
+				if peer.version then
+					ns.SawCloseBefore(peer.version, text:sub(9))
+				end
 			elseif text == "C:1" then
 				peer.rows = true
 			elseif text == "N:progress" then
@@ -1862,7 +1867,7 @@ function ns.FriendStatus(friend)
 	elseif not peer.online then
 		return "Offline." .. (friend.at and (" Last update " .. ns.Ago(friend.at) .. ".") or "")
 	elseif #peer.queue > 5 then
-		return ("Connected. Sending, %d%% done."):format(100 - 100 * #peer.queue / math.max(peer.total or 1, #peer.queue))
+		return ("Connected. Sending, %d%% done."):format(math.floor(100 - 100 * #peer.queue / math.max(peer.total or 1, #peer.queue)))
 	elseif peer.progress then
 		return ("Connected. Receiving, %d%% done."):format(peer.progress)
 	end

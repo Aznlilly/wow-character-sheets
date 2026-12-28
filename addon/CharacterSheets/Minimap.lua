@@ -1,6 +1,9 @@
 -- Minimap: the button on the minimap's edge, and the entry in the game's options.
 local _, ns = ...
 
+-- This is the last file in the .toc. See Upgraded in Core.lua.
+ns.lastFile = "0.16.0"
+
 local ICON = "Interface\\AddOns\\CharacterSheets\\Media\\logo.tga"
 local button
 

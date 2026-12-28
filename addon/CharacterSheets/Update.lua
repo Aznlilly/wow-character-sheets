@@ -27,24 +27,45 @@ function ns.NewVersion()
 	return update and (update.version or "") or nil
 end
 
+local THEN_RELOAD = " type /reload twice: the first loads the new version, the second saves your characters with it."
+local THEN_START = " Starting the game loads it, and your next /reload or logout saves your characters with it."
+
 function ns.HowToUpdate()
 	local app = ns.shared and (ns.shared.app or {})
+	-- Closing the game always works, so that's the answer while nobody has said.
+	local close = ns.db.update == nil or ns.db.update.close ~= false
 	if not app then
-		return "Get it from " .. ns.SITE:gsub("^https://", "") .. ", then restart the game."
+		local from = "Get it from " .. ns.SITE:gsub("^https://", "")
+		return close and from .. ", close WoW completely and put it in." .. THEN_START or from .. " and put it in. Then" .. THEN_RELOAD
 	elseif app.manual then
-		return "In the Character Sheets app, open Settings and look for updates. Then close the game for a moment."
+		return close and "Close WoW completely. Then press Check now in the Character Sheets app's settings." .. THEN_START
+			or "Press Check now in the Character Sheets app's settings. Then" .. THEN_RELOAD
 	end
-	return "Close the game for a moment, and the Character Sheets app puts it in."
+	return close and "Close WoW completely, and the Character Sheets app puts it in." .. THEN_START
+		or "The Character Sheets app puts it in while you play. Then" .. THEN_RELOAD
+end
+
+-- After an update, until the data is saved by the new version.
+function ns.HowToSave()
+	return "Type /reload once more, or log out, to save your characters with it." .. (ns.shared and " The app and your sheets get what's new after that." or "")
 end
 
 local waiting = false
 local function Tell()
 	waiting = false
 	local update = ns.db.update
-	if not update or update.told then
+	local loaded = ns.justUpdated and not ns.toldUpdated
+	if not loaded and (not update or update.told) then
 		return
 	elseif InCombatLockdown() then
 		waiting = true -- until the fight is over
+		return
+	end
+	if loaded then
+		ns.toldUpdated = true
+		ns.Print(("Version %s is loaded. "):format(ns.version) .. ns.HowToSave())
+	end
+	if not update or update.told then
 		return
 	end
 	update.told = true
@@ -54,6 +75,24 @@ end
 function ns.TellAfterFight()
 	if waiting then
 		Tell()
+	end
+end
+
+-- What another addon, or the app, says about getting to that version.
+function ns.SawClose(version, close)
+	local update = ns.db.update
+	if update and update.version == version and update.close ~= close then
+		update.close = close
+		if ns.RefreshWindow then
+			ns.RefreshWindow()
+		end
+	end
+end
+
+-- "0.17.0 needs the game closed for everyone who has less than 0.16.0."
+function ns.SawCloseBefore(version, before)
+	if ns.VersionNumber(before) and not IsNewer(before, version) then
+		ns.SawClose(version, IsNewer(before, ns.version))
 	end
 end
 
@@ -80,8 +119,9 @@ function ns.CheckVersion()
 	local app = ns.shared and ns.shared.app
 	if app and app.addon then
 		ns.SawVersion(app.addon)
+		ns.SawClose(app.addon, app.close ~= false)
 	end
-	if ns.db.update and not ns.db.update.told then
+	if ns.justUpdated or ns.db.update and not ns.db.update.told then
 		C_Timer.After(10, Tell)
 	end
 end

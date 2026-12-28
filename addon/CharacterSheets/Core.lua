@@ -1,7 +1,11 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.15.0"
+ns.version = "0.16.0"
+-- Coming from a version before this one, the game has to be closed for the update:
+-- it brought new files or pictures. `versions check` sets it. For anything later a
+-- /reload is enough.
+ns.closeBefore = "0.15.0"
 ns.schema = 1 -- how the saved data is laid out
 -- What brings older saved data up to date: ns.upgrades[1] turns layout 1 into 2,
 -- and so on. Whoever raises ns.schema adds a step here. The companion app reads the
@@ -37,7 +41,12 @@ end
 -- something to work with for now, and what is saved stays exactly as it was.
 local function Upgraded(saved)
 	local from = saved.schema or 1
-	if from == ns.schema then
+	-- The game read this folder while the companion app was replacing it. The app goes
+	-- from the last file to the first, so if anything is mixed, these two differ.
+	if ns.lastFile ~= ns.version then
+		ns.keptAside = "mixed"
+		return {}
+	elseif from == ns.schema then
 		return saved
 	elseif from > ns.schema then
 		ns.keptAside = "newer"
@@ -61,8 +70,11 @@ local function InitDB()
 		ns.isNew = true
 		CharacterSheetsDB = {}
 	end
+	local savedBy = CharacterSheetsDB.addonVersion
 	local db = Upgraded(CharacterSheetsDB)
 	if not ns.keptAside then
+		-- What is saved is still from the version before.
+		ns.justUpdated = savedBy ~= nil and savedBy ~= ns.version
 		CharacterSheetsDB = db
 	end
 	db.schema = db.schema or ns.schema
@@ -88,6 +100,9 @@ end
 
 -- Why the saved data isn't in use.
 function ns.AsideText()
+	if ns.keptAside == "mixed" then
+		return "This addon was being updated just as the game loaded it. Type /reload to finish."
+	end
 	return ns.keptAside == "newer" and "Your characters were saved by a newer version of this addon. Update it to see them."
 		or "Your saved characters couldn't be brought up to date with this version of the addon."
 end

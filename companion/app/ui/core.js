@@ -129,6 +129,7 @@ async function act(label, work, done) {
   render();
   try {
     await work();
+    if (typeof done === "function") { await refresh(); done = done(); }
     if (done) toast(done);
   } catch (e) {
     toast(String(e), true);
