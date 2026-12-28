@@ -4,6 +4,7 @@
 const partIcon = key => svg(key, true);
 const partChips = (keys, all = true) => h("div", { class: "chips" }, PARTS.filter(([key]) => all || keys.includes(key)).map(([key, label]) =>
   h("span", { class: keys.includes(key) ? "chip" : "chip off", title: keys.includes(key) ? undefined : "Not shared" }, partIcon(key), label)));
+const partNote = key => PART_NOTES[key] && h("p", { class: `part-note small ${key === "challenges" ? "warn" : "dim"}` }, PART_NOTES[key]);
 const signIn = () => act("in", () => invoke("sign_in"), "Signed in to Google.");
 const signInButton = () => button(busy === "in" ? "Finish in your browser…" : "Sign in with Google", signIn, { kind: "main", disabled: busy, id: "sign-in" });
 const NO_GOOGLE = "This copy of the app was built without its Google connection. Everything else works.";
@@ -218,10 +219,13 @@ function editor() {
   askPreview();
   // An existing sheet only changes with Apply, and only when something is different.
   const before = d.id && state.shares.find(s => s.id === d.id), same = before && JSON.stringify(toShare(d)) === JSON.stringify(toShare(toDraft(before)));
-  const showing = share => PARTS.filter(([key]) => share[key] || Object.values(share.own).some(parts => parts.includes(key))).map(([, label]) => label.toLowerCase());
+  const showing = share => PARTS.filter(([key]) => share[key] || Object.values(share.own).some(parts => parts.includes(key))).map(([, label]) => lower(label));
   const now = before && !same && showing(toShare(d)), then = before && showing(toShare(toDraft(before)));
   const more = now && now.filter(l => !then.includes(l)), less = now && then.filter(l => !now.includes(l));
 
+  const own = a => d.own[a.id] ||= new Set(d.parts);
+  // Legacy counts for a whole Battle.net account, so with it the sheet can say more than who is in it.
+  const tells = a => ["legacy", "challenges"].some(key => (d.differ ? own(a) : d.parts).has(key));
   const characters = h("section", { class: "panel stack" }, h("h2", {}, "Who's in it"),
     many ? state.accounts.map(a => h("div", { class: "stack", style: { gap: "10px" } },
       h("label", { class: "row nowrap", style: { cursor: "pointer" } }, h("div", { class: "grow" }, h("h3", {}, a.name), !a.used && h("p", { class: "faint small" }, "Turned off in Settings")), toggle(`account-${a.id}`, d.on.has(a.id), yes => flip(d.on, a.id, yes), `Include ${a.name}`)),
@@ -230,18 +234,18 @@ function editor() {
       many && on.length === state.accounts.length && d.newCharacters && option("new-accounts", null, "Add new WoW accounts too", "If you ever play on another account, it joins this sheet.", d.newAccounts, yes => { d.newAccounts = yes; render(); }),
       on.length > 1 && option("account-names", null, "Show which account each character is on", "Uses the names you gave your accounts.", d.accountNames, yes => { d.accountNames = yes; render(); }),
       on.length > 1 && !d.id && option("separate", null, "Make one sheet per account", "In Google they all get the same name, so none gives away the others.", d.separate, yes => { d.separate = yes; render(); })),
-    many && on.length > 0 && on.length < state.accounts.length && h("p", { class: "row tight small ok nowrap" }, svg("check", true), "Nothing in this sheet shows that you have another WoW account."));
+    many && on.length > 0 && on.length < state.accounts.length && !on.some(tells) && h("p", { class: "row tight small ok nowrap" }, svg("check", true), "Nothing in this sheet shows that you have another WoW account."));
 
-  const own = a => d.own[a.id] ||= new Set(d.parts);
   const parts = h("section", { class: "panel stack" },
     h("div", { class: "row" }, h("h2", { class: "grow" }, "What it shows"), on.length > 1 && h("div", { class: "seg" },
       h("button", { id: "same", "aria-pressed": String(!d.differ), onclick: () => { d.differ = false; render(); } }, "Same for all"),
       h("button", { id: "differ", "aria-pressed": String(d.differ), onclick: () => { d.differ = true; render(); } }, "Per account"))),
     h("p", { class: "dim small" }, "Names, levels, race, class, faction and guild are always there."),
     d.differ && on.length > 1
-      ? h("table", { class: "matrix" }, h("thead", {}, h("tr", {}, h("th", {}), on.map(a => h("th", {}, a.name)))),
-        h("tbody", {}, PARTS.map(([key, label]) => h("tr", {}, h("td", {}, h("div", { class: "row nowrap" }, svg(key), label)), on.map(a => h("td", {}, toggle(`${key}-${a.id}`, own(a).has(key), yes => flip(own(a), key, yes), `${label} for ${a.name}`)))))))
-      : h("div", {}, PARTS.map(([key, label, help]) => option(`part-${key}`, key, label, help, d.parts.has(key), yes => flip(d.parts, key, yes)))));
+      ? [h("table", { class: "matrix" }, h("thead", {}, h("tr", {}, h("th", {}), on.map(a => h("th", {}, a.name)))),
+        h("tbody", {}, PARTS.map(([key, label]) => h("tr", {}, h("td", {}, h("div", { class: "row nowrap" }, svg(key), label)), on.map(a => h("td", {}, toggle(`${key}-${a.id}`, own(a).has(key), yes => flip(own(a), key, yes), `${label} for ${a.name}`))))))),
+        PARTS.filter(([key]) => on.some(a => own(a).has(key))).map(([key]) => partNote(key))]
+      : h("div", {}, PARTS.map(([key, label, help]) => [option(`part-${key}`, key, label, help, d.parts.has(key), yes => flip(d.parts, key, yes)), d.parts.has(key) && partNote(key)])));
 
   return h("div", { class: "page" },
     h("header", { class: "row" }, button("", () => { draft = null; render(); }, { kind: "quiet square", icon: "left", title: "Back to sheets" }), h("h1", { class: "grow" }, d.id ? "Edit sheet" : "New sheet"),

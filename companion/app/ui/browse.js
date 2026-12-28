@@ -67,15 +67,20 @@ const HOW = {
   mail: "Open a mailbox on this character, then log out.",
   professions: "Log in on this character to record its professions.",
   progress: "Log in on this character to record its progress.",
+  legacy: "Log in on this character to record its Legacy talents.",
+  challenges: "Log in on this character to record its Legacy challenges.",
 };
 const WHEN = { bank: "The game only shows a bank while it's open.", mail: "The game only shows mail at a mailbox.", professions: "Recipes are recorded when the profession's window is open." };
-const NOTHING = { gear: "Nothing equipped", bags: "The bags are empty", bank: "The bank is empty", mail: "No mail", professions: "No professions learned", progress: "Nothing started yet" };
+const NOTHING = { gear: "Nothing equipped", bags: "The bags are empty", bank: "The bank is empty", mail: "No mail", professions: "No professions learned", progress: "Nothing started yet", legacy: "No Legacy talents yet" };
+// Shown on the tab of another part.
+const WITH = { professions: "recipes", legacy: "challenges" };
 function characterPage({ src, c }) {
   const known = Object.fromEntries(PARTS.map(([key]) => [key, part(src, c, key)]));
   const open = key => known[key].state !== "private";
-  // Recipes are listed under their profession, so either one opens that tab.
-  const tabs = PARTS.filter(([key]) => key !== "recipes" && key !== "gold").filter(([key]) => open(key) || (key === "professions" && open("recipes")));
-  const hidden = PARTS.filter(([key]) => !open(key)).map(([, label]) => label.toLowerCase());
+  // Recipes are listed under their profession and challenges under the talents, so either one opens that tab.
+  const tabs = PARTS.filter(([key]) => !["recipes", "challenges", "gold"].includes(key)).filter(([key]) => open(key) || (WITH[key] && open(WITH[key])))
+    .map(([key, label]) => [key, key === "legacy" ? "Legacy" : label]);
+  const hidden = PARTS.filter(([key]) => !open(key)).map(([, label]) => lower(label));
   const shown = tabs.some(([key]) => key === tab) ? tab : tabs[0]?.[0];
   const worn = known.gear.from;
   const levels = Object.entries(worn.c.gear).filter(([slot]) => slot !== "4" && slot !== "19").map(([, s]) => item(worn.src, s.id).itemLevel || 0);
@@ -84,6 +89,7 @@ function characterPage({ src, c }) {
   const unrecorded = what => empty(what, "Not recorded yet", src.mine ? HOW[what] : `${src.name} shares this, but hasn't recorded it on this character yet.`);
   const body = () => {
     if (shown === "professions") return professions(src, known, unrecorded);
+    if (shown === "legacy") return legacy(src, c, known, unrecorded);
     const { state, from } = known[shown];
     if (state === "unrecorded") return unrecorded(shown);
     if (state === "empty") return empty(shown, NOTHING[shown]);
@@ -94,7 +100,7 @@ function characterPage({ src, c }) {
   const step = (by, icon, title) => button("", () => openCharacter(all.at((here + by) % all.length).c), { kind: "quiet square", icon, title });
   const place = [accountLabel(src, c), !src.mine && `Shared by ${src.name}`].filter(Boolean).join(". ");
   // Each tab has its own age: a bank is only recorded while it's open.
-  const times = shown === "professions" ? ["professions", "recipes"].filter(key => known[key].state === "shown" || known[key].state === "empty") : known[shown] && known[shown].state !== "unrecorded" ? [shown] : [];
+  const times = WITH[shown] ? [shown, WITH[shown]].filter(key => known[key].state === "shown" || known[key].state === "empty") : known[shown] && known[shown].state !== "unrecorded" ? [shown] : [];
   const oldest = Math.min(...times.map(key => seenAt(known[key].from.c, key)));
   const recorded = times.length ? oldest || (src.mine ? 0 : src.refreshedAt) : 0;
   return h("div", { class: "page", style: classStyle(c) },
@@ -103,7 +109,7 @@ function characterPage({ src, c }) {
       h("div", { class: "sum" },
         open("gold") && h("div", {}, h("b", { class: "coin" }, money(known.gold.from.c.money)), h("span", {}, "Gold")),
         average > 0 && h("div", {}, h("b", {}, average), h("span", {}, "Average item level")))),
-    h("div", { class: "row" }, h("div", { class: "tabs", role: "tablist" }, tabs.map(([key, label]) =>
+    h("div", { class: "row nowrap" }, h("div", { class: "tabs", role: "tablist" }, tabs.map(([key, label]) =>
       h("button", { role: "tab", id: `tab-${key}`, "aria-selected": String(shown === key), onclick: () => { tab = key; render(); } }, svg(key, true), label))),
       h("div", { class: "grow" }), recorded > 0 && h("span", { class: "stamp", title: `${new Date(recorded * 1000).toLocaleString()}. ${WHEN[shown] || "Recorded while the character is played."}` }, `Recorded ${ago(recorded)}`),
       all.length > 1 && h("div", { class: "row tight" }, step(-1, "left", "Previous character"), step(1, "chevron", "Next character"))),
@@ -141,7 +147,7 @@ function mail(src, c) {
     m.items.length > 0 && h("div", { class: "bags" }, m.items.map(s => tile(src, s))))),
   hidden > 0 && h("p", { class: "dim small" }, `${plural(hidden, "more message")} waiting. The game shows them once you take some out.`)];
 }
-const progressIcon = p => p.icon ? h("div", { class: "tile" }, image(`https://render.worldofwarcraft.com/forever-us/icons/56/${p.icon}.jpg`)) : null;
+const progressIcon = p => p.icon ? h("div", { class: "tile" }, image(gameIcon(p.icon))) : null;
 /** Progress rows that were opened, until the app closes. */
 const opened = new Set();
 const turn = key => () => { opened.delete(key) || opened.add(key); render(); document.getElementById(`open-${key}`)?.focus(); };
@@ -192,6 +198,38 @@ function progress(src, c) {
   return byProgressGroup(c.progress).map(group => progressGroup(group, p => p.state !== "none", p => openable(key(p), { class: p.state === "none" ? "line off" : "line" }, [progressIcon(p),
     h("div", { class: "grow" }, h("b", {}, p.name), h("div", { class: "faint small" }, [p.key, thisWeek(p), p.state !== "ready" && p.note, p.bank && "In the bank", isKey(p) && p.one && "One in the group is enough"].filter(Boolean).join(". "))),
     h("span", { style: { flex: "none" }, class: p.state === "ready" ? "ok small" : p.state === "missing" ? "error small" : "dim small" }, progressText(p))], p.parts?.length > 0 && (() => deeds(p))), ident(src, c)));
+}
+const MOST_COLUMNS = 6;
+/** Every talent in its place, in the rows and columns of the game. */
+function talentTree(t) {
+  const xs = [...new Set(t.talents.map(one => one.x))].sort((a, b) => a - b), ys = [...new Set(t.talents.map(one => one.y))].sort((a, b) => a - b), fits = xs.length <= MOST_COLUMNS;
+  return h("section", {}, h("div", { class: "row" }, h("h2", { class: "grow" }, t.name), h("span", { class: t.spent ? "gold" : "faint" }, t.spent ? plural(t.spent, "point") : "No points")),
+    h("div", { class: "talents", style: { "--columns": fits ? xs.length : 4 } }, t.talents.map(one => {
+      const el = h("div", { class: one.rank ? "talent" : "talent off", tabindex: "0", style: fits && { "grid-column": xs.indexOf(one.x) + 1, "grid-row": ys.indexOf(one.y) + 1 }, "aria-label": `${one.name}, ${one.rank} of ${one.max}` },
+        h("div", { class: "tile" }, one.icon && image(gameIcon(one.icon)), h("span", { class: "n" }, `${one.rank}/${one.max}`)), h("span", {}, one.name));
+      return explain(el, one.name, `${one.rank} of ${plural(one.max, "point")}`, one.about);
+    })));
+}
+function challenges(src, c, who) {
+  const all = c.challenges, state = { done: "By another character", mine: "Finished", left: "Not finished" };
+  const line = (d, how) => explain(deed(how === "left" ? "missing" : "done", d.name, h("span", { class: how === "mine" ? "ok small" : how === "done" ? "dim small" : "faint small" }, state[how])), d.name, d.points ? plural(d.points, "point") : d.category, d.about);
+  return h("section", { class: "stack" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "Challenges"), h("span", { class: "gold" }, `${all.points}${all.most ? ` of ${all.most}` : ""} points earned`)),
+    h("p", { class: "faint small" }, `Points are earned by all characters of ${src.mine ? "your" : "a"} Battle.net account together.`),
+    h("div", { class: "hits" }, challengeGroups(c).map(g => {
+      const mine = g.done.filter(d => d.mine).length, others = g.done.length - mine, total = g.done.length + g.left.length;
+      return openable(`${who}/challenges/${g.name}`, { class: mine ? "line" : "line off" }, [h("div", { class: "grow" }, h("b", {}, g.name), others > 0 && h("div", { class: "faint small" }, `${others} finished by another character`)),
+        h("span", { class: "dim small", style: { flex: "none" } }, g.left.length ? `${mine} of ${total}` : `${mine} finished`)],
+        () => h("div", { class: "deeds" }, g.done.map(d => line(d, d.mine ? "mine" : "done")), g.left.map(d => line(d, "left"))));
+    })));
+}
+/** Where the points are, and below that the challenges. Each can be shared without the other. */
+function legacy(src, c, parts, unrecorded) {
+  const talents = parts.legacy, finished = parts.challenges, there = p => p.state === "shown" || p.state === "empty";
+  if (!there(talents) && !there(finished)) return unrecorded(talents.state === "unrecorded" ? "legacy" : "challenges");
+  const trees = there(talents) ? legacyTrees(talents.from.c) : [];
+  if (!trees.length && !there(finished)) return empty("legacy", NOTHING.legacy);
+  return h("section", { class: "panel stack" }, talents.state === "private" && h("p", { class: "dim small" }, `${src.name} doesn't share Legacy talents.`),
+    trees.length > 0 && h("div", { class: "trees", style: { "--widest": Math.min(MOST_COLUMNS, Math.max(...trees.map(t => new Set(t.talents.map(one => one.x)).size))) } }, trees.map(talentTree)), there(finished) && challenges(src, finished.from.c, ident(src, c)));
 }
 /** Everyone who knows each recipe, by profession and name. */
 function knownBy() {
@@ -339,7 +377,7 @@ const SOME = 6;
 function searchPage() {
   const keep = { ...filters };
   Object.assign(filters, { where: "", quality: "", profession: "" });
-  const found = { characters: characterRows(), professions: professionRows(), items: itemRows(), recipes: recipeRows(), progress: progressRows() };
+  const found = { characters: characterRows(), professions: professionRows(), items: itemRows(), recipes: recipeRows(), progress: progressRows(), legacy: legacyRows() };
   Object.assign(filters, keep);
   // Matches in the name come before matches in a tooltip or a list of materials.
   const matches = matcher();
@@ -358,6 +396,8 @@ function searchPage() {
       some("items", "Items", found.items, r => h("div", { class: "line" }, things(r), h("div", {}, h("div", { class: "q", style: qualityStyle(r.src, r.id) }, r.name), h("div", { class: "faint small" }, [r.kind, r.total > 1 && `${r.total.toLocaleString()} in all`].filter(Boolean).join(", "))), chips(holders(r), p => chip(p, p.text), 4)), true),
       some("recipes", "Recipes", found.recipes, r => h("div", { class: "line" }, things(r), h("div", {}, h("div", { class: "q", style: qualityStyle(r.src, r.id) }, r.name), h("div", { class: "faint small" }, `${r.profession}: ${materials(r.src, r.recipe)}`)), chips(r.who, w => chip(w), 4)), true),
       some("progress", "Progress", found.progress, r => h("div", { class: "line" }, progressIcon(r) || h("div", { class: "tile" }, svg("progress")), h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, r.key)), progressChips(r)), true),
+      some("legacy", "Legacy", found.legacy, r => h("div", { class: "line" }, r.icon ? h("div", { class: "tile" }, image(gameIcon(r.icon))) : h("div", { class: "tile" }, svg(r.what === "talent" ? "legacy" : "challenges")),
+        h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, r.what === "talent" ? `${r.group} talent` : `Challenge. ${r.group}`)), chips(r.who, w => chip(w, w.note), 4))),
       some("professions", "Professions", found.professions, r => h("div", { class: "line" }, h("div", { class: "tile" }, svg("professions")), h("div", {}, h("b", {}, r.name)), chips(r.who, w => chip(w, w.rank || "")))),
     ]);
 }

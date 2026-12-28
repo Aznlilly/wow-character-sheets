@@ -1,11 +1,11 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.16.0"
+ns.version = "0.17.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
-ns.closeBefore = "0.15.0"
+ns.closeBefore = "0.17.0"
 ns.schema = 1 -- how the saved data is laid out
 -- What brings older saved data up to date: ns.upgrades[1] turns layout 1 into 2,
 -- and so on. Whoever raises ns.schema adds a step here. The companion app reads the
@@ -187,6 +187,8 @@ function handlers.PLAYER_ENTERING_WORLD()
 	ns.Queue("bags", 2)
 	ns.Queue("professions", 3)
 	ns.Queue("progress", 4)
+	ns.Queue("legacy", 4)
+	ns.Queue("challenges", 6)
 	AskRaids()
 	if ns.keptAside and not ns.toldAside then
 		ns.toldAside = true
@@ -208,6 +210,10 @@ function handlers.QUEST_TURNED_IN() ns.Queue("progress", 1) end
 function handlers.UPDATE_INSTANCE_INFO() ns.Queue("progress", 1) end
 function handlers.BOSS_KILL() C_Timer.After(5, AskRaids) end
 function handlers.UPDATE_FACTION() ns.Queue("progress", 10) end
+function handlers.TRAIT_CONFIG_UPDATED() ns.Queue("legacy", 1) end
+function handlers.TRAIT_CONFIG_LIST_UPDATED() ns.Queue("legacy", 1) end
+function handlers.ACHIEVEMENT_EARNED() ns.Queue("challenges", 2) end
+function handlers.MAJOR_FACTION_RENOWN_LEVEL_CHANGED() ns.Queue("challenges", 2) end
 function handlers.SKILL_LINES_CHANGED()
 	ns.Queue("professions", 1)
 	ns.Queue("progress", 3)
@@ -272,7 +278,7 @@ end
 function handlers.PLAYER_LOGOUT()
 	leaving = true
 	local char = ns.Character()
-	for _, section in ipairs({ "character", "gear", "bags", "progress" }) do
+	for _, section in ipairs({ "character", "gear", "bags", "progress", "legacy", "challenges" }) do
 		if char and current[section] == char.guid then
 			char.scanned[section] = GetServerTime()
 		end

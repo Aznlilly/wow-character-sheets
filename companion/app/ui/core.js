@@ -22,8 +22,16 @@ const PARTS = [
   ["professions", "Professions", "Which ones, and how high"],
   ["recipes", "Recipes", "What they can make, with materials"],
   ["progress", "Progress", "Raids, keys, class and dungeon quests, riding"],
+  ["legacy", "Legacy talents", "Their three trees, and where the points are"],
+  ["challenges", "Legacy challenges", "What is finished, and how many points were earned"],
   ["gold", "Gold", "Each character's gold and the total"],
 ];
+/** What two of them say about more than the characters that are shared, shown as soon as they are turned on. */
+const PART_NOTES = {
+  legacy: "All your characters earn points together, so many points on a low level can hint at others.",
+  challenges: "Challenges and points count for your whole Battle.net account. Whoever sees them could work out that you have characters or accounts you haven't shared.",
+};
+const lower = label => label.toLowerCase().replace(/^legacy/, "Legacy");
 const partName = key => PARTS.find(p => p[0] === key)[1];
 const manyAccounts = () => state.accounts.length > 1;
 const accountName = id => state.accounts.find(a => a.id === id)?.name || "Unknown account";
@@ -98,6 +106,8 @@ function isEmpty(c, name) {
   if (name === "professions") return !c.professions.length;
   if (name === "recipes") return c.professions.every(p => !p.recipes.length);
   if (name === "progress") return !c.progress.length;
+  if (name === "legacy") return c.legacy.every(t => !t.talents.length);
+  if (name === "challenges") return !c.challenges.done.length && !c.challenges.points;
   return false;
 }
 const list = (words, and = "and") => words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} ${and} ${words.at(-1)}`;
@@ -138,7 +148,13 @@ async function act(label, work, done) {
   await refresh();
 }
 
-const tips = new WeakMap();
+const tips = new WeakMap(), notes = new WeakMap();
+/** Gives something a tooltip of plain words. */
+function explain(el, name, sub, about) {
+  el.classList.add("explained");
+  notes.set(el, [name, sub, about]);
+  return el;
+}
 function tile(src, stack, slotName) {
   if (!stack) return h("div", { class: "tile empty", "aria-label": slotName ? `${slotName}: empty` : undefined });
   const name = itemName(src, stack);
@@ -158,6 +174,13 @@ function details(src, stack) {
 }
 const tip = document.getElementById("tip");
 document.addEventListener("mousemove", e => {
+  const explained = notes.get(e.target.closest?.(".explained"));
+  if (explained) {
+    const [name, sub, about] = explained;
+    tip.replaceChildren(h("b", {}, name), sub ? h("div", { class: "coin" }, sub) : "", about ? h("div", { class: "dim" }, about) : "");
+    showTip(e);
+    return;
+  }
   const hover = tips.get(e.target.closest?.(".tile"));
   if (!hover) { tip.style.display = "none"; return; }
   const { src, stack, name } = hover, info = item(src, stack.id);
@@ -166,10 +189,13 @@ document.addEventListener("mousemove", e => {
     info.itemLevel > 1 && h("div", { class: "coin" }, `Item level ${info.itemLevel}`) || "",
     ...details(src, stack),
     stack.count > 1 ? h("div", {}, `${stack.count} in this stack`) : "");
+  showTip(e);
+});
+function showTip(e) {
   tip.style.display = "block";
   tip.style.left = Math.min(e.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px";
   tip.style.top = Math.min(e.clientY + 14, innerHeight - tip.offsetHeight - 8) + "px";
-});
+}
 
 // ---- pictures from Blizzard
 // What has no picture yet gets an error, so wait before asking again.
@@ -195,9 +221,10 @@ function figure(address) {
   }
   return known?.shape;
 }
+const gameIcon = number => `https://render.worldofwarcraft.com/forever-us/icons/56/${number}.jpg`;
 function icon(src, stack) {
   const number = item(src, stack.id).icon || stack.icon;
-  return image(number && `https://render.worldofwarcraft.com/forever-us/icons/56/${number}.jpg`);
+  return image(number && gameIcon(number));
 }
 const crest = (c, size = "") => h("span", { class: `crest ${size}`, style: classStyle(c) }, c.name[0], image(c.picture && `${c.picture}-avatar.jpg`));
 
@@ -358,6 +385,46 @@ function progressRows() {
 function byProgressGroup(rows) {
   const known = PROGRESS_GROUPS.map(([key, title]) => [title, rows.filter(r => r.group === key), key]);
   return [...known, ["More", rows.filter(r => !PROGRESS_GROUPS.some(g => g[0] === r.group)), ""]].filter(([, list]) => list.length);
+}
+
+/** The trees as the game draws them. Characters only have the talents with points, and the
+    places without any come from this computer's own game. */
+function legacyTrees(c) {
+  const shapes = sources[0]?.data.legacy || [], known = new Set(shapes.map(t => t.id));
+  return [...shapes.map(shape => {
+    const own = c.legacy.find(t => t.id === shape.id), taken = new Set(own?.talents.map(t => t.id));
+    return { name: shape.name, spent: own?.spent || 0, talents: [...(own?.talents || []), ...shape.talents.filter(t => !taken.has(t.id))] };
+  }), ...c.legacy.filter(t => !known.has(t.id))].map(t => ({ ...t, talents: [...t.talents].sort((a, b) => a.y - b.y || a.x - b.x || a.id - b.id) }));
+}
+/** What is finished and what is left, by category in the game's order. */
+function challengeGroups(c) {
+  const all = Object.values(sources[0]?.data.challenges || {}), groups = new Map(), key = d => `${d.category}\n${d.name}`;
+  const order = new Map(all.map(d => [key(d), d.order])), done = new Set(c.challenges.done.map(key));
+  const into = d => groups.get(d.category) || groups.set(d.category, { name: d.category || "Challenges", done: [], left: [], order: Infinity }).get(d.category);
+  for (const [list, rows] of [["done", c.challenges.done], ["left", all.filter(d => !done.has(key(d)))]]) for (const d of rows) {
+    const group = into(d);
+    group[list].push(d);
+    group.order = Math.min(group.order, order.get(key(d)) ?? 1e6 + d.order);
+  }
+  for (const g of groups.values()) for (const list of [g.done, g.left]) list.sort((a, b) => a.order - b.order);
+  return [...groups.values()].sort((a, b) => a.order - b.order);
+}
+/** Talents and challenges by name, with who has them. What another character finished isn't this one's. */
+function legacyRows() {
+  const matches = matcher(), rows = new Map(), asked = new Set();
+  const add = (what, group, one, who) => {
+    const id = `${what}\n${group}\n${one.name}`, row = rows.get(id) || { ...one, what, group, quality: 1, who: [] };
+    row.who.push(who);
+    rows.set(id, row);
+  };
+  for (const { src, c } of everyone()) {
+    if (!inScope(src, c) || asked.has(ident(src, c))) continue;
+    asked.add(ident(src, c));
+    const [talents, challenges] = ["legacy", "challenges"].map(name => part(src, c, name));
+    if (talents.state === "shown") for (const t of talents.from.c.legacy) for (const one of t.talents) add("talent", t.name, one, { src, c, note: `${one.rank}/${one.max}` });
+    if (challenges.state === "shown") for (const one of challenges.from.c.challenges.done) if (one.mine) add("challenge", one.category, one, { src, c });
+  }
+  return [...rows.values()].filter(r => matches(r.name, r.group, r.about, ...r.who.map(w => fullName(w.c))));
 }
 
 function characterRows() {

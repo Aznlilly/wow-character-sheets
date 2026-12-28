@@ -1,12 +1,12 @@
 //! The sheet tabs made to be looked at, with portraits, figures and item icons.
 //! The plain tabs hold the same data for sorting, and friends' apps read those.
-use crate::model::{is_secondary, Milestone, Character, Data, Stack, FULL_PICTURE, PROGRESS_GROUPS, PROGRESS_STATES};
+use crate::model::{is_secondary, Challenge, Milestone, Character, Data, Stack, FULL_PICTURE, PROGRESS_GROUPS, PROGRESS_STATES};
 use crate::share::{Share, LAYOUT, SLOTS};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Every tab id used here, in the order of the tabs.
-pub const CANVAS_IDS: [i64; 5] = [71101, 71102, 71103, 71104, 71105];
+pub const CANVAS_IDS: [i64; 6] = [71101, 71102, 71103, 71104, 71105, 71106];
 
 /// A tab where every spot has its own place and look, instead of rows of data.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -230,6 +230,9 @@ pub fn canvases(data: &Data, share: &Share, names: &BTreeMap<String, String>) ->
     let known: Vec<&Character> = chosen.iter().copied().filter(|c| shows(c, "progress")).collect();
     if !known.is_empty() {
         out.push(progress(&known));
+    }
+    if chosen.iter().any(|c| shows(c, "legacy") || shows(c, "challenges")) {
+        out.push(legacy(&chosen, &shows));
     }
     out
 }
@@ -517,6 +520,76 @@ fn crafting(data: &Data, chosen: &[&Character], shows: &dyn Fn(&Character, &str)
                 page.text(below, 2 + i * 3, 1, format!("  {}", materials.join(", ")), 8, DIM);
             }
         }
+    }
+    page.done()
+}
+
+/// Where everyone's Legacy points are, a tree in each column, and below that which
+/// challenges are finished.
+fn legacy(chosen: &[&Character], shows: &dyn Fn(&Character, &str) -> bool) -> Canvas {
+    const ACROSS: usize = 3;
+    let mut page = Canvas::new(5, "Legacy", &[24, 46, 236, 70, 24, 46, 236, 70, 24, 46, 236, 70, 24]);
+    page.heading("Legacy", 5);
+    for c in chosen.iter().filter(|c| shows(c, "legacy") || shows(c, "challenges")) {
+        page.row(10);
+        let row = page.row(40);
+        let spot = page.text(row, 1, 7, c.full_name(), 18, class_color(c));
+        (spot.display, spot.underline) = (true, Some(0x3A3D42));
+        let mut right = Vec::new();
+        if shows(c, "legacy") {
+            right.push(format!("{} points spent", c.legacy.iter().map(|tree| tree.spent).sum::<i64>()));
+        }
+        if shows(c, "challenges") {
+            let most = c.challenges.most.map(|most| format!(" of {most}")).unwrap_or_default();
+            right.push(format!("{}{most} earned by the whole account", c.challenges.points));
+        }
+        let spot = page.text(row, 8, 4, right.join(",  "), 10, DIM);
+        (spot.across, spot.underline) = (2, Some(0x3A3D42));
+        if shows(c, "legacy") {
+            page.row(8);
+            let row = page.row(26);
+            let trees: Vec<_> = c.legacy.iter().take(ACROSS).collect();
+            for (i, tree) in trees.iter().enumerate() {
+                page.text(row, 1 + i * 4, 2, &tree.name, 11, TEXT).bold = true;
+                page.text(row, 3 + i * 4, 1, tree.spent.to_string(), 11, if tree.spent > 0 { GOLD } else { DIM }).across = 2;
+            }
+            for line in 0..trees.iter().map(|tree| tree.talents.len()).max().unwrap_or(0) {
+                let row = page.row(46);
+                page.row(6);
+                for (i, one) in trees.iter().enumerate().filter_map(|(i, tree)| Some((i, tree.talents.get(line)?))) {
+                    let picture = one.icon.map_or(Content::Text(String::new()), |icon| Content::Picture(format!("https://render.worldofwarcraft.com/forever-us/icons/56/{icon}.jpg")));
+                    let spot = page.put(row, 1 + i * 4, 1, 1, picture);
+                    (spot.fill, spot.across) = (Some(TILE), 1);
+                    spot.note = Some([Some(&one.name), one.about.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join("\n"));
+                    page.text(row, 2 + i * 4, 1, format!("  {}", one.name), 10, TEXT).bold = true;
+                    page.text(row, 3 + i * 4, 1, format!("{} of {}", one.rank, one.max), 10, if one.rank >= one.max { GOLD } else { TEXT }).across = 2;
+                }
+            }
+        }
+        if shows(c, "challenges") && !c.challenges.done.is_empty() {
+            page.row(8);
+            let row = page.row(26);
+            page.text(row, 1, 7, "Challenges finished", 11, TEXT).bold = true;
+            let mut kinds: Vec<(&str, Vec<&Challenge>)> = Vec::new();
+            for one in &c.challenges.done {
+                match kinds.iter_mut().find(|(kind, _)| *kind == one.category) {
+                    Some((_, list)) => list.push(one),
+                    None => kinds.push((&one.category, vec![one])),
+                }
+            }
+            for line in kinds.chunks(ACROSS) {
+                let row = page.row(24);
+                for (i, (kind, list)) in line.iter().enumerate() {
+                    page.text(row, 1 + i * 4, 2, *kind, 10, DIM);
+                    let spot = page.text(row, 3 + i * 4, 1, list.len().to_string(), 10, TEXT);
+                    spot.across = 2;
+                    let names = list.iter().take(25).map(|one| if one.mine { one.name.clone() } else { format!("{} (another character)", one.name) });
+                    let more = (list.len() > 25).then(|| format!("and {} more", list.len() - 25));
+                    spot.note = Some(names.chain(more).collect::<Vec<_>>().join("\n"));
+                }
+            }
+        }
+        page.row(16);
     }
     page.done()
 }

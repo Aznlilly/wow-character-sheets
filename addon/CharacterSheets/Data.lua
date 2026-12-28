@@ -9,7 +9,7 @@ ns.SLOTS = {
 	{ 13, "Trinket 1" }, { 14, "Trinket 2" }, { 16, "Main hand" }, { 17, "Off hand" }, { 18, "Ranged" },
 }
 
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "legacy", "challenges" }
 
 function ns.FullName(char)
 	return char.surname and (char.name .. " " .. char.surname) or char.name or "?"
@@ -175,9 +175,10 @@ end
 function ns.RecordedAt(entry, part)
 	local found = entry.parts[part]
 	local at = found and ns.PartTime(found.char, part)
-	local recipes = part == "professions" and entry.parts.recipes
-	if recipes then
-		at = math.min(at or math.huge, ns.PartTime(recipes.char, "recipes"))
+	local second = part == "professions" and "recipes" or part == "legacy" and "challenges"
+	local other = second and entry.parts[second]
+	if other then
+		at = math.min(at or math.huge, ns.PartTime(other.char, second))
 	end
 	return at
 end
@@ -348,12 +349,12 @@ end
 local PLACES = { gear = "Wearing", bags = "Bags", bank = "Bank", mail = "Mail" }
 
 -- filter: person, account (needs person), character (an entry's key) and kind
--- ("gear", "bags", "bank", "mail", "items", "recipes", "progress", "characters" or nil).
+-- ("gear", "bags", "bank", "mail", "items", "recipes", "progress", "legacy", "characters" or nil).
 -- Friends' items have no real item ids, so results are grouped by name.
 function ns.Search(text, filter)
 	local words, kind = Words(text), filter.kind
-	local characters, items, recipes, progress = {}, {}, {}, {}
-	local itemsByName, recipesByName = {}, {}
+	local characters, items, recipes, progress, legacy = {}, {}, {}, {}, {}
+	local itemsByName, recipesByName, legacyByName = {}, {}, {}
 
 	local function add(list, byName, name, entry, source, stack, recipe)
 		local row = byName[name]
@@ -411,6 +412,26 @@ function ns.Search(text, filter)
 					end
 				end
 			end
+			if kind == nil or kind == "legacy" then
+				local function find(what, about, group, rank)
+					if Matches(words, about.name .. " " .. group .. " " .. (about.about or "")) then
+						local row, owner = add(legacy, legacyByName, what .. "\n" .. about.name .. "\n" .. group, entry, about)
+						row.name, row.group, row.what, owner.rank = about.name, group, what, rank
+					end
+				end
+				for _, tree in ipairs(entry.parts.legacy and entry.parts.legacy.data or {}) do
+					for _, talent in ipairs(tree.talents) do
+						find("talent", talent, tree.name, talent.rank .. "/" .. talent.max)
+					end
+				end
+				-- What another character finished isn't this one's.
+				for _, done in ipairs(entry.parts.challenges and entry.parts.challenges.data.done or {}) do
+					local about = done.mine and ns.Challenge(done)
+					if about then
+						find("challenge", about, about.category or "")
+					end
+				end
+			end
 		end
 	end
 	if kind == nil or kind == "progress" then
@@ -426,7 +447,8 @@ function ns.Search(text, filter)
 	end
 	table.sort(items, byName)
 	table.sort(recipes, byName)
-	return { characters = characters, items = items, recipes = recipes, progress = progress }
+	table.sort(legacy, byName)
+	return { characters = characters, items = items, recipes = recipes, progress = progress, legacy = legacy }
 end
 
 local GROUP_ORDER = {}

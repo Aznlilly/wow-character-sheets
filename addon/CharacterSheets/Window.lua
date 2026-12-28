@@ -12,6 +12,9 @@ local ROWS = {
 	{ key = "mail", label = "Mail", hint = "Open a mailbox" },
 	{ key = "professions", label = "Professions", hint = "Recorded automatically" },
 	{ key = "progress", label = "Progress", hint = "Recorded automatically" },
+	-- Not every character has these yet, so they aren't asked for.
+	{ key = "legacy", label = "Legacy talents", later = true },
+	{ key = "challenges", label = "Legacy challenges", later = true },
 }
 
 local function CountItems(containers)
@@ -55,6 +58,14 @@ local function Describe(char, key)
 			ready = ready + (row.state == "ready" and 1 or 0)
 		end
 		return ready .. " done"
+	elseif key == "legacy" then
+		local spent = 0
+		for _, tree in ipairs(char.legacy or {}) do
+			spent = spent + tree.spent
+		end
+		return Plural(spent, "point") .. " spent"
+	elseif key == "challenges" then
+		return #(char.challenges and char.challenges.done or {}) .. " finished"
 	end
 end
 
@@ -74,7 +85,7 @@ function ns.StatusLines()
 			lines[#lines + 1] = { row.label, "Couldn't be recorded", "error", ns.errors[row.key] }
 		elseif char.scanned[row.key] then
 			lines[#lines + 1] = { row.label, Describe(char, row.key), "done" }
-		else
+		elseif not row.later then
 			lines[#lines + 1] = { row.label, row.hint, "todo" }
 		end
 	end
@@ -113,6 +124,9 @@ local NAV = {
 	{ key = "settings", label = "Settings", icon = "settings" },
 }
 
+-- Challenges are the one thing here that tells about more than the characters shared.
+local WARNING = "Challenges and points count for your whole Battle.net account. Whoever sees them could work out that you have characters or accounts you haven't shared."
+
 -- What can be shown and shared of a character. Those with a tab have their own place
 -- on the character's page.
 local PARTS = {
@@ -123,8 +137,16 @@ local PARTS = {
 	{ key = "professions", label = "Professions", help = "Which ones, and how high", tab = true },
 	{ key = "recipes", label = "Recipes", help = "What they can make, with materials" },
 	{ key = "progress", label = "Progress", help = "Raids, keys, class and dungeon quests, riding", tab = true },
+	{ key = "legacy", label = "Legacy talents", help = "Their three trees, and where the points are", tab = "Legacy",
+		note = "All your characters earn points together, so many points on a low level can hint at others." },
+	{ key = "challenges", label = "Legacy challenges", help = "What is finished, and how many points were earned", note = WARNING, tone = "warn" },
 	{ key = "gold", label = "Gold", help = "Each character's gold and the total" },
 }
+local function Lower(label)
+	return (label:lower():gsub("^legacy", "Legacy"))
+end
+-- Shown on the tab of another part.
+local WITH = { professions = "recipes", legacy = "challenges" }
 local MANY = 8 -- from here on, lists get a search field or are folded
 
 local WIDTH, HEIGHT, SIDE = 1010, 690, 216
@@ -222,6 +244,8 @@ local HOW = {
 	professions = "Log in on this character to record its professions.",
 	recipes = "Open each profession's window on this character.",
 	progress = "Log in on this character to record its progress.",
+	legacy = "Log in on this character to record its Legacy talents.",
+	challenges = "Log in on this character to record its Legacy challenges.",
 }
 local NOTHING = {
 	gear = "Nothing equipped",
@@ -230,6 +254,7 @@ local NOTHING = {
 	mail = "No mail",
 	professions = "No professions learned",
 	progress = "Nothing started yet",
+	legacy = "No Legacy talents yet",
 }
 
 local function NotRecorded(entry, part)
@@ -579,9 +604,108 @@ local function IsOpen(entry, key)
 	return ns.State(entry, key) ~= "private"
 end
 
+local function TalentTip(name, sub, about)
+	return function(frame)
+		GameTooltip:SetOwner(frame, "ANCHOR_RIGHT")
+		GameTooltip:SetText(name)
+		GameTooltip:AddLine(sub, unpack(C.gold))
+		if about then
+			GameTooltip:AddLine(about, 1, 1, 1, true)
+		end
+		GameTooltip:Show()
+	end
+end
+
+-- The talents of a tree in the rows and columns of the game. When that is too many
+-- columns to read the names, each row is simply filled from the left.
+local MOST_COLUMNS = 6
+local function TreeLine(tree)
+	local columns, cells, row, last = {}, {}, 0, nil
+	local places = {}
+	for _, talent in ipairs(tree.talents) do
+		if not places[talent.x] then
+			places[talent.x] = true
+			columns[#columns + 1] = talent.x
+		end
+	end
+	table.sort(columns)
+	for at, x in ipairs(columns) do
+		places[x] = at
+	end
+	local fits, at, most = #columns <= MOST_COLUMNS, 0, 1
+	for _, talent in ipairs(tree.talents) do
+		if talent.y ~= last or not fits and at == MOST_COLUMNS then
+			row, at, last = row + 1, 0, talent.y
+		end
+		at = at + 1
+		most = math.max(most, fits and #columns or at)
+		cells[#cells + 1] = {
+			row = row, column = fits and places[talent.x] or at, text = talent.name, icon = talent.icon, rank = talent.rank, max = talent.max,
+			tip = TalentTip(talent.name, ("%d of %d points"):format(talent.rank, talent.max), talent.about),
+		}
+	end
+	return { tree = cells, rows = row, across = most }
+end
+
+local function ChallengeLines(lines, entry, part, place)
+	local data = part.data
+	lines[#lines + 1] = { heading = "Challenges", right = data.most and ("%d of %d points earned"):format(data.points, data.most) or Plural(data.points, "point") .. " earned" }
+	local whose = entry.mine and "Points are earned by all characters of your Battle.net account together."
+		or "Points are earned by all characters of a Battle.net account together."
+	lines[#lines + 1] = { note = whose, wide = true }
+	local function row(about, state, right, color)
+		return { step = about.name, state = state, right = right, rightColor = color,
+			tip = TalentTip(about.name, (about.points or 0) > 0 and Plural(about.points, "point") or about.category or "", about.about) }
+	end
+	for _, group in ipairs(ns.Challenges(data)) do
+		local mine, key = 0, place .. "/challenge/" .. group.name
+		for _, done in ipairs(group.done) do
+			mine = mine + (done.mine and 1 or 0)
+		end
+		local others, open = #group.done - mine, opened[key] or false
+		lines[#lines + 1] = {
+			text = group.name, open = open, room = true, click = Toggle(key), color = #group.done == 0 and C.dim or nil,
+			sub = others > 0 and (others .. " finished by another character") or nil,
+			right = #group.left > 0 and ("%d of %d"):format(mine, #group.done + #group.left) or mine .. " finished", rightColor = mine > 0 and C.text or C.faint,
+		}
+		if open then
+			for _, done in ipairs(group.done) do
+				lines[#lines + 1] = row(done.about, "done", done.mine and "Finished" or "By another character", done.mine and C.good or C.dim)
+			end
+			for _, about in ipairs(group.left) do
+				lines[#lines + 1] = row(about, nil, "Not finished", C.faint)
+			end
+			lines[#lines].last = true
+		end
+	end
+end
+
+-- Where the points are, and below that the challenges, if both are there to see.
+local function LegacyLines(entry)
+	local lines, talents, challenges = {}, entry.parts.legacy, entry.parts.challenges
+	if talents then
+		for _, tree in ipairs(ns.LegacyTrees(talents.data)) do
+			lines[#lines + 1] = { heading = tree.name, right = tree.spent == 0 and "No points" or Plural(tree.spent, "point"), plain = tree.spent == 0 }
+			if #tree.talents > 0 then
+				lines[#lines + 1] = TreeLine(tree)
+			end
+		end
+	elseif not challenges then
+		return NotRecorded(entry, IsOpen(entry, "legacy") and "legacy" or "challenges")
+	elseif ns.State(entry, "legacy") == "private" then
+		lines[1] = { note = entry.person .. " doesn't share Legacy talents.", wide = true }
+	end
+	if challenges then
+		ChallengeLines(lines, entry, challenges, entry.key)
+	end
+	return #lines > 0 and lines or { { empty = "legacy", text = NOTHING.legacy } }
+end
+
 local function SectionLines(entry, which)
 	if which == "professions" then
 		return ProfessionLines(entry)
+	elseif which == "legacy" then
+		return LegacyLines(entry)
 	end
 	local part = entry.parts[which]
 	if not part then
@@ -727,7 +851,7 @@ function pages.character(parent)
 			tab.icon, tab.label = skin.Picture(tab, "icon-" .. info.key, 15), skin.Text(tab, "bold")
 			tab.icon:SetPoint("LEFT", 12, 0)
 			tab.label:SetPoint("LEFT", 34, 0)
-			tab.label:SetText(info.label)
+			tab.label:SetText(info.tab == true and info.label or info.tab)
 			tab:SetSize(math.ceil(tab.label:GetStringWidth()) + 48, 32)
 			tab:SetScript("OnClick", function()
 				section = info.key
@@ -790,11 +914,11 @@ function pages.character(parent)
 		for _, info in ipairs(PARTS) do
 			local open, tab = IsOpen(entry, info.key), tabs[info.key]
 			if not open then
-				private[#private + 1] = info.label:lower()
+				private[#private + 1] = Lower(info.label)
 			end
 			if tab then
-				-- Recipes are listed under their profession.
-				open = open or (info.key == "professions" and IsOpen(entry, "recipes"))
+				-- Recipes are listed under their profession, and challenges under the talents.
+				open = open or (WITH[info.key] ~= nil and IsOpen(entry, WITH[info.key]))
 				tab:SetShown(open)
 				if open then
 					tab:ClearAllPoints()
@@ -1171,6 +1295,20 @@ local function FoundLines()
 			click = function() OpenOwner(row.owners[1]) end,
 		}
 	end)
+	Section("Legacy", found.legacy, nil, function(row)
+		local texts = {}
+		for index, owner in ipairs(row.owners) do
+			if index > 3 and #row.owners > 4 then
+				texts[index] = "+" .. #row.owners - 3 .. " more"
+				break
+			end
+			texts[index] = OwnerLine(owner) .. (owner.rank and " " .. owner.rank or "")
+		end
+		return {
+			icon = row.source.icon or QUESTION_MARK, text = row.name, sub = table.concat(texts, "    "), right = row.what == "talent" and row.group .. " talent" or "Challenge",
+			tip = TalentTip(row.name, row.group, row.source.about), click = function() OpenCharacter(row.owners[1].entry, "legacy") end,
+		}
+	end)
 	if everything then
 		Section("Progress", found.progress, "progress", ProgressLine)
 	else
@@ -1309,13 +1447,13 @@ local function Changes(draft)
 	for _, info in ipairs(PARTS) do
 		local old, new = partsBefore[info.key], partsAfter[info.key]
 		if new and not old then
-			more[#more + 1] = info.label:lower()
+			more[#more + 1] = Lower(info.label)
 		elseif old and not new then
-			less[#less + 1] = info.label:lower()
+			less[#less + 1] = Lower(info.label)
 		elseif old and new then
 			for key in pairs(after) do
 				if before[key] and (old[key] or false) ~= (new[key] or false) then
-					some[#some + 1] = info.label:lower()
+					some[#some + 1] = Lower(info.label)
 					break
 				end
 			end
@@ -1441,6 +1579,14 @@ local function WhoLines(lines, draft, accounts)
 	end } } }
 end
 
+local function ShowsChallenges(choice)
+	local shows = choice.challenges == true
+	for _, own in pairs(choice.own or {}) do
+		shows = shows or type(own) == "table" and own.challenges == true
+	end
+	return shows
+end
+
 local function WhatLines(lines, choice, accounts)
 	local shared = {}
 	for _, account in ipairs(accounts) do
@@ -1484,6 +1630,14 @@ local function WhatLines(lines, choice, accounts)
 			end }
 		end
 		lines[#lines + 1] = { icon = info.key == "gold" and "gold" or info.key, text = info.label, sub = #tables == 1 and info.help or nil, switches = switches, last = index == #PARTS and #shared < 2 }
+		if info.note then
+			for _, parts in ipairs(tables) do
+				if parts[info.key] then
+					lines[#lines + 1] = { note = info.note, tone = info.tone }
+					break
+				end
+			end
+		end
 	end
 	if #shared > 1 then
 		lines[#lines + 1] = { text = "WoW account names", sub = "Show which account each character is on", icon = "characters", last = true, switches = { { on = choice.accountNames == true, set = function(on)
@@ -1814,7 +1968,7 @@ function pages.friends(parent)
 			local names = {}
 			for _, info in ipairs(PARTS) do
 				if choice and choice[info.key] then
-					names[#names + 1] = info.label:lower()
+					names[#names + 1] = Lower(info.label)
 				end
 			end
 			lines[#lines + 1] = { heading = "What they see" }
@@ -1834,7 +1988,7 @@ function pages.friends(parent)
 		if #others > 0 and not waiting then
 			lines[#lines + 1] = { text = "Use the same choices for others.", buttons = { { text = "Copy to…", click = function()
 				ns.Pick({
-					title = "Copy " .. person .. "'s choices", text = "The friends you pick see the same characters and parts. What you chose for them before is replaced.", rows = others,
+					title = "Copy " .. person .. "'s choices", text = "The friends you pick see the same characters and parts. What you chose for them before is replaced." .. (ShowsChallenges(friend.choice) and " " .. WARNING or ""), rows = others,
 					label = function(count) return count == 0 and "Copy to nobody" or "Copy to " .. count end,
 					done = function()
 						for _, row in ipairs(others) do

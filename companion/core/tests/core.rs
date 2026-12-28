@@ -32,7 +32,7 @@ fn sample() -> Data {
 fn everything() -> Share {
     Share {
         scope: Scope::All, gear: true, bags: true, bank: true, mail: true,
-        professions: true, recipes: true, progress: true, gold: true, ..Default::default()
+        professions: true, recipes: true, progress: true, legacy: true, challenges: true, gold: true, ..Default::default()
     }
 }
 
@@ -132,7 +132,7 @@ fn sheets_saved_by_the_first_version_keep_their_choice() {
 fn full_share_uses_special_names_and_totals_stacks() {
     let data = sample();
     let out = tabs(&data, &everything());
-    assert_eq!(out.len(), 8);
+    assert_eq!(out.len(), 10);
     assert!(format!("{:?}", out[1]).contains("Robe of the Owl"));
     for tab in &out {
         assert!(tab.rows.iter().all(|r| r.len() == tab.header.len()), "{}", tab.title);
@@ -341,7 +341,7 @@ fn a_friends_sheet_reads_back_as_published() {
     mine.tooltips.insert("enchanted".into(), vec![line("Main Hand", Some("Sword")), line("Enchanted: +3 Strength", None)]);
     mine.tooltips.insert(format!("item:{id}"), vec![line("Main Hand", Some("Sword"))]);
     let shared = friends::read("SHEET", &as_sheet(&mine, &everything())).unwrap();
-    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes", "progress"], "all but the account names");
+    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "legacy", "challenges"], "all but the account names");
     assert_eq!(shared.data.characters.len(), 4);
     assert_eq!(shared.data.tooltip(&shared.data.characters[0].gear[&16]), mine.tooltip(&mine.characters[0].gear[&16]));
     // Publishing what was read gives the same sheet again, so nothing was lost.
@@ -550,7 +550,7 @@ fn times_survive_the_sheet() {
         let sheet = as_sheet(&data, &everything());
         assert_eq!(friends::read("S", &sheet).unwrap().data.characters[0].last_seen(), at);
         if at == 1_798_391_100 {
-            assert_eq!(sheet.tabs[&71007][1][9], "2026-12-27 17:05 UTC");
+            assert_eq!(sheet.tabs[&71007][1][11], "2026-12-27 17:05 UTC");
         }
     }
     for wrong in ["", "yesterday", "2026-13-01 00:00 UTC", "2026-12-27 17:05"] {
@@ -673,7 +673,7 @@ fn each_account_can_share_something_else() {
     assert!(!serde_json::to_string(&sheet.tabs).unwrap().contains("99.0"));
     let shared = friends::read("S", &sheet).unwrap();
     let find = |name: &str| shared.data.characters.iter().find(|c| c.full_name() == name).unwrap();
-    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "progress", "gold"]);
+    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "progress", "legacy", "challenges", "gold"]);
     assert!(find(&first).private.is_empty());
     let figures = BTreeSet::new();
     let source = |sections| handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(sections), live: false, figures: &figures };
@@ -730,10 +730,10 @@ fn sheets_hide_what_only_apps_read() {
         .collect();
     let expected: Vec<(i64, i64)> = out
         .iter()
-        .flat_map(|t| t.header.iter().enumerate().filter(|(_, h)| ["Icon", "Picture", "Sheet version"].contains(h)).map(|(i, _)| (t.id, i as i64)))
+        .flat_map(|t| t.header.iter().enumerate().filter(|(_, h)| ["Icon", "Picture", "Place", "Sheet version"].contains(h)).map(|(i, _)| (t.id, i as i64)))
         .collect();
     assert_eq!(hidden, expected);
-    assert_eq!(hidden.len(), 6);
+    assert_eq!(hidden.len(), 9);
 }
 
 #[test]
@@ -1232,6 +1232,60 @@ fn progress_goes_through_a_sheet() {
     assert!(!shared.sections.contains(&"progress") && shared.data.characters.iter().all(|c| c.progress.is_empty()));
     // Nobody shares it before choosing to.
     assert!(!serde_json::from_str::<Share>(r#"{"scope":"all","gear":true}"#).unwrap().progress);
+}
+
+const LEGACY: &str = r#"CharacterSheetsDB = { ["schema"] = 1,
+["legacyTrees"] = { { ["id"] = 1188, ["name"] = "Adventure", ["spent"] = 0, ["talents"] = { { ["id"] = 4, ["name"] = "Well Rested", ["rank"] = 0, ["max"] = 5 }, { ["id"] = 5, ["name"] = "High Alert", ["rank"] = 0, ["max"] = 2 } } } },
+["challenges"] = { [101] = { ["name"] = "First Frost", ["category"] = "Mage", ["order"] = 2, ["points"] = 1, ["about"] = "Freeze it." }, [102] = { ["name"] = "Cold Hands", ["category"] = "Mage", ["order"] = 1, ["points"] = 2 }, [103] = { ["name"] = "Deep Winter", ["category"] = "Mage", ["order"] = 3 } },
+["characters"] = {
+["Player-1-0A"] = { ["name"] = "Mira", ["surname"] = "Vale", ["level"] = 60, ["scanned"] = { ["legacy"] = 1798300000, ["challenges"] = 1798300000 },
+  ["legacy"] = { { ["id"] = 1188, ["name"] = "Adventure", ["spent"] = 3, ["talents"] = { { ["id"] = 4, ["entry"] = 9, ["name"] = "Well Rested", ["icon"] = 77, ["rank"] = 3, ["max"] = 5, ["x"] = 600, ["y"] = 1200, ["about"] = "Rests |cffffffffwell|r." } } } },
+  ["challenges"] = { ["points"] = 7741, ["most"] = 7765, ["done"] = { { ["id"] = 101, ["mine"] = true }, { ["id"] = 102 }, { ["id"] = 999 } } } },
+["Player-1-0B"] = { ["name"] = "Pip", ["surname"] = "Lark", ["level"] = 9 } } }"#;
+
+#[test]
+fn legacy_goes_through_a_sheet() {
+    let data = Data::from_lua(LEGACY.as_bytes()).unwrap();
+    assert_eq!((data.legacy[0].talents.len(), data.challenges.len()), (2, 3));
+    let mira = |data: &Data| data.characters.iter().find(|c| c.name == "Mira").unwrap().clone();
+    let own = mira(&data);
+    assert_eq!(own.legacy[0].talents[0].about.as_deref(), Some("Rests well."));
+    // In the game's order, and only what is known by name.
+    assert_eq!(own.challenges.done.iter().map(|d| (d.name.as_str(), d.mine)).collect::<Vec<_>>(), [("Cold Hands", false), ("First Frost", true)]);
+    let shared = friends::read("S", &as_sheet(&data, &everything())).unwrap();
+    let read = mira(&shared.data);
+    assert_eq!(read.legacy, own.legacy);
+    assert_eq!((read.challenges.points, read.challenges.most, read.challenges.done.len()), (7741, Some(7765), 2));
+    assert_eq!((read.challenges.done[1].name.as_str(), read.challenges.done[1].mine, read.challenges.done[1].points, read.challenges.done[1].about.as_deref()), ("First Frost", true, 1, Some("Freeze it.")));
+    let pip = shared.data.characters.iter().find(|c| c.name == "Pip").unwrap();
+    assert!(!pip.recorded("legacy") && !pip.recorded("challenges"));
+    let source = handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(&shared.sections), live: false, figures: &Default::default() };
+    let lua = handoff::lua(&[source], &[], &data, 1);
+    assert!(lua.contains(r#"legacy={{id=1188,name="Adventure",spent=3,talents={{id=4,name="Well Rested",icon=77,rank=3,max=5,x=600,y=1200,about="Rests well.",},},},}"#), "{lua}");
+    assert!(lua.contains(r#"challenges={points=7741,most=7765,done={"#), "{lua}");
+    let page = format!("{:?}", drawn(&data, &everything()));
+    assert!(page.contains("3 points spent") && page.contains("7741 of 7765 earned by the whole account") && page.contains("Cold Hands (another character)"));
+}
+
+#[test]
+fn talents_alone_say_nothing_about_the_whole_account() {
+    let data = Data::from_lua(LEGACY.as_bytes()).unwrap();
+    let share = Share { challenges: false, ..everything() };
+    let sheet = as_sheet(&data, &share);
+    let text = serde_json::to_string(&sheet.tabs).unwrap() + &format!("{:?}", drawn(&data, &share));
+    assert!(text.contains("Well Rested"));
+    for word in ["Cold Hands", "First Frost", "7741", "7765", "whole account", "Another character"] {
+        assert!(!text.contains(word), "{word}");
+    }
+    let shared = friends::read("S", &sheet).unwrap();
+    assert!(shared.sections.contains(&"legacy") && !shared.sections.contains(&"challenges"));
+    assert!(shared.data.characters.iter().all(|c| c.challenges == Default::default()));
+    // The points of a tree without the trees themselves would be as much of a hint.
+    let only = as_sheet(&data, &Share { legacy: false, ..everything() });
+    assert!(!serde_json::to_string(&only.tabs).unwrap().contains("Well Rested"));
+    // Nobody shares either before choosing to.
+    let old = serde_json::from_str::<Share>(r#"{"scope":"all","gear":true,"progress":true}"#).unwrap();
+    assert!(!old.legacy && !old.challenges);
 }
 
 #[test]

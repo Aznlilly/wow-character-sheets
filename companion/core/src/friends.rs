@@ -1,8 +1,8 @@
 //! Reads a sheet this app published on a friend's computer back into characters.
 //! People can edit their sheets, so columns are found by name and anything
 //! unexpected is skipped.
-use crate::model::{is_secondary, picture_from_link, Character, Deed, Milestone, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
-use crate::share::{read_time, BETWEEN, DEEDS, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, QUALITIES, SLOTS, TAB_IDS};
+use crate::model::{is_secondary, picture_from_link, Challenge, Character, Deed, LegacyTree, Milestone, Talent, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
+use crate::share::{read_time, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, SLOTS, TAB_IDS};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -172,7 +172,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     }
     let states = table(6);
     for (part, tab, column) in
-        PARTS.iter().zip([1, 2, 2, 2, 3, 4, 7]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress"]).map(|((p, t), c)| (*p, t, c))
+        PARTS.iter().zip([1, 2, 2, 2, 3, 4, 7, 8, 9]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Legacy talents", "Legacy challenges"]).map(|((p, t), c)| (*p, t, c))
     {
         let Some(contents) = table(tab) else { continue };
         let shared = match &states {
@@ -306,6 +306,39 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
                     })
                     .collect(),
             });
+        }
+    }
+
+    if let Some(t) = table(8) {
+        for row in t.rows {
+            let (Some(who), Some(tree), Some(name)) = (t.text(row, "Character"), t.text(row, "Tree"), t.text(row, "Talent")) else { continue };
+            let Some(&who) = index.get(&who) else { continue };
+            let place: Vec<i64> = t.text(row, PLACE).unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
+            let [id, talent, x, y] = place[..] else { continue };
+            let trees = &mut characters[who].legacy;
+            let at = trees.iter().position(|one| one.id == id).unwrap_or_else(|| {
+                trees.push(LegacyTree { id, name: tree, spent: t.int(row, "Points in tree"), talents: Vec::new() });
+                trees.len() - 1
+            });
+            let icon = t.number(row, "Icon").map(|n| n as i64);
+            trees[at].talents.push(Talent { id: talent, name, icon, rank: t.int(row, "Points"), max: t.int(row, "Maximum"), x, y, about: t.text(row, "Details") });
+        }
+    }
+
+    if let Some(t) = table(9) {
+        for (order, row) in t.rows.iter().enumerate() {
+            let (Some(who), Some(name)) = (t.text(row, "Character"), t.text(row, "Challenge")) else { continue };
+            let Some(&who) = index.get(&who) else { continue };
+            let all = &mut characters[who].challenges;
+            let (points, about) = (t.int(row, "Points"), t.text(row, "Details"));
+            if name == ALL_POINTS {
+                (all.points, all.most) = (points, about.and_then(|text| text.rsplit(' ').next()?.parse().ok()));
+                continue;
+            }
+            let mine = t.text(row, "Finished by").as_deref() == Some(BY_THIS_ONE);
+            let icon = t.number(row, "Icon").map(|n| n as i64);
+            // Below zero, so it's never taken for one of the game's own numbers.
+            all.done.push(Challenge { id: -1 - order as i64, name, category: t.text(row, "Kind").unwrap_or_default(), points, icon, about, order: order as i64, mine });
         }
     }
 

@@ -248,6 +248,7 @@ end
 --   doll, live, figure           a whole character with the gear around it
 --   bar                          a skill and how far along it is
 --   buttons                      things to do
+--   tree                         talents in their places, with the points in each
 --   caption                      sets the groups below it apart
 --   empty                        a page with nothing on it, and why
 
@@ -256,7 +257,7 @@ local SWITCH_COLUMN = 92
 local kinds = {}
 
 local function KindOf(line)
-	for _, kind in ipairs({ "caption", "segments", "heading", "note", "switches", "columns", "picks", "cells", "cards", "pair", "doll", "bar", "buttons", "empty", "step" }) do
+	for _, kind in ipairs({ "caption", "segments", "heading", "note", "switches", "columns", "picks", "cells", "cards", "pair", "doll", "bar", "buttons", "empty", "step", "tree" }) do
 		if line[kind] ~= nil then
 			return kind
 		end
@@ -664,6 +665,50 @@ kinds.cells = {
 			cell:EnableMouse(content.tip ~= nil)
 			PaintTile(cell.tile, content.icon, content.quality, content.hollow)
 			cell.count:SetText(content.count and content.count > 1 and content.count or "")
+		end
+	end,
+}
+
+-- A talent tree. Each talent has a row and a column, and its name below it.
+local TREE_ROW, TALENT = 86, 38
+kinds.tree = {
+	height = function(line) return line.rows * TREE_ROW + 6 end,
+	create = function(f)
+		f.back = skin.Box(f, "panel")
+		f.back:SetPoint("BOTTOMRIGHT", 0, 6)
+		f.talents = {}
+	end,
+	draw = function(f, line)
+		local wide = math.min((line.width - 12) / line.across, 170)
+		local left = (line.width - wide * line.across) / 2
+		Reuse(f.talents, #line.tree, function()
+			local talent = Clickable(f)
+			talent.tile = CreateTile(talent, TALENT)
+			talent.tile.edge:SetPoint("TOP", 0, -8)
+			talent.count = skin.Text(talent, "count")
+			talent.count:SetPoint("CENTER", talent.tile.edge, "BOTTOMRIGHT", 2, 4)
+			talent.name = skin.Text(talent, "small")
+			talent.name:SetPoint("TOP", talent.tile.edge, "BOTTOM", 0, -7)
+			talent.name:SetJustifyH("CENTER")
+			talent.name:SetWordWrap(true)
+			talent.name:SetMaxLines(2)
+			return talent
+		end)
+		for index, content in ipairs(line.tree) do
+			local talent, on = f.talents[index], content.rank > 0
+			talent:SetSize(wide, TREE_ROW)
+			talent:ClearAllPoints()
+			talent:SetPoint("TOPLEFT", left + (content.column - 1) * wide, -(content.row - 1) * TREE_ROW)
+			talent.tip = content.tip
+			PaintTile(talent.tile, content.icon)
+			skin.Paint(talent.tile.edge, on and COLORS.gold or COLORS.text, on and 0.9 or 0.16)
+			talent.tile.icon:SetDesaturated(not on)
+			talent.tile.icon:SetAlpha(on and 1 or 0.35)
+			talent.count:SetText(content.rank .. "/" .. content.max)
+			skin.Paint(talent.count, on and COLORS.gold or COLORS.faint)
+			talent.name:SetWidth(wide - 8)
+			talent.name:SetText(content.text)
+			skin.Paint(talent.name, on and COLORS.text or COLORS.faint)
 		end
 	end,
 }

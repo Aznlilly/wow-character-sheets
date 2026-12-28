@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 /// The version of the sheets this app makes: which tabs and columns they have, and
 /// how they look. `versions check` raises it when any of that changes, and existing
 /// sheets are then laid out again.
-pub const LAYOUT: u32 = 10;
+pub const LAYOUT: u32 = 11;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -42,6 +42,9 @@ pub struct Share {
     pub professions: bool,
     pub recipes: bool,
     pub progress: bool,
+    pub legacy: bool,
+    /// What the whole Battle.net account finished, which says more than the characters in the sheet.
+    pub challenges: bool,
     /// Each character's gold, with totals for the characters in this sheet only.
     pub gold: bool,
     /// WoW accounts that share something else than the choices above: their
@@ -114,6 +117,8 @@ impl Share {
             "professions" => self.professions,
             "recipes" => self.recipes,
             "progress" => self.progress,
+            "legacy" => self.legacy,
+            "challenges" => self.challenges,
             "gold" => self.gold,
             _ => false,
         }
@@ -150,7 +155,7 @@ pub struct Tab {
 }
 
 /// Every tab id this app may create. A tab that is no longer wanted is removed.
-pub const TAB_IDS: [i64; 8] = [71001, 71002, 71003, 71004, 71005, 71006, 71007, 71008];
+pub const TAB_IDS: [i64; 10] = [71001, 71002, 71003, 71004, 71005, 71006, 71007, 71008, 71009, 71010];
 
 pub const SLOTS: [(i64, &str); 19] = [
     (1, "Head"), (2, "Neck"), (3, "Shoulder"), (15, "Back"), (5, "Chest"), (4, "Shirt"), (19, "Tabard"),
@@ -177,7 +182,7 @@ fn details(data: &Data, stack: &Stack) -> Cell {
 }
 
 /// Columns that only friends' apps read. They are in the sheet, but hidden.
-pub const FOR_THE_APP: [&str; 3] = ["Icon", "Picture", SHEET_VERSION];
+pub const FOR_THE_APP: [&str; 4] = ["Icon", "Picture", PLACE, SHEET_VERSION];
 pub const SHEET_VERSION: &str = "Sheet version";
 
 /// What the "What's shared" tab says about a part. Friends' apps read these back.
@@ -204,13 +209,19 @@ pub const DEEDS: [(&str, &str); 3] = [("done", "Finished"), ("active", "In the q
 /// Quests have commas in their names.
 pub const BETWEEN: &str = "; ";
 
+/// Where a talent belongs: the tree, its number there, and its place.
+pub const PLACE: &str = "Place";
+pub const ALL_POINTS: &str = "Points earned by the whole account";
+pub const BY_THIS_ONE: &str = "This character";
+pub const BY_ANOTHER: &str = "Another character";
+
 fn deeds(a: &crate::model::Milestone, state: &str) -> String {
     a.parts.iter().filter(|p| p.state == state).map(|p| p.name.as_str()).collect::<Vec<_>>().join(BETWEEN)
 }
 
 /// A bank is often much older than the bags. Friends' apps use these to keep the
 /// newest copy of each part.
-pub const PART_TIMES: [(&str, &str); 8] = [
+pub const PART_TIMES: [(&str, &str); 10] = [
     ("gear", "Gear recorded"),
     ("bags", "Bags recorded"),
     ("bank", "Bank recorded"),
@@ -218,6 +229,8 @@ pub const PART_TIMES: [(&str, &str); 8] = [
     ("professions", "Professions recorded"),
     ("recipes", "Recipes recorded"),
     ("progress", "Progress recorded"),
+    ("legacy", "Legacy recorded"),
+    ("challenges", "Challenges recorded"),
     ("gold", "Gold recorded"),
 ];
 
@@ -467,6 +480,60 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
         });
     }
 
+    if any("legacy") {
+        let rows = having("legacy")
+            .flat_map(|c| c.legacy.iter().flat_map(move |tree| tree.talents.iter().map(move |one| (c, tree, one))))
+            .map(|(c, tree, one)| {
+                vec![
+                    text(c.full_name()),
+                    text(&tree.name),
+                    text(&one.name),
+                    number(one.rank),
+                    number(one.max),
+                    number(tree.spent),
+                    optional(&one.about),
+                    one.icon.map_or(text(""), number),
+                    text(format!("{} {} {} {}", tree.id, one.id, one.x, one.y)),
+                ]
+            })
+            .collect();
+        tabs.push(Tab {
+            id: TAB_IDS[8],
+            title: "Legacy talents",
+            header: vec!["Character", "Tree", "Talent", "Points", "Maximum", "Points in tree", "Details", "Icon", PLACE],
+            rows,
+        });
+    }
+
+    if any("challenges") {
+        // The first row of a character has what the whole account earned.
+        let rows = having("challenges")
+            .filter(|c| c.recorded("challenges"))
+            .flat_map(|c| {
+                let all = &c.challenges;
+                let most = all.most.map(|most| format!("Out of {most}"));
+                let earned = vec![text(c.full_name()), text(""), text(ALL_POINTS), number(all.points), text(""), optional(&most), text("")];
+                std::iter::once(earned).chain(all.done.iter().map(move |one| {
+                    vec![
+                        text(c.full_name()),
+                        text(&one.category),
+                        text(&one.name),
+                        number(one.points),
+                        text(if one.mine { BY_THIS_ONE } else { BY_ANOTHER }),
+                        optional(&one.about),
+                        one.icon.map_or(text(""), number),
+                    ]
+                }))
+            })
+            .collect();
+        tabs.push(Tab {
+            id: TAB_IDS[9],
+            title: "Legacy challenges",
+            header: vec!["Character", "Kind", "Challenge", "Points", "Finished by", "Details", "Icon"],
+            rows,
+        });
+    }
+
     if having("gold").count() > 1 {
         let gold = |copper: i64| Cell::Number(copper as f64 / 10_000.0);
         let mut accounts: BTreeMap<&str, i64> = BTreeMap::new();
@@ -495,7 +562,7 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
     tabs.push(Tab {
         id: TAB_IDS[6],
         title: "What's shared",
-        header: ["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Gold", "Last recorded", SHEET_VERSION]
+        header: ["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Legacy talents", "Legacy challenges", "Gold", "Last recorded", SHEET_VERSION]
             .into_iter()
             .chain(PART_TIMES.map(|(_, title)| title))
             .collect(),

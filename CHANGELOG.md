@@ -15,6 +15,21 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+## Sheet 11 (2026-12-27)
+
+- New: tabs for Legacy talents and Legacy challenges, only in sheets where you turn them on.
+
+## Addon 0.17.0 (2026-12-27)
+
+- New: Legacy talents. Each character shows its three trees and where the points are. It is its own sharing choice, and off for everyone you already share with.
+- New: Legacy challenges and earned points, as a second choice. These count for your whole Battle.net account, so the window says what that can give away before you apply it.
+- Fix: "No player named … is currently playing" no longer fills your chat when a friend is offline. A friend who drops out is noticed right away, and nothing more is sent to them until they are back.
+
+## App 0.18.0 (2026-12-27)
+
+- New: Legacy talents. Each character shows its three trees and where the points are. It is its own sharing choice, and off for everyone you already share with.
+- New: Legacy challenges and earned points, as a second choice. These count for your whole Battle.net account, so the app says what that can give away before you apply it.
+
 ## Addon 0.16.0 (2026-12-27)
 
 - New: the notice about a new version says whether it needs a /reload or WoW closed completely.

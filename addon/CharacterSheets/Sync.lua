@@ -16,7 +16,7 @@ local PIECE = 225 -- the game allows 255 bytes, and each piece carries a header
 local DENSE = 240 -- the same without base64, which makes everything a third longer
 local BATCH = 6000
 local MOST_PIECES, MOST_CHARACTERS, MOST_REQUESTS = 600, 60, 20
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "gold" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "legacy", "challenges", "gold" }
 local IS_PART = {}
 for _, part in ipairs(PARTS) do
 	IS_PART[part] = true
@@ -444,6 +444,30 @@ function PACK.progress(found, _, short)
 	return out
 end
 
+-- The words for what a talent does stay out, because the other game has them too.
+function PACK.legacy(found)
+	local out = {}
+	for _, tree in ipairs(found.data) do
+		local row = { tree.id or 0, tree.name, tree.spent or 0 }
+		for _, talent in ipairs(tree.talents) do
+			row[#row + 1] = { talent.id or 0, talent.entry or 0, talent.name, talent.rank, talent.max, talent.icon or 0, talent.x or 0, talent.y or 0 }
+		end
+		out[#out + 1] = row
+	end
+	return out
+end
+
+-- The other game knows every challenge by its number.
+function PACK.challenges(found)
+	local out = { { 0, found.data.points or 0, found.data.most or 0 } }
+	for _, done in ipairs(found.data.done) do
+		if done.id then
+			out[#out + 1] = { done.id, done.mine and 1 or 0 }
+		end
+	end
+	return out
+end
+
 local function Info(entry, accountNames)
 	local char = entry.char
 	return {
@@ -602,7 +626,7 @@ local function Shareable(friend)
 			end
 			add("info", accountNames and "named" or "", function() return Info(entry, accountNames) end)
 			for _, part in ipairs(PARTS) do
-				if part == "progress" and not Peer(friend).takesProgress then
+				if part == "progress" and not Peer(friend).takesProgress or (part == "legacy" or part == "challenges") and not Peer(friend).takesLegacy then
 					-- An addon from before there were any would only keep asking what it is.
 				elseif not allowed[part] then
 					private[#private + 1] = part
@@ -657,7 +681,48 @@ end
 -- { name, text, friend }. The first ones go to where someone was last seen. The
 -- rest only matters to those who play something else now.
 local hellos, guesses = {}, {}
-local asked = {} -- names that were tried, whose "not found" message is hidden
+-- When names were last tried by this addon, and whispered by the player.
+local asked, whispered = {}, {}
+
+-- The game may write a name with other spaces, quotes or the realm.
+local function Squeeze(name)
+	return (name:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):lower():gsub("[%s'\"]", ""))
+end
+
+local function Within(times, name, seconds)
+	return times[name] ~= nil and GetTime() - times[name] < seconds
+end
+
+-- "No player named '%s' is currently playing.", in the game's language.
+local NOT_FOUND
+if ERR_CHAT_PLAYER_NOT_FOUND_S then
+	local before, after = ERR_CHAT_PLAYER_NOT_FOUND_S:match("^(.-)%%%d*%$?s(.*)$")
+	NOT_FOUND = before and { Squeeze(before), (Squeeze(after):gsub("%.$", "")) }
+end
+
+-- Whom the game couldn't find, when this addon tried that name in the last minute.
+local function NotFound(text)
+	text = ns.Clean(text)
+	if not NOT_FOUND or type(text) ~= "string" then
+		return
+	end
+	text = Squeeze(text):gsub("%.$", "")
+	local before, after = NOT_FOUND[1], NOT_FOUND[2]
+	if #text <= #before + #after or text:sub(1, #before) ~= before or after ~= "" and text:sub(-#after) ~= after then
+		return
+	end
+	local name = text:sub(#before + 1, #text - #after)
+	for _, one in ipairs({ name, (name:gsub("%-[^%-]*$", "")) }) do
+		if Within(asked, one, 60) then
+			return one
+		end
+	end
+end
+
+local function Send(name, text)
+	asked[Squeeze(name)] = GetTime()
+	return C_ChatInfo.SendAddonMessage(PREFIX, text, "WHISPER", name)
+end
 
 local function CanSend()
 	if InCombatLockdown() then
@@ -705,7 +770,6 @@ local nextPeer, guessed, longTurn = 0, false, false
 local function NextHello(list)
 	local hello = list[1]
 	return hello.name, hello.text, function()
-		asked[Key(hello.name)] = GetTime()
 		table.remove(list, 1)
 		guessed = list == guesses
 	end
@@ -770,7 +834,7 @@ function Pump()
 		Wake(0.1)
 		return
 	end
-	local result = C_ChatInfo.SendAddonMessage(PREFIX, text, "WHISPER", name)
+	local result = Send(name, text)
 	if result == R.AddonMessageThrottle or result == R.ChannelThrottle then
 		Wake(3)
 		return
@@ -813,6 +877,11 @@ end
 
 function Say(name, text, friend, guess)
 	local list = guess and guesses or hellos
+	for _, waiting in ipairs(list) do
+		if waiting.name == name and waiting.text == text then
+			return
+		end
+	end
 	list[#list + 1] = { name = name, text = text, friend = friend }
 	Wake(0.1)
 end
@@ -826,8 +895,7 @@ function ns.SendTest(text)
 	elseif not name or not CanSend() then
 		return "busy"
 	end
-	asked[Key(name)] = GetTime()
-	local result = C_ChatInfo.SendAddonMessage(PREFIX, "T:" .. text, "WHISPER", name)
+	local result = Send(name, "T:" .. text)
 	if result == R.AddonMessageThrottle or result == R.ChannelThrottle or result == R.AddOnMessageLockdown then
 		return "busy", "result " .. tostring(result)
 	elseif type(result) == "number" and result ~= (R.Success or 0) then
@@ -990,6 +1058,7 @@ local function SendVersion(friend)
 	peer.queue[#peer.queue + 1] = "C:1"
 	peer.queue[#peer.queue + 1] = "N:progress"
 	peer.queue[#peer.queue + 1] = "N:deeds"
+	peer.queue[#peer.queue + 1] = "N:legacy"
 	Wake(0.1)
 end
 
@@ -1030,12 +1099,41 @@ function ns.Greet(friend)
 end
 
 -- A friend looks for the characters they know about. One they haven't heard of
--- yet has to keep looking for them instead.
+-- yet has to keep looking for them instead, less and less often.
+local LOOK, LONGEST = 180, 900
 local function LookAgain()
 	local me = ns.Character()
 	for _, friend in ipairs(ns.db and ns.db.friends or {}) do
-		if me and friend.linked and not Peer(friend).online and not (friend.told and friend.told[me.guid]) then
+		local peer = Peer(friend)
+		if peer.online then
+			peer.wait, peer.nextLook = nil, nil
+		elseif me and friend.linked and not (friend.told and friend.told[me.guid]) and GetTime() >= (peer.nextLook or 0) then
+			peer.wait = math.min((peer.wait or LOOK / 2) * 2, LONGEST)
+			-- A little early, because the clock that calls this isn't exact.
+			peer.nextLook = GetTime() + peer.wait - 10
 			ns.Greet(friend)
+		end
+	end
+end
+
+-- The game says when someone can't be reached, and when someone on the friends list
+-- comes online. Without the first, whoever lost their connection would stay "online"
+-- here and every change would be sent to nobody.
+local function Heard(text)
+	local missing = NotFound(text)
+	text = ns.Clean(text)
+	local cameOnline = type(text) == "string" and ERR_FRIEND_ONLINE_SS and Squeeze(text:gsub("|H.-|h", ""):gsub("|h", ""))
+	for _, friend in ipairs(ns.db and ns.db.friends or {}) do
+		local peer = Peer(friend)
+		if missing and peer.online and peer.name and Squeeze(peer.name) == missing then
+			GoneOffline(friend)
+		elseif cameOnline and friend.linked and not peer.online and MayTalk(friend) then
+			for _, name in pairs(NamesOf(friend)) do
+				local line = ERR_FRIEND_ONLINE_SS:gsub("|H.-|h", ""):gsub("|h", ""):gsub("%%%d*%$?s", function() return name end)
+				if cameOnline == Squeeze(line) then
+					Hello(friend, name, "?")
+				end
+			end
 		end
 	end
 end
@@ -1340,6 +1438,40 @@ function READ.progress(char, data)
 			}
 		end
 	end
+end
+
+function READ.legacy(char, data)
+	char.legacy = {}
+	for _, row in ipairs(Rows(data, 10)) do
+		local name = Text(row[2])
+		if name then
+			local tree = { id = Number(row[1]), name = name, spent = Number(row[3], 1000), talents = {} }
+			for index = 4, math.min(#row, 63) do
+				local talent = type(row[index]) == "table" and row[index] or {}
+				local rank, entry, icon = Number(talent[4], 100), Number(talent[2]), Number(talent[6])
+				if Text(talent[3]) and rank > 0 then
+					tree.talents[#tree.talents + 1] = {
+						id = Number(talent[1]), entry = entry, name = Text(talent[3]), rank = rank, max = math.max(Number(talent[5], 100), rank), icon = icon > 0 and icon or nil,
+						x = Number(talent[7]), y = Number(talent[8]), about = ns.TalentText(entry, rank),
+					}
+				end
+			end
+			char.legacy[#char.legacy + 1] = tree
+		end
+	end
+end
+
+function READ.challenges(char, data)
+	local most = 0
+	char.challenges = { points = 0, done = {} }
+	for index, row in ipairs(Rows(data, 2000)) do
+		if index == 1 then
+			char.challenges.points, most = Number(row[2], 100000), Number(row[3], 100000)
+		elseif Number(row[1]) > 0 then
+			table.insert(char.challenges.done, { id = Number(row[1]), mine = row[2] == 1 or nil })
+		end
+	end
+	char.challenges.most = most > 0 and most or nil
 end
 
 local GAME_FIELD = { gold = "money" }
@@ -1744,7 +1876,7 @@ local function Greeted(name, kind, secret, theirSecret)
 	-- A new greeting means a new start on their side, also after a crash.
 	peer.name, peer.online = name, true
 	peer.have, peer.outline, peer.incoming, peer.queue = nil, nil, nil, {}
-	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds = nil, nil, nil, nil, nil, nil, nil, nil, nil
+	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds, peer.takesLegacy = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	friend.theirSecret, friend.linked, friend.last = theirSecret, true, name
 	for _, list in ipairs({ hellos, guesses }) do
 		for index = #list, 1, -1 do
@@ -1820,6 +1952,8 @@ local function Received(prefix, text, channel, sender)
 				peer.takesProgress = true
 			elseif text == "N:deeds" then
 				peer.takesDeeds = true
+			elseif text == "N:legacy" then
+				peer.takesLegacy = true
 			elseif text == "P:1" then
 				if not peer.plain then
 					peer.plain = true
@@ -1928,11 +2062,13 @@ frame:SetScript("OnEvent", function(_, event, ...)
 		receiving = true
 		Received(...)
 		receiving = false
+	elseif event == "CHAT_MSG_SYSTEM" then
+		Heard((...))
 	elseif event == "PLAYER_LOGOUT" then
 		for _, friend in ipairs(ns.db and ns.db.friends or {}) do
 			local peer = Peer(friend)
 			if peer.online and peer.name and MayTalk(friend) then
-				C_ChatInfo.SendAddonMessage(PREFIX, "B:1", "WHISPER", peer.name)
+				Send(peer.name, "B:1")
 			end
 			GoneOffline(friend)
 		end
@@ -1956,22 +2092,23 @@ if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix and C_EncodingUtil then
 	frame:RegisterEvent("CHAT_MSG_ADDON")
 	frame:RegisterEvent("PLAYER_LOGOUT")
 	frame:RegisterEvent("PLAYER_ENTERING_WORLD")
-	C_Timer.NewTicker(180, LookAgain)
+	frame:RegisterEvent("CHAT_MSG_SYSTEM")
+	C_Timer.NewTicker(LOOK, LookAgain)
 end
 
--- Trying a friend who is offline makes the game say so in chat. Only hide that
--- for names this addon just tried.
-if ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter and ERR_CHAT_PLAYER_NOT_FOUND_S then
+-- Trying a friend who is offline makes the game say so in chat, once per message.
+-- Hidden for names this addon tried, unless the player just whispered them too.
+if ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter and NOT_FOUND then
 	ChatFrameUtil.AddMessageEventFilter("CHAT_MSG_SYSTEM", function(_, _, text)
-		text = ns.Clean(text)
-		if type(text) ~= "string" then
-			return false
-		end
-		for name, at in pairs(asked) do
-			if GetTime() - at < 20 and text:lower() == ERR_CHAT_PLAYER_NOT_FOUND_S:format(name):lower() then
-				return true
-			end
-		end
-		return false
+		local name = NotFound(text)
+		return name ~= nil and not Within(whispered, name, 10)
 	end)
+	if hooksecurefunc and C_ChatInfo and C_ChatInfo.SendChatMessage then
+		hooksecurefunc(C_ChatInfo, "SendChatMessage", function(_, kind, _, target)
+			kind, target = ns.Clean(kind), ns.Clean(target)
+			if type(kind) == "string" and kind:upper() == "WHISPER" and type(target) == "string" then
+				whispered[Squeeze(target)] = GetTime()
+			end
+		end)
+	end
 end

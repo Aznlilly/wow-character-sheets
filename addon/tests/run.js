@@ -47,7 +47,7 @@ function client({ shared, from = dir }) {
 
 /** Players who can whisper each other: { name: [character, app's file there, addon folder] }. */
 function world(people) {
-  const players = {}, names = {}, online = {}, sent = {}, mailbox = [], log = [];
+  const players = {}, names = {}, online = {}, sent = {}, mailbox = [], log = [], unknown = [], shown = [];
   let drop = 0;
   const wire = { change: message => [message] }; // what becomes of a message on its way
   for (const [me, [name, shared, from]] of Object.entries(people)) {
@@ -62,6 +62,8 @@ function world(people) {
     p.give("Whisper", (prefix, text, target) => {
       const to = Object.keys(names).find(k => k !== me && online[k] && names[k].toLowerCase() === target.toString().toLowerCase());
       log.push({ from: me, name: names[me], to: target.toString(), text: text.toString() });
+      // The real game may only say so in chat, a moment later.
+      if (!to && wire.saysSo) { unknown.push([me, wire.saysSo(target.toString())]); return 0; }
       if (!to) return 12;
       if (wire.refuse?.(text)) return 2;
       sent[me]++;
@@ -72,15 +74,23 @@ function world(people) {
     p.run(read(__dirname, "player.lua"), "player.lua");
   }
   const deliver = () => { for (const [to, prefix, text, from] of mailbox.splice(0)) if (online[to]) players[to].fire("CHAT_MSG_ADDON", prefix, text, "WHISPER", from, names[to]); };
+  const tell = () => {
+    for (const [me, line] of unknown.splice(0)) {
+      players[me].fire("CHAT_MSG_SYSTEM", line);
+      players[me].give("Seen", text => { shown.push(text.toString()); return 0; });
+      players[me].run(`if not ChatFilter(nil, "CHAT_MSG_SYSTEM", ${JSON.stringify(line)}) then Seen(${JSON.stringify(line)}) end`, "chat");
+    }
+  };
   const settle = () => {
     for (let i = 0; i < 200; i++) {
       for (const [me, p] of Object.entries(players)) if (online[me]) p.run("RunTimers()", "timers");
+      tell();
       if (!mailbox.length) return;
       deliver();
     }
     throw new Error("The addons never stop talking");
   };
-  return { ...players, settle, deliver, sent, names, online, log, wire, dropOne: () => { drop = 1; } };
+  return { ...players, settle, deliver, sent, names, online, log, shown, wire, dropOne: () => { drop = 1; } };
 }
 if (process.argv[2] === "crowd") {
   require("./crowd.js")(world, +process.argv[3] || 25, process.argv[4] === "basic");
@@ -90,5 +100,7 @@ client({ shared: true }).run(read(__dirname, "tests.lua"), "tests.lua");
 require("./sync.js")(world({ a: ["Mira Vale", false], b: ["Pip Oakhollow", true] }));
 require("./conflicts.js")(world);
 require("./progress.js")(world);
+require("./legacy.js")(world);
+require("./offline.js")(world);
 require("./update.js")(world);
 require("./accounts.js")(world({ friend: ["Mira Vale", false], one: ["Pip Oakhollow", false], two: ["Bram Moss", false] }));

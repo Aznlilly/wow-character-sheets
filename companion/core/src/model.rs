@@ -14,6 +14,10 @@ pub struct Data {
     pub characters: Vec<Character>,
     pub items: BTreeMap<i64, ItemInfo>,
     pub recipes: BTreeMap<i64, Recipe>,
+    /// Every place in the Legacy trees. The same for everyone, so sheets leave it out.
+    pub legacy: Vec<LegacyTree>,
+    /// Every Legacy challenge the game has, finished or not.
+    pub challenges: BTreeMap<i64, Challenge>,
     /// What the game's tooltip says, by the item link that stacks carry.
     pub tooltips: BTreeMap<String, Vec<Line>>,
     /// Friends who share with this account directly in the game.
@@ -90,6 +94,8 @@ pub struct Character {
     pub mail_total: i64,
     pub professions: Vec<Profession>,
     pub progress: Vec<Milestone>,
+    pub legacy: Vec<LegacyTree>,
+    pub challenges: Challenges,
     /// The parts of `PARTS` the addon hasn't seen yet. Without this, a bank nobody
     /// opened would look like an empty one.
     pub unrecorded: Vec<String>,
@@ -101,7 +107,53 @@ pub struct Character {
 }
 
 /// The parts of a character that are recorded, shared and shown on their own.
-pub const PARTS: [&str; 7] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress"];
+pub const PARTS: [&str; 9] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress", "legacy", "challenges"];
+
+/// One of the three Legacy trees, with the talents a character has points in.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct LegacyTree {
+    pub id: i64,
+    pub name: String,
+    /// Points this character spent here. How many are left would tell about the whole
+    /// Battle.net account, so the addon doesn't record it.
+    pub spent: i64,
+    pub talents: Vec<Talent>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Talent {
+    pub id: i64,
+    pub name: String,
+    pub icon: Option<i64>,
+    pub rank: i64,
+    pub max: i64,
+    /// Where it is in the tree.
+    pub x: i64,
+    pub y: i64,
+    pub about: Option<String>,
+}
+
+/// Finished by all characters of a Battle.net account together, so it's shared on its own.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Challenges {
+    pub points: i64,
+    pub most: Option<i64>,
+    pub done: Vec<Challenge>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Challenge {
+    pub id: i64,
+    pub name: String,
+    pub category: String,
+    pub points: i64,
+    pub icon: Option<i64>,
+    pub about: Option<String>,
+    /// The place in the game's list.
+    pub order: i64,
+    /// Finished by the character itself, and not by another one.
+    pub mine: bool,
+}
 
 /// A quest or a boss that a `Milestone` consists of.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -282,6 +334,8 @@ impl Character {
             "mail" => self.mail.iter().all(|m| m.items.is_empty()),
             "professions" => self.professions.is_empty(),
             "progress" => self.progress.is_empty(),
+            "legacy" => self.legacy.iter().all(|t| t.talents.is_empty()),
+            "challenges" => self.challenges.done.is_empty() && self.challenges.points == 0,
             _ => self.professions.iter().all(|p| p.recipes.is_empty()),
         }
     }
@@ -355,6 +409,12 @@ impl Character {
         if has("progress") {
             self.progress = other.progress;
         }
+        if has("legacy") {
+            self.legacy = other.legacy;
+        }
+        if has("challenges") {
+            self.challenges = other.challenges;
+        }
     }
 
     pub fn last_seen(&self) -> i64 {
@@ -404,11 +464,14 @@ impl Data {
                 data.tooltips.insert(link.clone(), lines.numbered().map(|(_, l)| line(l)).collect());
             }
         }
+        data.legacy = legacy(db.get("legacyTrees"));
+        data.challenges = db.get("challenges").numbered().filter_map(|(id, v)| Some((id, challenge(id, v)?))).collect();
         for (key, v) in db.get("characters").entries() {
             if let (Key::Str(guid), Some(name)) = (key, v.get("name").str()) {
                 data.characters.push(character(guid, name, v));
             }
         }
+        name_challenges(&mut data.characters, &data.challenges);
         data.friends = db.get("friends").numbered().map(|(_, f)| live_friend(f, &data)).collect();
         data.saved_by = db.get("addonVersion").str().filter(|v| version_number(v).is_some());
         data.heard_of = db.get("update").get("version").str().filter(|v| version_number(v).is_some());
@@ -484,6 +547,12 @@ impl Data {
         for (id, recipe) in other.recipes {
             self.recipes.entry(id).or_insert(recipe);
         }
+        if self.legacy.is_empty() {
+            self.legacy = other.legacy;
+        }
+        if self.challenges.len() < other.challenges.len() {
+            self.challenges = other.challenges;
+        }
         for (link, lines) in other.tooltips {
             self.tooltips.entry(link).or_insert(lines);
         }
@@ -519,6 +588,7 @@ fn live_friend(v: &Value, known: &Data) -> LiveFriend {
             data.characters.push(one);
         }
     }
+    name_challenges(&mut data.characters, &known.challenges);
     data.recipes = recipes(v.get("recipes"));
     // Only the details of the friend's own things.
     let made = data.recipes.values().flat_map(|r| r.reagents.iter().map(|s| s.id).chain(r.item_id));
@@ -535,6 +605,52 @@ fn live_friend(v: &Value, known: &Data) -> LiveFriend {
     }
     let own = ["kind", "theirKind"].iter().all(|k| v.get(k).str().as_deref() == Some("own"));
     LiveFriend { added: v.get("added").str().unwrap_or_default(), label: v.get("label").str(), own, at: v.get("at").int(), sections, data }
+}
+
+fn legacy(v: &Value) -> Vec<LegacyTree> {
+    let talent = |t: &Value| {
+        Some(Talent {
+            id: t.get("id").int().unwrap_or(0),
+            name: t.get("name").str()?,
+            icon: t.get("icon").int(),
+            rank: t.get("rank").int().unwrap_or(0),
+            max: t.get("max").int().unwrap_or(1),
+            x: t.get("x").int().unwrap_or(0),
+            y: t.get("y").int().unwrap_or(0),
+            about: t.get("about").str().map(|text| plain(&text)).filter(|text| !text.is_empty()),
+        })
+    };
+    v.numbered()
+        .filter_map(|(_, t)| {
+            Some(LegacyTree {
+                id: t.get("id").int().unwrap_or(0),
+                name: t.get("name").str()?,
+                spent: t.get("spent").int().unwrap_or(0),
+                talents: t.get("talents").numbered().filter_map(|(_, one)| talent(one)).collect(),
+            })
+        })
+        .collect()
+}
+
+fn challenge(id: i64, v: &Value) -> Option<Challenge> {
+    Some(Challenge {
+        id,
+        name: plain(&v.get("name").str()?),
+        category: v.get("category").str().unwrap_or_default(),
+        points: v.get("points").int().unwrap_or(0),
+        icon: v.get("icon").int(),
+        about: v.get("about").str().map(|text| plain(&text)).filter(|text| !text.is_empty()),
+        order: v.get("order").int().unwrap_or(0),
+        mine: false,
+    })
+}
+
+/// Characters only have the numbers of what they finished.
+fn name_challenges(characters: &mut [Character], known: &BTreeMap<i64, Challenge>) {
+    for done in characters.iter_mut().map(|c| &mut c.challenges.done) {
+        *done = done.iter().filter_map(|one| Some(Challenge { mine: one.mine, ..known.get(&one.id)?.clone() })).collect();
+        done.sort_by_key(|one| one.order);
+    }
 }
 
 fn recipes(v: &Value) -> BTreeMap<i64, Recipe> {
@@ -718,6 +834,17 @@ fn character(guid: &str, name: String, v: &Value) -> Character {
                 })
             })
             .collect(),
+        legacy: legacy(v.get("legacy")),
+        challenges: Challenges {
+            points: v.get("challenges").get("points").int().unwrap_or(0),
+            most: v.get("challenges").get("most").int(),
+            done: v
+                .get("challenges")
+                .get("done")
+                .numbered()
+                .filter_map(|(_, d)| Some(Challenge { id: d.get("id").int()?, mine: d.get("mine").truthy(), ..Default::default() }))
+                .collect(),
+        },
         unrecorded: Vec::new(),
         private: Vec::new(),
         scanned: v

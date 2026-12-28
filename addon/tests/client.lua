@@ -156,6 +156,9 @@ C_ChatInfo = {
 	end,
 }
 ERR_CHAT_PLAYER_NOT_FOUND_S = "No player named '%s' is currently playing."
+ERR_FRIEND_ONLINE_SS = "|Hplayer:%s|h[%s]|h has come online."
+C_ChatInfo.SendChatMessage = function() end
+function hooksecurefunc(t, name, fn) local old = t[name] t[name] = function(...) old(...) fn(...) end end
 ChatFrameUtil = { AddMessageEventFilter = function(_, fn) ChatFilter = fn end }
 -- Stands in for the game's own packing. Only the two ends have to agree.
 local function pack(v)
@@ -272,3 +275,46 @@ C_TradeSkillUI = {
 		} }
 	end,
 }
+
+-- Legacy: { tree = { { node, name, x, y, rank, max, seen } } }, what was clicked but not
+-- applied, and what all characters of the Battle.net account did together.
+Game.legacy, Game.staged, Game.renown = nil, false, 0
+LEGACY_TREE_PROFESSIONS, LEGACY_TREE_ADVENTURE, LEGACY_TREE_PROGRESSION = "Professions", "Adventure", "Resourcefulness"
+local function LegacyNode(id)
+	for _, tree in pairs(Game.legacy or {}) do for _, node in ipairs(tree) do if node[1] == id then return node end end end
+end
+C_Spell = C_Spell or {}
+C_Spell.GetSpellInfo = function(id) return { name = LegacyNode(id - 500000)[2], iconID = 7000 + id % 1000 } end
+C_Traits = {
+	GetConfigIDByTreeID = function(tree) if Game.legacy and Game.legacy[tree] then return tree * 10 end end,
+	ConfigHasStagedChanges = function() return Game.staged end,
+	GetTreeNodes = function(tree) local out = {}; for _, node in ipairs(Game.legacy[tree]) do out[#out + 1] = node[1] end return out end,
+	GetNodeInfo = function(_, id)
+		local n = LegacyNode(id)
+		return { ID = id, posX = n[3], posY = n[4], isVisible = n[7] ~= false, ranksPurchased = n[5], maxRanks = n[6], entryIDs = { id + 1000 }, activeEntry = n[5] > 0 and { entryID = id + 1000, rank = n[5] } or nil }
+	end,
+	GetEntryInfo = function(_, entry) return { definitionID = entry + 1000 } end,
+	GetDefinitionInfo = function(definition) return { spellID = definition - 2000 + 500000 } end,
+	GetTraitDescription = function(entry, rank) return ("Gives %d%% more."):format(rank * 5) end,
+	GetTreeCurrencyInfo = function(config, tree)
+		local spent = 0; for _, node in ipairs(Game.legacy[tree]) do spent = spent + node[5] end
+		return { { spentInTree = spent, quantity = 99177, maxQuantity = 99188 } }
+	end,
+	GetTraitCurrencyForAchievement = function(_, id) return id % 3 end,
+	GetMaxAvailableTraitCurrency = function() return 7765 end,
+}
+C_MajorFactions = { GetCurrentRenownLevel = function() return Game.renown end }
+-- Challenges: { category, { { id, name, finished, by this character, the step before } } }.
+Game.challenges = {}
+function GetCategoryList() local out = {}; for at in ipairs(Game.challenges) do out[at] = at end return out end
+function GetCategoryInfo(at) return Game.challenges[at][1], -1 end
+function GetCategoryNumAchievements(at) return #Game.challenges[at][2], 0, 0 end
+function GetPreviousAchievement(id)
+	for _, c in ipairs(Game.challenges) do for _, a in ipairs(c[2]) do if a[1] == id then return a[5] end end end
+end
+function GetAchievementInfo(at, index)
+	local a = index and Game.challenges[at][2][index]
+	if not index then a = Game.steps[at] end
+	return a[1], a[2], 10, a[3], 1, 2, 26, "Do " .. a[2] .. ".", 0, 8000 + a[1], "", false, a[4], a[3] and not a[4] and "Hidden Alt" or ""
+end
+Game.steps = {}

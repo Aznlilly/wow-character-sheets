@@ -1,6 +1,6 @@
 # Character Sheets addon
 
-Lets you and your friends share your characters in WoW: Forever: gear, bags, bank, mail, professions, recipes, progress and gold. Add each other once, choose what each friend sees, and search across everyone in the game. It records your own characters while you play, and needs no other addons.
+Lets you and your friends share your characters in WoW: Forever: gear, bags, bank, mail, professions, recipes, progress, Legacy talents and gold. Add each other once, choose what each friend sees, and search across everyone in the game. It records your own characters while you play, and needs no other addons.
 
 ## Install
 

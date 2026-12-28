@@ -165,6 +165,33 @@ fn character(c: &Character, source: &Source) -> String {
             t.end()
         })));
     }
+    if has("legacy") {
+        t.raw("legacy", &list(c.legacy.iter().map(|tree| {
+            let mut t = Table::default();
+            t.number("id", Some(tree.id)).text("name", Some(&tree.name)).number("spent", Some(tree.spent));
+            t.raw("talents", &list(tree.talents.iter().map(|one| {
+                let mut t = Table::default();
+                t.number("id", Some(one.id)).text("name", Some(&one.name)).number("icon", one.icon).number("rank", Some(one.rank)).number("max", Some(one.max));
+                t.number("x", Some(one.x)).number("y", Some(one.y)).text("about", one.about.as_deref());
+                t.end()
+            })));
+            t.end()
+        })));
+    }
+    if has("challenges") {
+        let done = list(c.challenges.done.iter().map(|one| {
+            let mut t = Table::default();
+            t.number("id", Some(one.id)).text("name", Some(&one.name)).text("category", Some(&one.category)).number("points", Some(one.points));
+            t.number("icon", one.icon).text("about", one.about.as_deref());
+            if one.mine {
+                t.raw("mine", "true");
+            }
+            t.end()
+        }));
+        let mut all = Table::default();
+        all.number("points", Some(c.challenges.points)).number("most", c.challenges.most).raw("done", &done);
+        t.raw("challenges", &all.end());
+    }
     let waiting = PARTS.iter().filter(|p| shares(p) && !c.recorded(p));
     t.raw("unrecorded", &list(waiting.map(|p| format!("{p}=true"))));
     t.end()
