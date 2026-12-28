@@ -1651,7 +1651,8 @@ fn a_newer_addon_is_only_a_reason_to_look() {
     };
     assert_eq!(heard(r#""0.14.0""#).as_deref(), Some("0.14.0"));
     assert_eq!([heard(r#""https://example.com""#), heard("nil"), heard("5")], [None, None, None]);
-    assert_eq!(handoff::newest("0.14.0", false, true), "ns.shared.app={addon=\"0.14.0\",manual=false,close=true}\n");
+    assert_eq!(handoff::newest("0.14.0", false, true, None), "ns.shared.app={addon=\"0.14.0\",manual=false,close=true}\n");
+    assert_eq!(handoff::newest("0.14.0", false, false, Some("0.13.0")), "ns.shared.app={addon=\"0.14.0\",manual=false,close=false,before=\"0.13.0\"}\n");
 }
 
 #[test]
@@ -2177,4 +2178,14 @@ fn many_years_and_characters_still_fit_on_the_gold_page() {
     let sent = google::update(&about(&book), &tabs(&data, &everything()), &drawn(&data, &everything()));
     update(&mut book, &sent).unwrap();
     assert!(serde_json::to_string(&sent).unwrap().len() < 9_000_000);
+}
+
+#[test]
+fn the_app_knows_who_has_to_restart_the_game() {
+    let addon = Addon::built_in();
+    let before = addon.restart_before().expect("every addon states it");
+    assert!(sheets_core::addon::version_number(before) <= sheets_core::addon::version_number(&addon.version));
+    let with = |core: &str| Addon { files: [("Core.lua".to_string(), core.as_bytes().to_vec())].into(), ..Addon::built_in() }.restart_before().map(str::to_string);
+    assert_eq!(with("local _, ns = ...\nns.closeBefore = \"0.19.0\"\n").as_deref(), Some("0.19.0"));
+    assert_eq!([with("ns.version = \"0.9.0\""), with("ns.closeBefore = \"}} evil\"")], [None, None]);
 }

@@ -318,7 +318,9 @@ pub fn lua(sources: &[Source], shares: &[Share], mine: &Data, at: i64) -> String
 }
 
 /// Tells the addon which version of it this app has ready, and whether the app puts
-/// it in by itself.
-pub fn newest(addon: &str, manual: bool, close: bool) -> String {
-    format!("ns.shared.app={{addon={},manual={manual},close={close}}}\n", quoted(addon))
+/// it in by itself. `close` is about the files in the game's folder. `before` is about
+/// versions, for a game that is still running an older one than is in its folder.
+pub fn newest(addon: &str, manual: bool, close: bool, before: Option<&str>) -> String {
+    let before = before.map(|b| format!(",before={}", quoted(b))).unwrap_or_default();
+    format!("ns.shared.app={{addon={},manual={manual},close={close}{before}}}\n", quoted(addon))
 }

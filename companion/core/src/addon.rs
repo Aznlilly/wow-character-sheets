@@ -50,6 +50,15 @@ pub struct Addon {
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
+impl Addon {
+    /// Whoever has an older version than this one has to restart the game to get here.
+    pub fn restart_before(&self) -> Option<&str> {
+        let core = std::str::from_utf8(self.files.get("Core.lua")?).ok()?;
+        let version = core.lines().find_map(|l| l.strip_prefix("ns.closeBefore = \"")?.split('"').next())?;
+        version_number(version).map(|_| version)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Package {
     files: BTreeMap<String, String>,

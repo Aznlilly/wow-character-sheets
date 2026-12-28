@@ -113,6 +113,8 @@ struct Inner {
     newest_addon: String,
     /// Whether the game has to be closed for it.
     newest_needs_close: bool,
+    /// Whoever runs an older version than this one has to restart the game for it.
+    restart_before: Option<String>,
     /// Figures the armory didn't have, and when it was asked.
     no_figure: HashMap<String, Instant>,
 }
@@ -194,7 +196,7 @@ impl Inner {
             let own = live.iter().filter(|(_, f, _)| f.own).flat_map(|(_, f, _)| f.dressed());
             text += &handoff::own_figures(own, figures);
         }
-        text += &handoff::newest(&self.newest_addon, self.settings.manual_updates, self.newest_needs_close);
+        text += &handoff::newest(&self.newest_addon, self.settings.manual_updates, self.newest_needs_close, self.restart_before.as_deref());
         let written = locate::write_shared(game, &text);
         // The game may be reading the file right now, so a failure is tried again.
         self.hand_off_at = written.is_err().then(|| Instant::now() + Duration::from_secs(30));
@@ -425,7 +427,7 @@ impl App {
         if let Some(newer) = downloaded.filter(|a| is_newer(&a.version, &addon.version) && a.schema <= SCHEMA) {
             addon = newer;
         }
-        let newest_addon = addon.version.clone();
+        let (newest_addon, restart_before) = (addon.version.clone(), addon.restart_before().map(str::to_string));
         let app = App {
             folder,
             version,
@@ -433,7 +435,7 @@ impl App {
             addon: Mutex::new(Arc::new(addon)),
             updates: Mutex::default(),
             looking: Mutex::default(),
-            inner: Mutex::new(Inner { settings, shared, newest_addon, ..Default::default() }),
+            inner: Mutex::new(Inner { settings, shared, newest_addon, restart_before, ..Default::default() }),
             google: Mutex::new(Google::new(Default::default(), Box::new(SystemStore))),
             gave_up: AtomicBool::new(false),
         };
@@ -702,6 +704,7 @@ impl App {
         write_safely(&self.folder.join(ADDON_FILE), &text)?;
         let mut inner = self.inner();
         (inner.newest_addon, inner.hand_off_at) = (addon.version.clone(), Some(Instant::now()));
+        inner.restart_before = addon.restart_before().map(str::to_string);
         drop(inner);
         *self.addon.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(addon);
         Ok(())

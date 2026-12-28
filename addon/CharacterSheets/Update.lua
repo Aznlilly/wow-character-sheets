@@ -30,19 +30,35 @@ end
 local THEN_RELOAD = " type /reload twice: the first loads the new version, the second saves your characters with it."
 local THEN_START = " Starting the game loads it, and your next /reload or logout saves your characters with it."
 
+-- Whether the jump from the version that is running needs WoW to be restarted, or nil
+-- when nobody said. Every version states the last one that did, so one of those anywhere
+-- in between counts, however many versions were passed over.
+local function NeedsRestart()
+	local update = ns.db.update
+	if not update then
+		return nil
+	elseif update.before and IsNewer(update.before, ns.version) then
+		return true
+	elseif update.close ~= nil then
+		return update.close
+	end
+	return update.before and false
+end
+
 function ns.HowToUpdate()
 	local app = ns.shared and (ns.shared.app or {})
-	-- Closing the game always works, so that's the answer while nobody has said.
-	local close = ns.db.update == nil or ns.db.update.close ~= false
+	-- Restarting the game always works, so that's the answer while nobody has said.
+	local restart = NeedsRestart() ~= false
 	if not app then
 		local from = "Get it from " .. ns.SITE:gsub("^https://", "")
-		return close and from .. ", close WoW completely and put it in." .. THEN_START or from .. " and put it in. Then" .. THEN_RELOAD
+		return restart and "WoW needs a restart for this one. " .. from .. ", close WoW completely and put it in." .. THEN_START
+			or "No restart needed. " .. from .. " and put it in. Then" .. THEN_RELOAD
 	elseif app.manual then
-		return close and "Close WoW completely. Then press Check now in the Character Sheets app's settings." .. THEN_START
-			or "Press Check now in the Character Sheets app's settings. Then" .. THEN_RELOAD
+		return restart and "WoW needs a restart for this one. Close it completely, then press Check now in the Character Sheets app's settings." .. THEN_START
+			or "No restart needed. Press Check now in the Character Sheets app's settings. Then" .. THEN_RELOAD
 	end
-	return close and "Close WoW completely, and the Character Sheets app puts it in." .. THEN_START
-		or "The Character Sheets app puts it in while you play. Then" .. THEN_RELOAD
+	return restart and "WoW needs a restart for this one. Close it completely, and the Character Sheets app puts it in." .. THEN_START
+		or "No restart needed. The Character Sheets app puts it in while you play. Then" .. THEN_RELOAD
 end
 
 -- After an update, until the data is saved by the new version.
@@ -51,15 +67,17 @@ function ns.HowToSave()
 end
 
 -- The same for the small window, which has no room for the reasons.
+-- Returns what it needs, and how to do it.
 function ns.HowToUpdateShort()
 	local app = ns.shared and (ns.shared.app or {})
-	local close = ns.db.update == nil or ns.db.update.close ~= false
-	if not app then
-		return close and "Get it from our website, close WoW completely and put it in." or "Get it from our website and put it in. Then type /reload twice."
-	end
+	local needs = NeedsRestart()
 	-- Opening the app makes it look for new versions right away.
-	local open = app.manual and "press Check now in the Character Sheets app's settings." or "open the Character Sheets app. It installs the update for you."
-	return close and "Close WoW completely, then " .. open or open:gsub("^%l", string.upper) .. " Then type /reload twice."
+	local get = not app and "put in the new version from our website" or app.manual and "press Check now in the Character Sheets app's settings"
+		or "open the Character Sheets app, which installs it"
+	if needs == false then
+		return "No restart needed", get:gsub("^%l", string.upper) .. ". Then type /reload twice."
+	end
+	return needs and "WoW needs a restart" or "Restart WoW to be safe", "Close WoW completely, " .. get .. ", and start WoW again."
 end
 
 local LATER = 4 * 3600 -- how long "Remind me later" is
@@ -118,11 +136,10 @@ function ns.TellAgain()
 	end
 end
 
--- What another addon, or the app, says about getting to that version.
-function ns.SawClose(version, close)
+local function Learned(version, key, value)
 	local update = ns.db.update
-	if update and update.version == version and update.close ~= close then
-		update.close = close
+	if update and update.version == version and update[key] ~= value then
+		update[key] = value
 		if ns.RefreshWindow then
 			ns.RefreshWindow()
 			ns.RefreshUpdate()
@@ -130,10 +147,16 @@ function ns.SawClose(version, close)
 	end
 end
 
--- "0.17.0 needs the game closed for everyone who has less than 0.16.0."
+-- What the app says after comparing the files in the game's folder with the new ones.
+function ns.SawClose(version, close)
+	Learned(version, "close", close)
+end
+
+-- "0.17.0 needs a restart for everyone who has less than 0.16.0." From the app, or from
+-- another addon. Kept as it is, because this addon may be updated only part of the way.
 function ns.SawCloseBefore(version, before)
 	if ns.VersionNumber(before) and not IsNewer(before, version) then
-		ns.SawClose(version, IsNewer(before, ns.version))
+		Learned(version, "before", before)
 	end
 end
 
@@ -159,11 +182,15 @@ function ns.CheckVersion()
 	if update and (update.version and not IsNewer(update.version, ns.version) or not update.version and update.seenBy ~= ns.version) then
 		ns.db.update = nil
 		ns.HoldUpdate()
+	elseif update and update.seenBy ~= ns.version then
+		-- Updated, but not all the way. What was said about the files was about the old ones.
+		update.seenBy, update.close = ns.version, nil
 	end
 	local app = ns.shared and ns.shared.app
 	if app and app.addon then
 		ns.SawVersion(app.addon)
 		ns.SawClose(app.addon, app.close ~= false)
+		ns.SawCloseBefore(app.addon, app.before)
 	end
 	if ns.justUpdated or ns.db.update and not ns.db.update.skipped then
 		C_Timer.After(10, Tell)

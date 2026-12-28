@@ -14,6 +14,15 @@ The app, the addon and the sheets each have their own version. Write what change
 
 
 
+## Addon 0.22.0 (2026-12-28)
+
+- New: an update says first whether WoW needs a restart or a /reload is enough. Any version in between that needs one counts.
+- Fix: whoever updated only part of the way could be told about a restart that was no longer needed.
+
+## App 0.24.0 (2026-12-28)
+
+- New: says "WoW needs a restart" or "No restart needed" for each addon update, and tells the addon which older versions need one.
+
 ## Addon 0.21.0 (2026-12-28)
 
 - New: a small window says when a newer version is out and how to get it, never in a fight. "Remind me later" brings it back after a few hours, "Skip this version" doesn't.

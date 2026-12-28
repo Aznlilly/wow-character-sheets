@@ -44,8 +44,8 @@ function sidebar() {
       others.map(list => fold(list[0].src.person, list[0].src.name, list, others.length < 3))),
     h("div", { class: "foot" },
       state.updates.app && h("div", { class: "nudge" }, h("span", { class: "grow" }, `Version ${state.updates.app} is ready`), button("Restart", restart, { kind: "main small", disabled: busy })),
-      state.updates.waiting ? h("div", { class: "nudge" }, `Addon ${state.versions.addon} is ready. It needs a full close: exit WoW and it goes in by itself.`)
-        : state.updates.needsReload && state.addonStep ? h("div", { class: "nudge" }, state.addonStep === "load" ? `Addon ${state.addonVersion} is in. Type /reload in the game twice: once to load it, once to save your data with it.` : `Addon ${state.addonVersion} is loaded. Type /reload once more, or log out, to save your data with it.`)
+      state.updates.waiting ? h("div", { class: "nudge" }, `Addon ${state.versions.addon} is ready. WoW needs a restart: close it completely, the addon goes in by itself, then start WoW again.`)
+        : state.updates.needsReload && state.addonStep ? h("div", { class: "nudge" }, state.addonStep === "load" ? `Addon ${state.addonVersion} is in. No restart needed: type /reload in the game twice, once to load it, once to save your data with it.` : `Addon ${state.addonVersion} is loaded. Type /reload once more, or log out, to save your data with it.`)
         : state.updates.addonProblem ? h("div", { class: "nudge" }, h("span", { class: "grow" }, "The addon couldn't be installed"), button("See why", () => go({ name: "settings" }), { kind: "main small" }))
         : (state.addon === "damaged" || (state.addon === "outdated" && state.addonVersion !== state.versions.addon)) && h("div", { class: "nudge" }, h("span", { class: "grow" }, state.addon === "damaged" ? "The addon is missing files" : "Addon update ready"), button(state.addon === "damaged" ? "Repair" : "Update", installAddon, { kind: "main small", disabled: busy })),
       nav("settings", "settings", "Settings", state.dataError ? alarm(state.dataError) : h("span", { class: "count", title: "The version of this app" }, `v${state.versions.app}`)),
@@ -63,10 +63,10 @@ const appNews = () => state.updates.app ? `App ${state.updates.app} is ready. Pr
 function addonNews(had) {
   const { updates: u, versions: v, addonVersion: has } = state;
   if (!state.game) return "The addon goes in once the game is found.";
-  if (u.waiting) return `Addon ${v.addon} is ready, and goes in once WoW is closed.`;
+  if (u.waiting) return `Addon ${v.addon} is ready. WoW needs a restart: it goes in once you close WoW.`;
   if (u.addonProblem) return "The addon couldn't be installed. Settings says why.";
   if (state.addon === "missing") return "The addon isn't in the game. Install puts it back.";
-  if (has !== had) return `Addon updated to ${has}.${u.needsReload ? " Type /reload in the game twice." : ""}`;
+  if (has !== had) return `Addon updated to ${has}.${u.needsReload ? " No restart needed: type /reload in the game twice." : ""}`;
   // The new app can bring a newer one.
   return u.app ? "The new app looks at the addon again when it starts." : `Addon ${has} is the newest.`;
 }
@@ -81,10 +81,10 @@ function settingsPage() {
   const v = state.versions, old = state.addonVersion || "unknown";
   const addon = {
     installed: `Version ${v.addon}. ` + ({
-      load: "Installed. If the game is open, type /reload twice: the first loads it, the second saves your data with it. If not, it loads when you start the game, and your next /reload or logout saves.",
+      load: "Installed. If the game is open, it needs no restart: type /reload twice. The first loads it, the second saves your data with it. If not, it loads when you start the game, and your next /reload or logout saves.",
       save: "Installed and loaded. Type /reload once more, or log out, so your data is saved with it.",
     }[state.addonStep] || (state.updates.checkedAt ? `Installed. The newest version as of ${ago(state.updates.checkedAt)}.` : "Installed.")),
-    outdated: state.updates.waiting ? `Version ${v.addon} is ready. The game has ${old}. It needs a full close: exit WoW and it goes in by itself. It loads when you start the game, and your next /reload or logout saves your data with it.` : old === v.addon ? `Version ${v.addon}. Some of its files were changed. That's fine if it was you. Reinstalling brings the originals back.` : `Version ${v.addon} is ready. The game has ${old}.`,
+    outdated: state.updates.waiting ? `Version ${v.addon} is ready. The game has ${old}. WoW needs a restart: close it completely and the addon goes in by itself. It loads when you start WoW again, and your next /reload or logout saves your data with it.` : old === v.addon ? `Version ${v.addon}. Some of its files were changed. That's fine if it was you. Reinstalling brings the originals back.` : `Version ${v.addon} is ready. The game has ${old}.`,
     damaged: `Some of its files are missing. ${state.updates.waiting ? "They come back by themselves once the game is closed." : "Repairing puts them back."}`,
     newer: `Version ${old} is installed. This app comes with an older one, ${v.addon}, so it leaves yours alone.`,
   }[state.addon] || (!state.game ? "Goes in by itself once the game is found." : state.addonRemoved ? "It was taken out of the game, so the app leaves it out. Install puts it back." : "Not installed yet.");
