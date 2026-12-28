@@ -15,6 +15,7 @@ const SLOTS = {
 const LEFT = [1, 2, 3, 15, 5, 4, 19, 9], RIGHT = [10, 6, 7, 8, 11, 12, 13, 14], WEAPONS = [16, 17, 18];
 /** The parts of a character that can be shared: key, name, and what it holds. */
 const PARTS = [
+  ["experience", "Experience", "How far they are in their level, and how rested"],
   ["gear", "Gear", "What they wear, with item levels"],
   ["bags", "Bags", "Everything they carry"],
   ["bank", "Bank", "Everything in the bank"],
@@ -118,6 +119,7 @@ function isEmpty(c, name) {
   if (name === "recipes") return c.professions.every(p => !p.recipes.length);
   if (name === "progress") return !c.progress.length;
   if (name === "talents") return c.talents.every(t => !t.talents.length);
+  if (name === "experience") return !c.experience.most;
   if (name === "reputation") return !c.reputation.length;
   if (name === "legacy") return c.legacy.every(t => !t.talents.length);
   if (name === "challenges") return !c.challenges.done.length && !c.challenges.points;
@@ -143,6 +145,34 @@ function clock(seconds) {
     : at.toLocaleDateString(DATES, { day: "numeric", month: "short", year: at.getFullYear() === now.getFullYear() ? undefined : "numeric" });
   return `${day}, ${at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`;
 }
+/** How far a character is in its level and how much rested XP it has by now, as parts of a level. Null at the
+    highest level. Rested XP keeps growing while logged out, which only the game's servers see: 5% of a level every
+    8 hours in an inn or a city, a quarter of that elsewhere, up to one and a half levels. Each rank of the Legacy
+    talent "Well Rested" makes both 4% more, as far as that talent is known. */
+function experience(src, c) {
+  const known = part(src, c, "experience");
+  if (known.state !== "shown") return null;
+  const { now, most, rested, resting } = known.from.c.experience, at = seenAt(known.from.c, "experience");
+  const trees = part(src, c, "legacy"), ranks = trees.state === "shown" ? Math.min(trees.from.c.legacy.flatMap(t => t.talents).find(t => t.name === "Well Rested")?.rank || 0, 5) : 0;
+  const more = 1 + .04 * ranks, full = 1.5 * more;
+  const then = rested / most, pace = .05 / (8 * 3600) * more * (resting ? 1 : .25);
+  const by = at ? Math.max(then, Math.min(full, then + Math.max(Date.now() / 1000 - at, 0) * pace)) : then;
+  const topped = by >= full - .0005, about = !topped && by - then >= .005, share = Math.min(now / most, 1), percent = `${Math.floor(share * 100 + 1e-4)}%`;
+  const rest = topped ? `Fully rested, ${Math.round(by * 100)}%` : by >= .005 ? `Rested ${about ? "~" : ""}${Math.round(by * 100)}%` : "Not rested";
+  // What is left when this level is done, in levels of this size. The highest level needs none.
+  const over = Math.max(0, Math.min(share + by - 1, 59 - c.level, 2)), further = Math.floor(over);
+  const hours = Math.max(Math.round((full - by) / pace / 3600), 1);
+  const tip = [`${now.toLocaleString()} of ${most.toLocaleString()} XP`, `${about ? "About " : ""}${Math.round(by * most).toLocaleString()} rested XP. Kills give double XP until it is used up. It is full at ${Math.round(full * 100)}% of a level${ranks ? `, with ${ranks} in Well Rested` : ""}.`,
+    over >= .005 && `It lasts until about ${Math.round((over - further) * 100)}% into level ${c.level + 1 + further}.`,
+    at && !topped && `${about ? "Worked out from when they logged out" : "Logged out"} ${resting ? "in an inn or a city" : "outside an inn or city"}. Full in about ${hours < 48 ? plural(hours, "hour") : `${Math.round(hours / 24)} days`}.`].filter(Boolean).join("\n");
+  return { share, percent, rest, rested: by, over, tip, next: c.level > 0 ? `${percent} to level ${c.level + 1}` : percent };
+}
+const restNote = one => h("span", { class: one.rested >= .005 ? "rested" : undefined }, one.rested >= .005 && svg("moon", true), one.rest);
+/** The bar of this level, and a thin line below for each further level the rested XP reaches into. */
+const meter = one => h("div", { class: "meters", "aria-hidden": "true" },
+  h("div", { class: "meter" }, h("i", { style: { width: `${one.share * 100}%` } }),
+    one.rested >= .005 && one.share < .99 && h("i", { class: one.over >= .005 ? "rest" : "rest end", style: { width: `${Math.min(one.rested, 1 - one.share) * 100}%` } })),
+  [one.over, one.over - 1].filter(part => part >= .005).map((part, i, all) => h("div", { class: "meter thin" }, h("i", { class: i === all.length - 1 ? "rest end" : "rest", style: { width: `${Math.min(part, 1) * 100}%` } }))));
 function money(copper) {
   return `${Math.floor(copper / 10000).toLocaleString()}g ${Math.floor(copper / 100) % 100}s`;
 }

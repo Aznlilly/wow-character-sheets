@@ -196,6 +196,15 @@ fn character(c: &Character, source: &Source) -> String {
             t.end()
         })));
     }
+    if has("experience") {
+        let one = &c.experience;
+        let mut all = Table::default();
+        all.number("now", Some(one.now)).number("most", Some(one.most)).number("rested", Some(one.rested));
+        if one.resting {
+            all.raw("resting", "true");
+        }
+        t.raw("experience", &all.end());
+    }
     if has("history") {
         t.raw("history", &list(c.history.iter().map(|(day, silver)| format!("{{{day},{silver}}}"))));
     }

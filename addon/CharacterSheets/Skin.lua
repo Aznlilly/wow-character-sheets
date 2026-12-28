@@ -11,7 +11,7 @@ local COLORS = {
 	back = { 0.071, 0.075, 0.078 }, side = { 0.051, 0.055, 0.059 }, panel = { 0.102, 0.106, 0.114 },
 	raised = { 0.137, 0.145, 0.153 }, hover = { 0.184, 0.192, 0.200 }, line = { 1, 1, 1, 0.08 }, edge = { 1, 1, 1, 0.16 },
 	text = { 0.945, 0.937, 0.914 }, dim = { 0.66, 0.655, 0.63 }, faint = { 0.50, 0.495, 0.475 }, dark = { 0.08, 0.08, 0.08 },
-	gold = { 0.941, 0.780, 0.369 }, good = { 0.388, 0.816, 0.549 }, bad = { 1, 0.545, 0.482 }, warn = { 0.941, 0.690, 0.369 },
+	gold = { 0.941, 0.780, 0.369 }, good = { 0.388, 0.816, 0.549 }, rest = { 0.765, 0.647, 1 }, bad = { 1, 0.545, 0.482 }, warn = { 0.941, 0.690, 0.369 },
 }
 local skin = { colors = COLORS }
 ns.skin = skin
@@ -715,17 +715,88 @@ kinds.tree = {
 
 -- Cards next to each other are as tall as the one with the most facts, with the
 -- time at the bottom.
-local CARD_TOP, FACT, SAVED = 62, 18, 22
-local function CardHeight(line)
-	local most, saved = 0, false
-	for _, card in ipairs(line.cards) do
-		most, saved = math.max(most, #card.facts), saved or card.saved ~= nil
+-- How far a level is, in the color of the class. The rested XP after it is always the same
+-- violet, which no class has, and grows brighter towards a glowing end.
+local REST_FROM, REST_TO = { 0.427, 0.157, 0.851 }, { 0.780, 0.560, 1 }
+local function Violet(texture, from, to)
+	if texture.SetGradient and CreateColor then
+		texture:SetColorTexture(1, 1, 1)
+		texture:SetGradient("HORIZONTAL", CreateColor(from[1], from[2], from[3], 1), CreateColor(to[1], to[2], to[3], 1))
+	else
+		texture:SetColorTexture(unpack(from))
 	end
-	return CARD_TOP + (most > 0 and most * FACT + 8 or 0) + (saved and SAVED or 0)
+end
+function skin.CreateMeter(parent)
+	local meter = CreateFrame("Frame", nil, parent)
+	meter:SetHeight(6)
+	meter.track, meter.rest, meter.fill = meter:CreateTexture(nil, "BORDER"), meter:CreateTexture(nil, "ARTWORK"), meter:CreateTexture(nil, "ARTWORK")
+	meter.track:SetColorTexture(1, 1, 1, 0.1)
+	meter.track:SetAllPoints()
+	meter.glow, meter.shine, meter.tip = skin.Picture(meter, "glow", 22, "rest", "BORDER"), meter:CreateTexture(nil, "OVERLAY"), meter:CreateTexture(nil, "OVERLAY")
+	meter.glow:SetPoint("CENTER", meter.tip)
+	meter.shine:SetColorTexture(1, 1, 1, 0.28)
+	meter.shine:SetPoint("TOPLEFT", meter.rest)
+	meter.shine:SetPoint("TOPRIGHT", meter.rest)
+	meter.shine:SetHeight(1)
+	meter.tip:SetColorTexture(0.95, 0.9, 1)
+	Violet(meter.rest, REST_FROM, REST_TO)
+	-- One thin line below for each further level it reaches into.
+	meter.more = {}
+	for index = 1, 2 do
+		local more = { track = meter:CreateTexture(nil, "BORDER"), fill = meter:CreateTexture(nil, "ARTWORK") }
+		more.track:SetColorTexture(1, 1, 1, 0.1)
+		more.track:SetPoint("TOPLEFT", 0, -4 - index * 4)
+		more.track:SetPoint("TOPRIGHT", 0, -4 - index * 4)
+		more.track:SetHeight(2)
+		more.fill:SetPoint("TOPLEFT", 0, -4 - index * 4)
+		Violet(more.fill, REST_FROM, REST_TO)
+		meter.more[index] = more
+	end
+	return meter
+end
+function skin.PaintMeter(meter, color, share, rested, width, over)
+	local done, more = width * share, width * math.min(rested, 1 - share)
+	local there = more >= 4
+	meter.fill:SetColorTexture(color[1], color[2], color[3], 1)
+	for texture, piece in pairs({ [meter.fill] = { 0, there and done - 2 or done }, [meter.rest] = { done, more } }) do
+		texture:ClearAllPoints()
+		texture:SetPoint("LEFT", piece[1], 0)
+		texture:SetSize(math.max(piece[2], 1), 6)
+		texture:SetShown(piece[2] >= 1)
+	end
+	meter.rest:SetShown(there)
+	meter.shine:SetShown(there)
+	-- The light is where it ends, in whichever level that is.
+	local last, tall = there and meter.rest, 6
+	for index, more in ipairs(meter.more) do
+		local part = width * math.min((over or 0) - index + 1, 1)
+		more.track:SetShown(part >= 1)
+		more.fill:SetShown(part >= 1)
+		more.fill:SetSize(math.max(part, 1), 2)
+		if part >= 1 then
+			last, tall = more.fill, 2
+		end
+	end
+	meter.tip:SetShown(last and true or false)
+	meter.glow:SetShown(last and true or false)
+	if last then
+		meter.tip:ClearAllPoints()
+		meter.tip:SetPoint("RIGHT", last)
+		meter.tip:SetSize(2, tall)
+	end
+end
+
+local CARD_TOP, FACT, SAVED, LEVEL = 62, 18, 22, 39
+local function CardHeight(line)
+	local most, saved, level = 0, false, false
+	for _, card in ipairs(line.cards) do
+		most, saved, level = math.max(most, #card.facts), saved or card.saved ~= nil, level or card.level ~= nil
+	end
+	return CARD_TOP + (level and LEVEL or 0) + (most > 0 and most * FACT + 8 or 0) + (saved and SAVED or 0), level
 end
 
 kinds.cards = {
-	height = function(line) return CardHeight(line) + 10 end,
+	height = function(line) return (CardHeight(line)) + 10 end,
 	create = function(f) f.cards = {} end,
 	draw = function(f, line)
 		local width = (line.width - (skin.CARDS - 1) * 10) / skin.CARDS
@@ -743,15 +814,31 @@ kinds.cards = {
 			card.saved = skin.Text(card, "small", "faint")
 			card.saved:SetPoint("BOTTOMLEFT", 12, 10)
 			card.saved:SetPoint("BOTTOMRIGHT", -12, 10)
+			card.meter = skin.CreateMeter(card)
+			card.meter:SetPoint("TOPLEFT", 12, -CARD_TOP)
+			card.meter:SetPoint("TOPRIGHT", -12, -CARD_TOP)
+			card.left, card.right = skin.Text(card, "small", "text"), skin.Text(card, "small", "dim")
+			card.left:SetPoint("TOPLEFT", 12, -CARD_TOP - 17)
+			card.right:SetPoint("TOPRIGHT", -12, -CARD_TOP - 17)
 			card.facts = {}
 			card:SetScript("OnEnter", function(self) skin.Paint(self.tint, self.color, 0.22) end)
 			card:SetScript("OnLeave", function(self) skin.Paint(self.tint, self.color, 0.12) end)
 			card:SetScript("OnClick", function(self) self.click() end)
 			return card
 		end)
+		local height, leveled = CardHeight(line)
+		-- Cards next to each other keep their lines at the same height.
+		local top = CARD_TOP + (leveled and LEVEL or 0)
 		for index, content in ipairs(line.cards) do
-			local card = f.cards[index]
-			card:SetSize(width, CardHeight(line))
+			local card, level = f.cards[index], content.level
+			card:SetSize(width, height)
+			card.meter:SetShown(level ~= nil)
+			card.left:SetText(level and level.left or "")
+			card.right:SetText(level and level.right or "")
+			skin.Paint(card.right, level and level.one.rested >= 0.005 and COLORS.rest or COLORS.dim)
+			if level then
+				skin.PaintMeter(card.meter, content.color, level.share, level.rested, width - 24, level.one.over)
+			end
 			card.color, card.click = content.color, content.click
 			skin.Paint(card.tint, content.color, 0.12)
 			skin.PaintCrest(card.crest, content.crest)
@@ -761,8 +848,6 @@ kinds.cards = {
 			card.saved:SetText(content.saved or "")
 			Reuse(card.facts, #content.facts, function(at)
 				local fact = CreateFrame("Frame", nil, card)
-				fact:SetPoint("TOPLEFT", 12, -CARD_TOP - (at - 1) * FACT)
-				fact:SetPoint("TOPRIGHT", -12, -CARD_TOP - (at - 1) * FACT)
 				fact:SetHeight(FACT)
 				fact.value, fact.label = skin.Text(fact, "small", "dim"), skin.Text(fact, "small", "dim")
 				fact.value:SetPoint("RIGHT")
@@ -771,6 +856,9 @@ kinds.cards = {
 				return fact
 			end)
 			for at, info in ipairs(content.facts) do
+				card.facts[at]:ClearAllPoints()
+				card.facts[at]:SetPoint("TOPLEFT", 12, -top - (at - 1) * FACT)
+				card.facts[at]:SetPoint("TOPRIGHT", -12, -top - (at - 1) * FACT)
 				card.facts[at].label:SetText(info[1])
 				card.facts[at].value:SetText(info[2])
 				skin.Paint(card.facts[at].value, COLORS[info[3] or "text"])

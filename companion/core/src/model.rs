@@ -124,6 +124,7 @@ pub struct Character {
     /// The day `money` was seen, where the player lives. 0 when nobody said.
     #[serde(rename = "goldDay")]
     pub gold_day: i64,
+    pub experience: Experience,
     /// The parts of `PARTS` the addon hasn't seen yet. Without this, a bank nobody
     /// opened would look like an empty one.
     pub unrecorded: Vec<String>,
@@ -135,7 +136,30 @@ pub struct Character {
 }
 
 /// The parts of a character that are recorded, shared and shown on their own.
-pub const PARTS: [&str; 12] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history"];
+pub const PARTS: [&str; 13] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience"];
+
+/// How far a character is in its level, when that was recorded. All zero at the highest one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Experience {
+    pub now: i64,
+    pub most: i64,
+    pub rested: i64,
+    /// In an inn or a city, where rested XP grows four times as fast.
+    pub resting: bool,
+}
+
+impl Experience {
+    /// More rested XP than usual would tell about a Legacy talent, so it only goes with those.
+    pub fn usual(&self) -> Experience {
+        Experience { rested: self.rested.min(self.most * 3 / 2), ..self.clone() }
+    }
+
+    /// Nothing here can be more than there is.
+    pub fn new(now: i64, most: i64, rested: i64, resting: bool) -> Experience {
+        let most = most.clamp(0, 100_000_000);
+        Experience { now: now.clamp(0, most), most, rested: rested.clamp(0, most * 3), resting: resting && most > 0 }
+    }
+}
 
 /// One of a character's three class trees or three Legacy trees, with the talents that have points.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -386,6 +410,7 @@ impl Character {
             "legacy" => self.legacy.iter().all(|t| t.talents.is_empty()),
             "challenges" => self.challenges.done.is_empty() && self.challenges.points == 0,
             "history" => self.history.is_empty(),
+            "experience" => self.experience.most == 0,
             _ => self.professions.iter().all(|p| p.recipes.is_empty()),
         }
     }
@@ -473,6 +498,9 @@ impl Character {
         }
         if has("history") {
             self.history = other.history;
+        }
+        if has("experience") {
+            self.experience = other.experience;
         }
     }
 
@@ -914,6 +942,11 @@ fn character(guid: &str, name: String, v: &Value) -> Character {
             })
             .collect(),
         talents: trees(v.get("talents")),
+        experience: {
+            let one = v.get("experience");
+            let number = |key: &str| one.get(key).int().unwrap_or(0);
+            Experience::new(number("now"), number("most"), number("rested"), one.get("resting").truthy())
+        },
         reputation: v
             .get("reputation")
             .numbered()

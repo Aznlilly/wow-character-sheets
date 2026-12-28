@@ -1,8 +1,8 @@
 //! Reads a sheet this app published on a friend's computer back into characters.
 //! People can edit their sheets, so columns are found by name and anything
 //! unexpected is skipped.
-use crate::model::{is_secondary, picture_from_link, Challenge, Character, Deed, TalentTree, Milestone, Reputation, Talent, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
-use crate::share::{read_time, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, IN_USE, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, SLOTS, TAB_IDS, CHECK, FIRST_DAY, Cell, Tab};
+use crate::model::{is_secondary, picture_from_link, Challenge, Character, Deed, Experience, TalentTree, Milestone, Reputation, Talent, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
+use crate::share::{read_time, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, IN_USE, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, RESTING, SLOTS, TAB_IDS, CHECK, FIRST_DAY, Cell, Tab, XP};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -291,6 +291,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
             faction: people.text(row, "Faction"),
             guild: people.text(row, "Guild"),
             money: people.number(row, "Gold").filter(|g| g.is_finite()).map_or(0, |g| (g.clamp(0.0, MOST_NUMBER) * 10_000.0).round() as i64),
+            experience: Experience::new(people.int(row, XP[0]), people.int(row, XP[1]), people.int(row, XP[2]), people.text(row, XP[3]).as_deref() == Some(RESTING)),
             ..Default::default()
         });
     }
@@ -301,12 +302,13 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     }
     let states = table(6);
     for (part, tab, column) in
-        PARTS.iter().zip([1, 2, 2, 2, 3, 4, 7, 10, 11, 8, 9, 12]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold history"]).map(|((p, t), c)| (*p, t, c))
+        PARTS.iter().zip([1, 2, 2, 2, 3, 4, 7, 10, 11, 8, 9, 12, 0]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold history", "Experience"]).map(|((p, t), c)| (*p, t, c))
     {
         let Some(contents) = table(tab) else { continue };
         let shared = match &states {
             Some(t) => t.rows.iter().any(|r| t.text(r, column).is_some_and(|state| state != NOT_SHARED)),
             // Without that tab, a place in the item list counts once something is in it.
+            None if part == "experience" => people.has(XP[0]),
             None => tab != 2 || contents.rows.iter().any(|r| contents.text(r, "Where").as_deref() == Some(column)),
         };
         if !shared {

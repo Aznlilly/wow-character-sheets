@@ -1,7 +1,7 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.22.0"
+ns.version = "0.23.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
@@ -185,6 +185,7 @@ function handlers.PLAYER_ENTERING_WORLD()
 	leaving = false
 	ns.Queue("character", 2)
 	ns.Queue("gear", 2)
+	ns.Queue("experience", 2)
 	ns.Queue("bags", 2)
 	ns.Queue("professions", 3)
 	ns.Queue("progress", 4)
@@ -205,7 +206,14 @@ end
 
 function handlers.PLAYER_REGEN_DISABLED() ns.HoldUpdate() end
 function handlers.PLAYER_REGEN_ENABLED() ns.TellAgain() end
-function handlers.PLAYER_LEVEL_UP() ns.Queue("character", 1) end
+function handlers.PLAYER_LEVEL_UP()
+	ns.Queue("character", 1)
+	ns.Queue("experience", 1)
+end
+-- Every kill changes it, and every change goes to friends, so wait a while. Outside an
+-- inn or a city logging out takes 20 seconds, so nothing is lost. Inside it is instant.
+local function Experienced() ns.Queue("experience", IsResting() and 1 or 10) end
+handlers.PLAYER_XP_UPDATE, handlers.UPDATE_EXHAUSTION, handlers.PLAYER_UPDATE_RESTING = Experienced, Experienced, Experienced
 function handlers.PLAYER_MONEY() ns.Queue("character", 0.1) end
 function handlers.PLAYER_GUILD_UPDATE() ns.Queue("character", 1) end
 function handlers.PLAYER_EQUIPMENT_CHANGED() ns.Queue("gear") end
@@ -293,7 +301,7 @@ end
 function handlers.PLAYER_LOGOUT()
 	leaving = true
 	local char = ns.Character()
-	for _, section in ipairs({ "character", "gear", "bags", "progress", "talents", "reputation", "legacy", "challenges" }) do
+	for _, section in ipairs({ "character", "gear", "bags", "progress", "talents", "reputation", "legacy", "challenges", "experience" }) do
 		-- What still waits to be read could have changed.
 		if char and current[section] == char.guid and not pending[section] then
 			if section == "character" then

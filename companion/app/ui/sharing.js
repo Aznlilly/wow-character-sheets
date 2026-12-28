@@ -189,7 +189,8 @@ function canvasView(c) {
   // Drawn larger than its place, which cuts off the edges, as in the sheet.
   const whole = picture => { picture?.classList.add("whole"); return picture; };
   const inside = ({ content, color: ink }) => content.picture ? image(content.picture)
-    : content.figure ? whole(image(content.figure)) : content.bar !== undefined
+    : content.figure ? whole(image(content.figure)) : content.level ? [[content.level[0], color(ink)], [content.level[1], "#8b4df0"], [20 - content.level[0] - content.level[1], "#3a3d42"]].map(([count, tone]) => h("span", { style: { color: tone } }, "■".repeat(count))).concat(content.level[2] > 0 ? h("span", { style: { color: "#8b4df0", "white-space": "pre" } }, `  +${content.level[2]}%`) : [])
+    : content.bar !== undefined
     ? [h("span", {}, "■".repeat(content.bar)), h("span", { style: { color: "#3a3d42" } }, "■".repeat(20 - content.bar))]
     : content.colored ? h("span", { style: { "white-space": "pre" } }, content.colored.map(([text, ink]) => h("span", { style: { color: color(ink) } }, text))) : content.text;
   return h("div", { style: { height: `${y.at(-1) * scale}px`, overflow: "hidden", background: "#121314" } },

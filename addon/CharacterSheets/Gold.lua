@@ -167,26 +167,28 @@ function ns.GoldPage(parent, width, open)
 	for index, name in ipairs({ "Now", "Today", "7 days", "30 days", "Highest" }) do
 		local tile = CreateFrame("Frame", nil, parent)
 		local wide = (width - 32) / 5
-		tile:SetSize(wide, 66)
+		tile:SetSize(wide, 80)
 		tile:SetPoint("TOPLEFT", (index - 1) * (wide + 8), -94)
 		skin.Box(tile, "panel")
 		tile.label, tile.value, tile.sub = skin.Text(tile, "small", "dim"), skin.Text(tile, "heading"), skin.Text(tile, "small", "faint")
 		tile.label:SetText(name)
 		tile.label:SetPoint("TOPLEFT", 12, -9)
-		tile.sub:SetPoint("TOPRIGHT", -12, -9)
-		tile.value:SetPoint("TOPLEFT", 12, -31)
-		tile.value:SetPoint("TOPRIGHT", -8, -31)
+		-- On a line of its own: the game writes wider than it seems, and dates differ in length.
+		tile.sub:SetPoint("TOPLEFT", 12, -57)
+		tile.sub:SetPoint("TOPRIGHT", -8, -57)
+		tile.value:SetPoint("TOPLEFT", 12, -28)
+		tile.value:SetPoint("TOPRIGHT", -8, -28)
 		tiles[index] = tile
 	end
 
 	local panel = CreateFrame("Frame", nil, parent)
-	panel:SetPoint("TOPLEFT", 0, -168)
-	panel:SetSize(width, 262)
+	panel:SetPoint("TOPLEFT", 0, -182)
+	panel:SetSize(width, 248)
 	skin.Box(panel, "panel")
 	-- With names above it, the chart is less high.
 	local charts, names = {}, {}
 	for rows = 0, 2 do
-		charts[rows] = skin.Chart(panel, width, 256 - rows * 20 - (rows > 0 and 8 or 0))
+		charts[rows] = skin.Chart(panel, width, 242 - rows * 20 - (rows > 0 and 8 or 0))
 		charts[rows]:SetPoint("BOTTOMLEFT", 0, 4)
 	end
 	local soon = skin.Text(panel, "body", "dim")

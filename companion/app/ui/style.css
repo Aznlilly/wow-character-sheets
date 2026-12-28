@@ -95,6 +95,14 @@ main > * { max-width: 1120px; margin-inline: auto; }
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; } .tabs ~ * { flex-shrink: 0; } .tabs button { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; border: 0; border-radius: 9px; background: none; color: var(--dim); font-weight: 600; } .tabs button:hover { color: var(--text); } .tabs button[aria-selected=true] { background: var(--raised); color: var(--text); }
 @media (max-width: 1400px) { .tabs svg { display: none; } }
 @media (max-width: 1130px) { .tabrow { flex-wrap: wrap; } .tabrow .tabs { flex: 1 0 100%; } }
+/* Rested XP is always the same violet, which no class has. */
+.meter { display: flex; gap: 2px; height: 7px; border-radius: 4px; background: #ffffff1a; } .meter i { min-width: 3px; border-radius: 4px 2px 2px 4px; background: var(--class); } .meter i:last-child { border-radius: 4px; }
+.meter .rest, .meter .rest:last-child { position: relative; border-radius: 2px 4px 4px 2px; background: linear-gradient(#ffffff40, #fff0 45%), linear-gradient(90deg, #6d28d9, #c78fff); box-shadow: 0 0 10px #8b5cf66b; }
+.meters { display: grid; gap: 3px; } .meter.thin { height: 3px; } .meter.thin .rest { border-radius: 3px; }
+.meter .rest.end::after { content: ""; position: absolute; inset: 0 0 0 auto; width: 3px; border-radius: 3px; background: #f3e8ff; box-shadow: 0 0 9px 2px #c78fff; }
+.level .rested { display: inline-flex; align-items: center; gap: 5px; color: #c3a5ff; }
+.level { display: grid; gap: 7px; font-size: 13px; color: var(--dim); } .level > div:not(.meters) { display: flex; justify-content: space-between; gap: 12px; } .level b { font-weight: 550; color: var(--text); }
+.hero.leveled { flex-wrap: wrap; row-gap: 18px; } .hero > .level { flex: 1 0 100%; }
 .card .saved { margin-top: auto; font-size: 12px; color: var(--faint); }
 .stamp { color: var(--faint); font-size: 13px; }
 

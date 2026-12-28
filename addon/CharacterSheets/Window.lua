@@ -138,6 +138,7 @@ local WARNING = "Challenges and points count for your whole Battle.net account. 
 -- What can be shown and shared of a character. Those with a tab have their own place
 -- on the character's page.
 local PARTS = {
+	{ key = "experience", label = "Experience", icon = "characters", help = "How far they are in their level, and how rested" },
 	{ key = "gear", label = "Gear", help = "What they wear, with item levels", tab = true },
 	{ key = "bags", label = "Bags", help = "Everything they carry", tab = true },
 	{ key = "bank", label = "Bank", help = "Everything in the bank", tab = true },
@@ -240,6 +241,39 @@ local function Find(entries, key)
 			return entry
 		end
 	end
+end
+
+-- What the bar of a character shows, and what its tooltip says.
+local function Level(entry)
+	local one = ns.Experience(entry)
+	if not one then
+		return nil
+	end
+	local next = entry.char.level and entry.char.level > 0 and " to level " .. entry.char.level + 1 or ""
+	return { share = one.share, rested = one.rested, left = ns.Percent(one.share) .. next, right = ns.RestedText(one) or "Not rested", one = one }
+end
+
+local function Wait(seconds)
+	local hours = math.max(math.floor(seconds / 3600 + 0.5), 1)
+	return hours < 48 and hours .. (hours == 1 and " hour" or " hours") or math.floor(hours / 24 + 0.5) .. " days"
+end
+
+local function LevelTip(owner, level, entry)
+	local one = level.one
+	GameTooltip:SetOwner(owner, "ANCHOR_BOTTOM")
+	GameTooltip:SetText(level.left)
+	GameTooltip:AddDoubleLine("Experience", BreakUpLargeNumbers(one.now) .. " / " .. BreakUpLargeNumbers(one.most), 1, 1, 1, 1, 1, 1)
+	GameTooltip:AddDoubleLine("Rested XP", (one.about and "about " or "") .. BreakUpLargeNumbers(math.floor(one.rested * one.most + 0.5)), C.rest[1], C.rest[2], C.rest[3], 1, 1, 1)
+	GameTooltip:AddLine(("Kills give double XP until it is used up. It is full at %d%% of a level%s."):format(math.floor(one.cap * 100 + 0.5),
+		(one.ranks or 0) > 0 and (", with %d in Well Rested"):format(one.ranks) or ""), 1, 0.82, 0, true)
+	if one.over >= 0.005 then
+		local levels = math.floor(one.over)
+		GameTooltip:AddLine(("It lasts until about %d%% into level %d."):format(math.floor((one.over - levels) * 100 + 0.5), entry.char.level + 1 + levels), C.rest[1], C.rest[2], C.rest[3], true)
+	end
+	if one.about or one.wait and not one.full then
+		GameTooltip:AddLine(("Worked out from when they logged out %s. Full in about %s."):format(one.resting and "in an inn or a city" or "outside an inn or city", Wait(one.wait)), 0.7, 0.7, 0.7, true)
+	end
+	GameTooltip:Show()
 end
 
 local function OpenCharacter(entry, which)
@@ -858,7 +892,7 @@ function pages.characters(parent)
 				end
 				cards[index] = {
 					crest = entry.char, text = ns.FullName(entry.char), color = skin.ClassColor(entry.char), sub = About(entry.char),
-					facts = facts, saved = (entry.saved or 0) > 0 and "Saved " .. ns.Clock(entry.saved) or nil, click = function() OpenCharacter(entry) end,
+					facts = facts, level = Level(entry), saved = (entry.saved or 0) > 0 and "Saved " .. ns.Clock(entry.saved) or nil, click = function() OpenCharacter(entry) end,
 				}
 			end
 			InRows(lines, cards, skin.CARDS, "cards")
@@ -916,16 +950,40 @@ function pages.character(parent)
 	name:SetPoint("TOPRIGHT", -220, -17)
 	about:SetPoint("TOPRIGHT", -220, -52)
 	local facts = {}
-	for index, label in ipairs({ "Gold", "Item level" }) do
+	for index, label in ipairs({ "Gold", "Item level", "Experience" }) do
 		local value, under = skin.Text(hero, "heading", index == 1 and "gold" or "text"), skin.Text(hero, "small", "dim")
 		under:SetText(label)
 		facts[index] = { value = value, under = under }
 	end
 	-- The gold leads to how it came about.
+	-- The gold it has now. The small graph next to the word opens the Gold page.
+	local GRAPH = 17
 	local purse = CreateFrame("Button", nil, hero)
 	purse:SetPoint("TOPLEFT", facts[1].value, -8, 6)
-	purse:SetPoint("BOTTOMRIGHT", facts[1].under, 8, -6)
-	parent.purse = purse
+	purse:SetPoint("BOTTOMRIGHT", facts[1].under, 8 + GRAPH, -6)
+	purse.icon = skin.Picture(purse, "icon-history", 12, "dim")
+	purse.icon:SetPoint("LEFT", facts[1].under, "RIGHT", GRAPH - 12, 0)
+	purse:SetScript("OnEnter", function(self)
+		skin.Paint(self.icon, C.text)
+		GameTooltip:SetOwner(self, "ANCHOR_BOTTOMLEFT")
+		GameTooltip:SetText("Show gold over time")
+		GameTooltip:Show()
+	end)
+	purse:SetScript("OnLeave", function(self)
+		skin.Paint(self.icon, C.dim)
+		GameTooltip:Hide()
+	end)
+	parent.purse, parent.facts = purse, facts
+	-- The whole lower edge is how far the level is.
+	local meter = skin.CreateMeter(hero)
+	meter:SetPoint("BOTTOMLEFT", 93, 14)
+	meter:SetPoint("BOTTOMRIGHT", -20, 14)
+	local hover = CreateFrame("Frame", nil, hero)
+	hover:SetPoint("TOPLEFT", meter, 0, 7)
+	hover:SetPoint("BOTTOMRIGHT", meter, 0, -11)
+	hover:EnableMouse(true)
+	hover:SetScript("OnLeave", function() GameTooltip:Hide() end)
+	parent.meter, parent.hover = meter, hover
 
 	local tabs = {}
 	for _, info in ipairs(PARTS) do
@@ -1074,27 +1132,51 @@ function pages.character(parent)
 				end
 			end
 		end
+		local level = Level(entry)
+		meter:SetShown(level ~= nil)
+		hover:SetShown(level ~= nil)
+		if level then
+			skin.PaintMeter(meter, color, level.share, level.rested, MAIN - 113, level.one.over)
+			hover:SetScript("OnEnter", function(self) LevelTip(self, level, entry) end)
+		end
+		-- With a bar below, everything moves up a little.
+		local up = level and 8 or 0
+		crest:SetPoint("LEFT", 18, 0)
+		name:ClearAllPoints()
+		about:ClearAllPoints()
+		name:SetPoint("TOPLEFT", 92, up - 17)
+		about:SetPoint("TOPLEFT", 93, up - 52)
 		local right = 20
 		purse:SetShown(entry.gold ~= nil)
-		for index, value in ipairs({ entry.gold and Money(entry.gold) or false, levels > 0 and math.floor(levels / count + 0.5) or false }) do
-			local fact = facts[index]
+		for index, value in ipairs({
+			entry.gold and Money(entry.gold) or false, levels > 0 and math.floor(levels / count + 0.5) or false,
+			level and ns.Percent(level.share) or false,
+		}) do
+			local fact, beside = facts[index], 0
 			fact.value:SetShown(value and true or false)
 			fact.under:SetShown(value and true or false)
 			if value then
 				fact.value:SetText(value)
-				if index == 1 then
+				if index == 3 then
+					fact.under:SetText(level.right)
+					skin.Paint(fact.under, level.one.rested >= 0.005 and C.rest or C.dim)
+				elseif index == 1 then
 					local there = ns.GoldPoints(entry) ~= nil
 					purse:SetScript("OnClick", function() ns.OpenGold(entry) end)
 					purse:EnableMouse(there)
-					fact.under:SetText(there and "Gold over time" or "Gold")
+					purse.icon:SetShown(there)
+					fact.under:SetText("Gold")
+					beside = there and GRAPH or 0
 				end
 				fact.value:ClearAllPoints()
-				fact.value:SetPoint("TOPRIGHT", -right, -24)
+				fact.value:SetPoint("TOPRIGHT", -right, up - 24)
 				fact.under:ClearAllPoints()
-				fact.under:SetPoint("TOPRIGHT", -right, -49)
-				right = right + math.max(fact.value:GetStringWidth(), fact.under:GetStringWidth()) + 26
+				fact.under:SetPoint("TOPRIGHT", -right - beside, up - 49)
+				right = right + math.max(fact.value:GetStringWidth(), fact.under:GetStringWidth() + beside) + 26
 			end
 		end
+		name:SetPoint("TOPRIGHT", -right, up - 17)
+		about:SetPoint("TOPRIGHT", -right, up - 52)
 		if shown then
 			skin.Fill(detail, SectionLines(entry, shown), entry.key .. shown)
 		else
@@ -1759,7 +1841,7 @@ local function WhatLines(lines, choice, accounts)
 				Chosen()
 			end }
 		end
-		lines[#lines + 1] = { icon = info.key, text = info.label, sub = #tables == 1 and (switches[1].enabled and info.help or "Turn on Gold to share this too") or nil, switches = switches, last = index == #PARTS and #shared < 2 }
+		lines[#lines + 1] = { icon = info.icon or info.key, text = info.label, sub = #tables == 1 and (switches[1].enabled and info.help or "Turn on Gold to share this too") or nil, switches = switches, last = index == #PARTS and #shared < 2 }
 		if info.note then
 			for _, parts in ipairs(tables) do
 				if parts[info.key] and (not info.needs or parts[info.needs]) then

@@ -76,7 +76,7 @@ module.exports = world => {
     page.splits.buttons[1]:Click()
     check("who gained and lost", page.list.lines[2].text == "Alt Vale" and page.list.lines[3].right == "−5g 49s")
     page.list.lines[3].click(); check("leads to the character", CharacterSheetsWindow.pages.character:IsShown())
-    CharacterSheetsWindow.pages.character.purse:Click(); check("and back", page:IsShown() and page.tiles[1].value:GetText() == "9g 50s")
+    local hero = CharacterSheetsWindow.pages.character; check("the gold now is just that, with a graph to open", hero.purse.icon:IsShown() and hero.facts[1].under:GetText() == "Gold"); hero.purse:Click(); check("and back", page:IsShown() and page.tiles[1].value:GetText() == "9g 50s")
     page.who:GenerateMenu(); page.who.options["All my characters"].choose()`);
 
   // Sharing.

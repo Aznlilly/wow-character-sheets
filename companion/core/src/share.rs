@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 /// The version of the sheets this app makes: which tabs and columns they have, and
 /// how they look. `versions check` raises it when any of that changes, and existing
 /// sheets are then laid out again.
-pub const LAYOUT: u32 = 16;
+pub const LAYOUT: u32 = 17;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -52,6 +52,8 @@ pub struct Share {
     pub gold: bool,
     /// What it was at the end of each day. Only goes with the gold.
     pub history: bool,
+    /// How far each character is in its level, and its rested XP.
+    pub experience: bool,
     /// WoW accounts that share something else than the choices above: their
     /// parts, "gold" included.
     pub own: BTreeMap<String, Vec<String>>,
@@ -131,6 +133,7 @@ impl Share {
             "challenges" => self.challenges,
             "gold" => self.gold,
             "history" => self.history && self.gold,
+            "experience" => self.experience,
             _ => false,
         }
     }
@@ -234,6 +237,11 @@ pub const ALL_POINTS: &str = "Points earned by the whole account";
 pub const BY_THIS_ONE: &str = "This character";
 pub const BY_ANOTHER: &str = "Another character";
 
+/// The columns of the experience, and where someone logged out: rested XP grows faster in an inn.
+pub const XP: [&str; 4] = ["XP", "XP for the level", "Rested XP", "Logged out in"];
+pub const RESTING: &str = "An inn or city";
+const AWAY: &str = "The wild";
+
 /// For someone with two sets of talents.
 pub const IN_USE: &str = "In use";
 pub const OTHER_SET: &str = "Other set";
@@ -244,7 +252,7 @@ fn deeds(a: &crate::model::Milestone, state: &str) -> String {
 
 /// A bank is often much older than the bags. Friends' apps use these to keep the
 /// newest copy of each part.
-pub const PART_TIMES: [(&str, &str); 13] = [
+pub const PART_TIMES: [(&str, &str); 14] = [
     ("gear", "Gear recorded"),
     ("bags", "Bags recorded"),
     ("bank", "Bank recorded"),
@@ -258,6 +266,7 @@ pub const PART_TIMES: [(&str, &str); 13] = [
     ("challenges", "Challenges recorded"),
     ("gold", "Gold recorded"),
     ("history", "Gold history recorded"),
+    ("experience", "Experience recorded"),
 ];
 
 /// "2026-12-27 17:05 UTC", which people can read and friends' apps can too.
@@ -341,6 +350,18 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
             })
             .collect(),
     }];
+    if any("experience") {
+        tabs[0].header.extend(XP);
+        for (row, c) in tabs[0].rows.iter_mut().zip(&chosen) {
+            let one = if share.shares(c, "legacy") { c.experience.clone() } else { c.experience.usual() };
+            // Nothing at the highest level.
+            if share.shares(c, "experience") && one.most > 0 {
+                row.extend([number(one.now), number(one.most), number(one.rested), text(if one.resting { RESTING } else { AWAY })]);
+            } else {
+                row.extend([text(""), text(""), text(""), text("")]);
+            }
+        }
+    }
     if any("gold") {
         tabs[0].header.push("Gold");
         for (row, c) in tabs[0].rows.iter_mut().zip(&chosen) {
@@ -634,7 +655,7 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
     tabs.push(Tab {
         id: TAB_IDS[6],
         title: "What's shared",
-        header: ["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold history", "Gold", "Last recorded", SHEET_VERSION]
+        header: ["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold history", "Experience", "Gold", "Last recorded", SHEET_VERSION]
             .into_iter()
             .chain(PART_TIMES.map(|(_, title)| title))
             .collect(),

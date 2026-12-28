@@ -9,7 +9,7 @@ ns.SLOTS = {
 	{ 13, "Trinket 1" }, { 14, "Trinket 2" }, { 16, "Main hand" }, { 17, "Off hand" }, { 18, "Ranged" },
 }
 
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience" }
 
 function ns.FullName(char)
 	return char.surname and (char.name .. " " .. char.surname) or char.name or "?"
@@ -209,6 +209,62 @@ function ns.RecordedAt(entry, part)
 		at = math.min(at or math.huge, ns.PartTime(other.char, second))
 	end
 	return at
+end
+
+-- How far a character is in its level, and how much rested XP it has by now, as parts of
+-- a level. Nil at the highest level. Rested XP keeps growing while logged out, which only
+-- the game's servers see: 5% of a level every 8 hours in an inn or a city, a quarter of
+-- that elsewhere, and up to one and a half levels. So `about` says it was worked out.
+-- Each rank of the Legacy talent "Well Rested" makes both 4% more, as far as it is known.
+local REST, RESTS, WELL_RESTED = 0.05 / (8 * 3600), 0.25, 0.04
+ns.MOST_REST = 1.5
+
+local function MoreRest(entry)
+	for _, tree in ipairs(entry.parts.legacy and entry.parts.legacy.data or {}) do
+		for _, talent in ipairs(tree.talents or {}) do
+			if talent.name == "Well Rested" then
+				return 1 + WELL_RESTED * math.min(talent.rank or 0, 5), talent.rank
+			end
+		end
+	end
+	return 1
+end
+
+function ns.Experience(entry)
+	local found = entry.parts.experience
+	local most = found and found.data.most or 0
+	if most < 1 then
+		return nil
+	end
+	local rested, at = (found.data.rested or 0) / most, ns.PartTime(found.char, "experience")
+	local out = { now = found.data.now, most = most, share = math.min(found.data.now / most, 1), rested = rested, resting = found.data.resting }
+	local more, ranks = MoreRest(entry)
+	local limit, me = ns.MOST_REST * more, ns.Character()
+	out.cap, out.ranks = limit, ranks
+	if at > 0 and rested < limit and not (me and found.char == me) then
+		local pace = REST * more * (found.data.resting and 1 or RESTS)
+		out.rested = math.min(limit, rested + math.max(GetServerTime() - at, 0) * pace)
+		out.about = out.rested < limit and out.rested - rested >= 0.005
+		out.wait = (limit - out.rested) / pace
+	end
+	-- The game counts in whole points.
+	out.full = out.rested >= limit - 0.0005
+	-- What is left when this level is done, in levels of this size. The highest level needs none.
+	local left = GetMaxPlayerLevel() - 1 - (entry.char.level or 0)
+	out.over = math.max(0, math.min(out.share + out.rested - 1, left, 2))
+	return out
+end
+
+function ns.Percent(share)
+	return math.floor(share * 100 + 0.0001) .. "%"
+end
+
+-- "Rested 85%", with a ~ when it was worked out, or nil without any.
+function ns.RestedText(one)
+	if one.full then
+		return "Fully rested, " .. math.floor(one.rested * 100 + 0.5) .. "%"
+	end
+	return one.rested >= 0.005 and (one.about and "Rested ~" or "Rested ") .. math.floor(one.rested * 100 + 0.5) .. "%" or nil
 end
 
 -- "shown", "unrecorded" or "private". What is shown can still be empty.

@@ -38,7 +38,7 @@ fn sample() -> Data {
 fn everything() -> Share {
     Share {
         scope: Scope::All, gear: true, bags: true, bank: true, mail: true,
-        professions: true, recipes: true, progress: true, talents: true, reputation: true, legacy: true, challenges: true, gold: true, history: true, ..Default::default()
+        professions: true, recipes: true, progress: true, talents: true, reputation: true, legacy: true, challenges: true, gold: true, history: true, experience: true, ..Default::default()
     }
 }
 
@@ -348,7 +348,7 @@ fn a_friends_sheet_reads_back_as_published() {
     mine.tooltips.insert("enchanted".into(), vec![line("Main Hand", Some("Sword")), line("Enchanted: +3 Strength", None)]);
     mine.tooltips.insert(format!("item:{id}"), vec![line("Main Hand", Some("Sword"))]);
     let shared = friends::read("SHEET", &as_sheet(&mine, &everything())).unwrap();
-    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history"], "all but the account names");
+    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience"], "all but the account names");
     assert_eq!(shared.data.characters.len(), 4);
     assert_eq!(shared.data.tooltip(&shared.data.characters[0].gear[&16]), mine.tooltip(&mine.characters[0].gear[&16]));
     // Publishing what was read gives the same sheet again, so nothing was lost.
@@ -557,7 +557,7 @@ fn times_survive_the_sheet() {
         let sheet = as_sheet(&data, &everything());
         assert_eq!(friends::read("S", &sheet).unwrap().data.characters[0].last_seen(), at);
         if at == 1_798_391_100 {
-            assert_eq!(sheet.tabs[&71007][1][14], "2026-12-27 17:05 UTC");
+            assert_eq!(sheet.tabs[&71007][1][15], "2026-12-27 17:05 UTC");
         }
     }
     for wrong in ["", "yesterday", "2026-13-01 00:00 UTC", "2026-12-27 17:05"] {
@@ -680,7 +680,7 @@ fn each_account_can_share_something_else() {
     assert!(!serde_json::to_string(&sheet.tabs).unwrap().contains("99.0"));
     let shared = friends::read("S", &sheet).unwrap();
     let find = |name: &str| shared.data.characters.iter().find(|c| c.full_name() == name).unwrap();
-    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "gold"]);
+    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience", "gold"]);
     assert!(find(&first).private.is_empty());
     let figures = BTreeSet::new();
     let source = |sections| handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(sections), live: false, figures: &figures };
@@ -1900,7 +1900,7 @@ fn a_checksum_tells_edits_from_sorting() {
     let read = friends::read("ONE", &empty).unwrap();
     assert!(read.checked && !read.edited && read.data.characters.is_empty());
 }
-const SHEET_VERSION_AT: usize = 15;
+const SHEET_VERSION_AT: usize = 16;
 
 #[test]
 fn nonsense_in_a_sheet_stays_out_of_the_app_and_the_game() {
@@ -2077,6 +2077,50 @@ fn closing_googles_window_says_so_and_waiting_can_stop() {
     let person = std::thread::spawn({ let stop = stop.clone(); move || { std::thread::sleep(Duration::from_millis(200)); stop.store(true, std::sync::atomic::Ordering::Relaxed); } });
     assert_eq!(sign_in.wait(&stop).err().as_deref(), Some("Cancelled."));
     person.join().unwrap();
+}
+
+#[test]
+fn experience_survives_the_sheet_and_the_game_file() {
+    use sheets_core::visual::Content;
+    let data = Data::from_lua(LEGACY.replace(r#"["level"] = 60, ["scanned"] = {"#, r#"["level"] = 41, ["experience"] = { ["now"] = 6250, ["most"] = 10000, ["rested"] = 16500, ["resting"] = true }, ["scanned"] = { ["experience"] = 1798300000,"#)
+        .replace(r#"["level"] = 9 }"#, r#"["level"] = 60, ["experience"] = { ["now"] = 0, ["most"] = 0, ["rested"] = 0 }, ["scanned"] = { ["experience"] = 1798300000 } }"#).as_bytes()).unwrap();
+    let find = |data: &Data, name: &str| data.characters.iter().find(|c| c.name == name).unwrap().clone();
+    let mira = find(&data, "Mira").experience;
+    assert_eq!((mira.now, mira.most, mira.rested, mira.resting), (6250, 10_000, 16_500, true));
+    let read = |share: &Share| friends::read("S", &as_sheet(&data, share)).unwrap();
+    let all = read(&everything());
+    assert_eq!(find(&all.data, "Mira").experience, mira);
+    assert_eq!(find(&all.data, "Mira").part_seen("experience"), 1_798_300_000 / 60 * 60);
+    // The highest level has none, which is not the same as not knowing.
+    let pip = find(&all.data, "Pip");
+    assert!(pip.is_empty("experience") && pip.recorded("experience") && pip.private.is_empty());
+
+    // More rested than anyone is without the Legacy talent, so that stays out with it.
+    let apart = Share { legacy: false, ..everything() };
+    assert_eq!(find(&read(&apart).data, "Mira").experience.rested, 15_000);
+    let words = |share: &Share| format!("{:?}", drawn(&data, share)[0].spots.iter().map(|s| &s.content).collect::<Vec<_>>());
+    assert!(!format!("{:?}{:?}", tabs(&data, &apart), drawn(&data, &apart)).contains("16500") && !words(&apart).contains("165%"));
+    assert!(words(&everything()).contains("62% to level 42, \", 10723996), (\"rested 165%") && words(&apart).contains("fully rested"));
+    assert!(drawn(&data, &everything())[0].spots.iter().any(|s| s.content == Content::Level(13, 7, 127)));
+
+    // Off until it is chosen.
+    let none = Share { experience: false, ..everything() };
+    assert!(!read(&none).sections.contains(&"experience") && find(&read(&none).data, "Mira").experience.most == 0);
+    assert!(!format!("{:?}{:?}", tabs(&data, &none), drawn(&data, &none)).contains("6250") && !words(&none).contains("rested"));
+    assert!(!Share::default().experience);
+
+    // Into the game and back.
+    let figures = BTreeSet::new();
+    let write = |sections| handoff::lua(&[handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &all.data, sections, live: false, figures: &figures }], &[], &data, 1);
+    assert!(write(None).contains("experience={now=6250,most=10000,rested=16500,resting=true,}") && !write(Some(&["gear"][..])).contains("6250"));
+
+    // What someone typed into the sheet.
+    let mut sheet = as_sheet(&data, &everything());
+    let rows = sheet.tabs.get_mut(&TAB_IDS[0]).unwrap();
+    let at = rows[0].iter().position(|cell| cell == "XP").unwrap();
+    (rows[1][at], rows[1][at + 1], rows[1][at + 2]) = (serde_json::json!(1e300), serde_json::json!(500), serde_json::json!(-9));
+    let odd = friends::read("S", &sheet).unwrap().data.characters[0].experience.clone();
+    assert!(odd.now <= odd.most && (0..=1500).contains(&odd.rested));
 }
 
 /// Just characters with gold: { name, account, today, copper, history }.

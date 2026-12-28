@@ -203,7 +203,7 @@ fn sheet_content(root: &Path) -> Result<String> {
     let names: BTreeMap<String, String> = [("0", "One"), ("1", "Two")].map(|(id, name)| (id.to_string(), name.to_string())).into();
     let share = Share {
         scope: Scope::All, gear: true, bags: true, bank: true, mail: true, professions: true, recipes: true, gold: true, account_names: true,
-        progress: true, talents: true, reputation: true, legacy: true, challenges: true, history: true,
+        progress: true, talents: true, reputation: true, legacy: true, challenges: true, history: true, experience: true,
         ..Default::default()
     };
     let (tabs, canvases) = (tabs(&data, &share, &names), canvases(&data, &share, &names));

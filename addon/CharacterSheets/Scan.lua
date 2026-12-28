@@ -175,6 +175,20 @@ local function ScanContainer(bagID)
 	return bag
 end
 
+-- Where the character is in its level. At the highest one there is nothing to tell.
+function scans.experience(char)
+	local now, most, level = ns.Clean(UnitXP("player")), ns.Clean(UnitXPMax("player")), ns.Clean(UnitLevel("player"))
+	if not now or not most or not level or level < 1 then
+		return nil
+	end
+	if most < 1 or level >= GetMaxPlayerLevel() then
+		char.experience = { now = 0, most = 0, rested = 0 }
+	else
+		char.experience = { now = now, most = most, rested = math.max(ns.Clean(GetXPExhaustion()) or 0, 0), resting = IsResting() and true or nil }
+	end
+	return true
+end
+
 function scans.character(char)
 	local name, surname = UnitName("player")
 	name, surname = ns.Clean(name), ns.Clean(surname)

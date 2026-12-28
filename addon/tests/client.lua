@@ -204,7 +204,12 @@ function UnitClass() return "Mage", "MAGE", 8 end
 function UnitRace() return "Gnome", "Gnome", 7 end
 function UnitFactionGroup() return "Alliance", "Alliance" end
 function UnitSex() return 3 end
-function UnitLevel() return 22 end
+function UnitLevel() return Game.level or 22 end
+function UnitXP() return Game.xp or 6200 end
+function UnitXPMax() return Game.xpMost or 10000 end
+function GetXPExhaustion() return Game.rested end
+function IsResting() return Game.resting or false end
+function GetMaxPlayerLevel() return 60 end
 function GetMoney() return Game.money end
 function GetGuildInfo() return nil end
 function GetCurrentRegionName() return "US" end

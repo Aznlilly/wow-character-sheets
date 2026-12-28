@@ -16,7 +16,7 @@ local PIECE = 225 -- the game allows 255 bytes, and each piece carries a header
 local DENSE = 240 -- the same without base64, which makes everything a third longer
 local BATCH = 6000
 local MOST_PIECES, MOST_CHARACTERS, MOST_REQUESTS = 600, 60, 20
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "gold", "history" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "gold", "history", "experience" }
 local IS_PART = {}
 for _, part in ipairs(PARTS) do
 	IS_PART[part] = true
@@ -479,6 +479,12 @@ function PACK.reputation(found)
 	end
 	return out
 end
+-- More rested XP than usual would tell about a Legacy talent, so it only goes with those.
+function PACK.experience(found, _, usual)
+	local one = found.data
+	local rested = one.rested or 0
+	return { { one.now or 0, one.most or 0, usual and math.min(rested, math.floor((one.most or 0) * ns.MOST_REST)) or rested, one.resting and 1 or 0 } }
+end
 function PACK.history(found)
 	local out = {}
 	for index, row in ipairs(found.data) do
@@ -656,7 +662,8 @@ local function Shareable(friend)
 			for _, part in ipairs(PARTS) do
 				if part == "progress" and not Peer(friend).takesProgress or (part == "legacy" or part == "challenges") and not Peer(friend).takesLegacy
 					or (part == "talents" or part == "reputation") and not Peer(friend).takesTalents
-					or part == "history" and not Peer(friend).takesHistory then
+					or part == "history" and not Peer(friend).takesHistory
+					or part == "experience" and not Peer(friend).takesExperience then
 					-- An addon from before there were any would only keep asking what it is.
 				elseif not Has(allowed, part) then
 					private[#private + 1] = part
@@ -667,7 +674,7 @@ local function Shareable(friend)
 					elseif part == "mail" and whole and entry.parts.mail then
 						add(part, "whole", function() return PackMessages(entry.parts.mail) end)
 					elseif entry.parts[part] then
-						local short = part == "progress" and not Peer(friend).takesDeeds
+						local short = part == "progress" and not Peer(friend).takesDeeds or part == "experience" and not Has(allowed, "legacy")
 						add(part, short and "short" or "", function() return PACK[part](entry.parts[part], entry, short) end)
 					else
 						waiting[#waiting + 1] = part
@@ -1091,6 +1098,7 @@ local function SendVersion(friend)
 	peer.queue[#peer.queue + 1] = "N:legacy"
 	peer.queue[#peer.queue + 1] = "N:talents"
 	peer.queue[#peer.queue + 1] = "N:history"
+	peer.queue[#peer.queue + 1] = "N:experience"
 	Wake(0.1)
 end
 
@@ -1515,6 +1523,12 @@ function READ.reputation(char, data)
 			}
 		end
 	end
+end
+
+function READ.experience(char, data)
+	local row = Rows(data, 1)[1] or {}
+	local most = Number(row[2], 1e8)
+	char.experience = { now = Number(row[1], most), most = most, rested = Number(row[3], most * 3), resting = row[4] == 1 or nil }
 end
 
 function READ.history(char, data)
@@ -1943,7 +1957,7 @@ local function Greeted(name, kind, secret, theirSecret)
 	-- A new greeting means a new start on their side, also after a crash.
 	peer.name, peer.online = name, true
 	peer.have, peer.outline, peer.incoming, peer.queue = nil, nil, nil, {}
-	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds, peer.takesLegacy, peer.takesTalents, peer.takesHistory = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds, peer.takesLegacy, peer.takesTalents, peer.takesHistory, peer.takesExperience = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	friend.theirSecret, friend.linked, friend.last = theirSecret, true, name
 	for _, list in ipairs({ hellos, guesses }) do
 		for index = #list, 1, -1 do
@@ -2025,6 +2039,8 @@ local function Received(prefix, text, channel, sender)
 				peer.takesTalents = true
 			elseif text == "N:history" then
 				peer.takesHistory = true
+			elseif text == "N:experience" then
+				peer.takesExperience = true
 			elseif text == "P:1" then
 				if not peer.plain then
 					peer.plain = true

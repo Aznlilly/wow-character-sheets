@@ -89,6 +89,9 @@ pub enum Content {
     Figure(String),
     /// How many of `BAR` squares are filled.
     Bar(usize),
+    /// How many of `BAR` pieces of a level are done, how many more are rested, and how
+    /// much is left for the levels after it, in percent.
+    Level(usize, usize, i64),
 }
 
 /// How large a figure's picture is drawn. Blizzard's are 1600 by 1200, and out of
@@ -96,6 +99,9 @@ pub enum Content {
 pub const FIGURE: [i64; 2] = [1000, 750];
 
 pub const BAR: usize = 20;
+/// Rested XP: a violet no class has, and a lighter one for its text.
+pub const REST: u32 = 0x8B4DF0;
+const REST_TEXT: u32 = 0xC3A5FF;
 pub const BAR_REST: u32 = 0x3A3D42;
 pub const BACK: u32 = 0x121314;
 const PANEL: u32 = 0x1D1F22;
@@ -342,6 +348,24 @@ fn overview(data: &Data, share: &Share, names: &BTreeMap<String, String>, chosen
             let guild = c.guild.as_ref().map(|g| format!("  <{g}>")).unwrap_or_default();
             page.text(below, 4, 1, about(c) + &guild, 9, DIM).down = 0;
             page.text(last, 4, 1, saved(c), 8, DIM).down = 0;
+            // What it was then: a sheet can't work out how rested someone is by now.
+            let open = share.shares(c, "legacy");
+            let one = if open { c.experience.clone() } else { c.experience.usual() };
+            let ranks = c.legacy.iter().filter(|_| open).flat_map(|t| &t.talents).find(|t| t.name == "Well Rested").map_or(0, |t| t.rank.clamp(0, 5));
+            if share.shares(c, "experience") && one.most > 0 {
+                let part = |n: i64| (n as usize * BAR + one.most as usize / 2) / one.most as usize;
+                let done = part(one.now).min(BAR);
+                let percent = |n: i64| n * 100 / one.most;
+                // The highest level needs none.
+                let over = if c.level < 59 { percent(one.now + one.rested - one.most).max(0) } else { 0 };
+                let spot = page.put(last, 5, 1, 1, Content::Level(done, part(one.rested).min(BAR - done), over));
+                (spot.color, spot.size, spot.down) = (color, 9, 0);
+                let rest = if one.rested >= one.most * (150 + 6 * ranks) / 100 { format!("fully rested, {}%", percent(one.rested)) } else { format!("rested {}%", percent(one.rested)) };
+                let next = if c.level > 0 { format!(" to level {}", c.level + 1) } else { String::new() };
+                let spot = page.put(last, 6, 1, 2, Content::Colored(vec![(format!("{}%{next}, ", percent(one.now)), DIM), (rest, if one.rested * 200 >= one.most { REST_TEXT } else { DIM })]));
+                spot.size = 9;
+                (spot.across, spot.down) = (2, 0);
+            }
             if share.shares(c, "professions") {
                 let known: Vec<_> = c.professions.iter().filter(|p| p.max_rank > 0).collect();
                 let line = |some: &[&crate::model::Profession]| some.iter().map(|p| format!("{} {}", p.name, p.rank)).collect::<Vec<_>>().join(",  ");

@@ -4,7 +4,7 @@
 //! can't see anything else in the person's Drive.
 use crate::friends::{fingerprint, plain, valid_id, with_check, Sheet};
 use crate::share::{Cell, Tab, CHECK, EMPTY, FOR_THE_APP, NOT_RECORDED, NOT_SHARED, FIRST_DAY, TAB_IDS};
-use crate::visual::{Canvas, Content, Graph, BACK, BAR, BAR_REST, CANVAS_IDS, FIGURE, GRAPH_IDS};
+use crate::visual::{Canvas, Content, Graph, BACK, BAR, BAR_REST, REST, CANVAS_IDS, FIGURE, GRAPH_IDS};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::blocking::{Client, Response};
 use serde::Deserialize;
@@ -679,6 +679,15 @@ fn draw(new: Option<&String>, at: usize, canvas: &Canvas, between: char, out: &m
                     BAR.. => json!([run(0, spot.color)]),
                     some => json!([run(0, spot.color), run(some, BAR_REST)]),
                 };
+            }
+            Content::Level(done, rested, over) => {
+                let more = if *over > 0 { format!("  +{over}%") } else { String::new() };
+                cell["userEnteredValue"] = json!({"stringValue": "■".repeat(BAR) + &more});
+                let end = if *over > 0 { BAR + 1 } else { BAR };
+                let pieces = [(0, spot.color), (*done, REST), (done + rested, BAR_REST), (BAR, REST)];
+                // Two can't start at the same letter, and none after the last.
+                let runs = pieces.iter().enumerate().filter(|(at, (start, _))| *start < end && pieces.get(at + 1).is_none_or(|next| next.0 > *start));
+                cell["textFormatRuns"] = runs.map(|(_, (start, color))| json!({"startIndex": start, "format": {"foregroundColorStyle": rgb(*color)}})).collect();
             }
             // The only formulas in a sheet. Their addresses are made of numbers
             // the app checked.

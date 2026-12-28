@@ -13,6 +13,19 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+## Sheet 17 (2026-12-28)
+
+- New: experience and rested XP when they were saved, for sheets that share them, with how much is left for the next level.
+
+## Addon 0.23.0 (2026-12-28)
+
+- New: how far each character is in its level and how rested, on the cards and the character's page. Rested XP keeps growing while you are logged out, so it is worked out up to now, the Legacy talent Well Rested included. Sharing it is a choice of its own, off until you turn it on. The rested part glows violet on the bar, apart from every class color. It runs on in a thin line below when it lasts into the next level.
+- Fix: dates on the Gold page ran into the text next to them.
+- Fix: a character's page calls its gold now just "Gold". The small graph next to it opens gold over time.
+
+## App 0.25.0 (2026-12-28)
+
+- New: how far each character is in its level and how rested, on the cards and the character's page. Rested XP keeps growing while you are logged out, so it is worked out up to now, the Legacy talent Well Rested included. Sharing it is a choice of its own, off until you turn it on. The rested part glows violet on the bar, apart from every class color. It runs on in a thin line below when it lasts into the next level.
 
 ## Addon 0.22.0 (2026-12-28)
 
