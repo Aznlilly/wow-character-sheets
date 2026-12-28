@@ -58,6 +58,14 @@ impl Value {
     }
 }
 
+/// Nil in a table means that nothing is there. The game writes it for the gaps in a
+/// list, such as gear slots and bag slots with nothing in them.
+fn put(table: &mut BTreeMap<Key, Value>, key: Key, value: Value) {
+    if value != Value::Nil {
+        table.insert(key, value);
+    }
+}
+
 /// Parses a whole file into its global variables.
 pub fn parse(source: &[u8]) -> Result<BTreeMap<String, Value>, String> {
     let mut p = Parser { src: source, pos: 0 };
@@ -226,11 +234,11 @@ impl Parser<'_> {
                     self.expect(b']')?;
                     self.expect(b'=')?;
                     let value = self.value(depth + 1)?;
-                    table.insert(key, value);
+                    put(&mut table, key, value);
                 }
                 Some(_) => {
                     let value = self.value(depth + 1)?;
-                    table.insert(Key::Int(next), value);
+                    put(&mut table, Key::Int(next), value);
                     next += 1;
                 }
             }

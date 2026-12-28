@@ -226,7 +226,13 @@ const people = () => {
     const key = ident(e.src, e.c), other = newest.get(key);
     if (!other || seenAt(e.c) > seenAt(other.c)) newest.set(key, e);
   }
-  return [...newest.values()];
+  // The owner first, then friends as they were added, each with their accounts together.
+  const persons = [...new Set(sources.map(s => s.person))], own = state.accounts.map(a => a.id);
+  const place = new Map([...newest.values()].map(e => [e, [persons.indexOf(e.src.person), e.src.mine ? own.indexOf(e.c.account) : accountLabel(e.src, e.c)]]));
+  return [...newest.values()].sort((a, b) => {
+    const [p, x] = place.get(a), [q, y] = place.get(b);
+    return p - q || (x < y ? -1 : x > y ? 1 : 0);
+  });
 };
 function find(guid) {
   return everyone().find(e => e.c.guid === guid);

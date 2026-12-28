@@ -195,6 +195,29 @@ function ns.Groups(entries)
 	return groups
 end
 
+-- One entry per person: the owner first, with all of their own accounts, then every
+-- friend. A friend's accounts are only told apart when that friend shows their names,
+-- and nobody is taken for the same person because of what they share.
+function ns.People(entries)
+	local people = {}
+	for _, group in ipairs(ns.Groups(entries)) do
+		local person = people[#people]
+		if not person or person.person ~= group.person or person.mine ~= group.mine then
+			person = { person = group.person, mine = group.mine, groups = {}, entries = {} }
+			people[#people + 1] = person
+		end
+		person.groups[#person.groups + 1] = group
+		for _, entry in ipairs(group.entries) do
+			person.entries[#person.entries + 1] = entry
+		end
+		person.partial = person.partial or group.partial
+		if group.gold then
+			person.gold = (person.gold or 0) + group.gold
+		end
+	end
+	return people
+end
+
 function ns.GroupName(group)
 	if group.mine then
 		return group.account or "My characters"

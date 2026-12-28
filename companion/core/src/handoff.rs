@@ -261,3 +261,9 @@ pub fn lua(sources: &[Source], shares: &[Share], mine: &Data, at: i64) -> String
     let _ = writeln!(out, "ns.shared={{at={at},sources=all,sheets={}}}", list(shares.iter().map(|s| sheet(s, mine))));
     out
 }
+
+/// Tells the addon which version of it this app has ready, and whether the app puts
+/// it in by itself.
+pub fn newest(addon: &str, manual: bool) -> String {
+    format!("ns.shared.app={{addon={},manual={manual}}}\n", quoted(addon))
+}

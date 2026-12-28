@@ -23,11 +23,13 @@ function sidebar() {
   const count = n => n > 0 && h("span", { class: "count" }, n);
   const mine = groups(people().filter(e => e.src.mine)), others = [...Map.groupBy(people().filter(e => !e.src.mine), e => e.src.person).values()];
   const here = page.name === "character" && page.guid;
+  const who = (here, { c }) => h("button", { class: "who", "aria-current": here === c.guid && "page", onclick: () => openCharacter(c) }, crest(c),
+    h("span", { style: classStyle(c) }, h("div", { class: "name named cut" }, fullName(c)), h("div", { class: "dim cut" }, [c.level || "", c.class].filter(Boolean).join(" "))));
   const fold = (key, label, list, open) => {
     open = folded.get(key) ?? (open || list.some(e => e.c.guid === here));
     return [h("button", { class: "fold", id: `fold-${key}`, "aria-expanded": String(open), onclick: () => { folded.set(key, !open); render(); } }, svg("chevron"), h("span", { class: "cut" }, label), h("span", { class: "count" }, list.length)),
-      open && list.map(({ c }) => h("button", { class: "who", "aria-current": here === c.guid && "page", onclick: () => openCharacter(c) }, crest(c),
-        h("span", { style: classStyle(c) }, h("div", { class: "name named cut" }, fullName(c)), h("div", { class: "dim cut" }, [c.level || "", c.class].filter(Boolean).join(" ")))))];
+      open && groups(list).map((g, i, all) => [
+        all.length > 1 && g.account && h("div", { class: "under cut" }, g.account), g.people.map(e => who(here, e))])];
   };
   return [
     h("div", { class: "brand" }, "Character Sheets"),
@@ -37,7 +39,8 @@ function sidebar() {
     h("nav", {}, nav("characters", "characters", "Characters"), nav("items", "items", "Items"), nav("recipes", "recipes", "Recipes"), nav("progress", "progress", "Progress"),
       nav("sheets", "sheet", "Sheets", Object.keys(state.shareErrors).length ? alarm("A sheet couldn't be updated") : count(state.shares.length)),
       nav("friends", "friends", "Friends", state.friends.some(f => f.error) ? alarm("A friend's sheet can't be opened") : count(friends))),
-    h("div", { class: "roster" }, mine.map((g, i) => fold(`mine-${i}`, g.account || "My characters", g.people, true)),
+    h("div", { class: "roster" }, mine.length > 1 && caption("My accounts"), mine.map((g, i) => fold(`mine-${i}`, g.account || "My characters", g.people, true)),
+      others.length > 0 && caption("Friends"),
       others.map(list => fold(list[0].src.person, list[0].src.name, list, others.length < 3))),
     h("div", { class: "foot" },
       state.updates.app && h("div", { class: "nudge" }, h("span", { class: "grow" }, `Version ${state.updates.app} is ready`), button("Restart", restart, { kind: "main small", disabled: busy })),

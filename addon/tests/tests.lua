@@ -104,9 +104,11 @@ local characters, character, items, search = w.pages.characters, w.pages.charact
 local people = lines(w.roster)
 check("this account, the other account and the friend are listed", people:find("Mira Vale", 1, true) and people:find("Bank alts", 1, true)
 	and people:find("Bram Oakhollow", 1, true) and people:find("Pip Oakhollow", 1, true) and people:find('Jo "J"', 1, true))
-check("gold for each account and in all", characters:IsShown() and #characters.list.lines == 6 and characters.gold:GetText() == "9222800c"
-	and characters.list.lines[1].right == "12300c" and characters.list.lines[3].right == "9210400c")
-characters.list.lines[2].cards[1].click()
+check("gold for each account and in all", characters:IsShown() and #characters.list.lines == 8 and characters.gold:GetText() == "9222800c"
+	and characters.list.lines[2].right == "12300c" and characters.list.lines[4].right == "9210400c")
+check("own accounts come first, then friends", characters.list.lines[1].caption == "My accounts" and characters.list.lines[6].caption == "Friends"
+	and w.roster.lines[1].caption == "My accounts")
+characters.list.lines[3].cards[1].click()
 check("a card opens its character", character:IsShown() and not characters:IsShown() and character.detail.lines[1].doll[17].text == "Rough Blade")
 check("the character being played is live", character.detail.lines[1].live == true)
 character.tabs.bags:Click()
@@ -209,6 +211,30 @@ CharacterSheetsMinimapButton.scripts.OnUpdate()
 check("and can be dragged", db.settings.minimapAngle == 0)
 check("the game's options list the addon", OptionsPage == "Character Sheets")
 check("nothing from a friend's sheet runs or draws", NS.shared.sources[2].characters and w ~= nil)
+
+-- A friend's accounts are told apart only when that friend shows them.
+local function friend(...)
+	local source = { person = "Ada", characters = {}, items = {}, recipes = {} }
+	for index, account in ipairs({ ... }) do
+		source.characters["a" .. index] = { name = "Ada" .. index, level = 10 * index, account = account ~= "" and account or nil }
+	end
+	NS.shared.sources = { source, { person = "Ada Two", characters = { b = { name = "Ada1", level = 10 } }, items = {}, recipes = {} } }
+	NS.RefreshWindow()
+	local out = {}
+	for _, l in ipairs(w.roster.lines) do out[#out + 1] = l.caption or l.heading or l.text end
+	return table.concat(out, "/")
+end
+local before = NS.shared.sources
+local plain = "My characters/Mira Vale/Friends/Ada/Ada3/Ada2/Ada1/Ada Two/Ada1"
+check("one plain group without account names", friend("", "", "") == plain)
+check("no extra level for one account", friend("Main", "Main", "Main") == plain)
+check("accounts under their owner", friend("Main", "Alts", "Main") == "My characters/Mira Vale/Friends/Ada/Alts/Ada2/Main/Ada3/Ada1/Ada Two/Ada1")
+w.nav.characters:Click()
+local found = {}
+for _, l in ipairs(characters.list.lines) do found[#found + 1] = l.caption or l.heading or "cards" end
+check("the same on the page", table.concat(found, "/") == "My characters/cards/Friends/Ada/Alts/cards/Main/cards/Ada Two/cards")
+NS.shared.sources = before
+NS.RefreshWindow()
 
 -- The app also writes the account being played, to give it its name.
 local copy = { mine = true, person = "Me", account = "Main", characters = { [Game.guid] = { name = "Old copy" } }, items = {}, recipes = {} }

@@ -1160,3 +1160,36 @@ fn friends_in_the_game_have_pictures_when_they_share_gear() {
     assert!(handoff::own_figures(friend.dressed(), &known).contains(r#"ns.shared.figures={["Player-1-018A"]="us-1-394",}"#));
     assert!(handoff::own_figures(friend.dressed(), &BTreeSet::new()).contains("figures={}"));
 }
+
+#[test]
+fn a_newer_addon_is_only_a_reason_to_look() {
+    let heard = |version: &str| {
+        Data::from_lua(&format!(r#"CharacterSheetsDB = {{ ["schema"] = 1, ["characters"] = {{}}, ["update"] = {{ ["version"] = {version}, ["seenBy"] = "0.13.0" }} }}"#).as_bytes()).unwrap().heard_of
+    };
+    assert_eq!(heard(r#""0.14.0""#).as_deref(), Some("0.14.0"));
+    assert_eq!([heard(r#""https://example.com""#), heard("nil"), heard("5")], [None, None, None]);
+    assert_eq!(handoff::newest("0.14.0", false), "ns.shared.app={addon=\"0.14.0\",manual=false}\n");
+}
+
+#[test]
+fn empty_slots_are_not_items() {
+    // How the game saves someone without a helmet, amulet and shoulders.
+    let worn = r#"["gear"] = { nil, nil, nil, { ["id"] = 7146, ["count"] = 1, ["name"] = "Plain Shirt" }, [9] = { ["id"] = 7147, ["name"] = "Plain Cuffs" } },
+        ["bags"] = { { ["size"] = 4, ["slots"] = { nil, { ["id"] = 2840, ["count"] = 3, ["name"] = "Copper Bar" } } } }"#;
+    let person = format!(r#"["name"] = "Pip", ["level"] = 6, ["scanned"] = {{ ["gear"] = 1798300000 }}, {worn}"#);
+    let lua = format!(r#"CharacterSheetsDB = {{ ["schema"] = 1, ["characters"] = {{ ["Player-1-018A"] = {{ {person} }} }},
+        ["friends"] = {{ {{ ["added"] = "Pip Lark", ["parts"] = {{ "gear", "bags" }}, ["characters"] = {{ ["Player-1-018B"] = {{ {person} }} }} }} }} }}"#);
+    let mut data = Data::from_lua(lua.as_bytes()).unwrap();
+    for c in [&data.characters[0], &data.friends[0].data.characters[0]] {
+        assert_eq!(c.gear.keys().copied().collect::<Vec<_>>(), [4, 9]);
+        assert_eq!(c.bags[0].slots.keys().copied().collect::<Vec<_>>(), [2]);
+    }
+    assert!(!format!("{:?}{:?}", as_sheet(&data, &everything()).tabs, drawn(&data, &everything())).contains("Item 0"));
+    // A sheet that an older app wrote can still have them.
+    data.characters[0].gear.insert(1, Default::default());
+    data.characters[0].bags[0].slots.insert(1, Default::default());
+    let sheet = as_sheet(&data, &everything());
+    assert!(serde_json::to_string(&sheet.tabs).unwrap().contains("Item 0"));
+    let read = &friends::read("S", &sheet).unwrap().data.characters[0];
+    assert_eq!((read.gear.keys().copied().collect::<Vec<_>>(), read.bags[0].slots.len()), (vec![4, 9], 1));
+}

@@ -8,14 +8,19 @@ function charactersPage() {
   const mine = shown.filter(e => e.src.mine), rest = shown.filter(e => !e.src.mine);
   return h("div", { class: "page" }, heading("Characters"), newInSheets(),
     mine.length > 0 && totals(mine),
+    groups(mine).length > 1 && caption("My accounts"),
     groups(mine).map(g => h("section", {},
       groups(mine).length > 1 && groupHead(g.account, null, g),
       h("div", { class: "cards" }, g.people.map(card)))),
     mine.length === 0 && noCharacters(),
+    rest.length > 0 && caption("Friends"),
     [...Map.groupBy(rest, e => e.src.person).values()].map(theirs => h("section", {},
       groupHead(theirs[0].src.name, freshness(theirs[0].src.name), { gold: gold(theirs), partial: theirs.some(e => part(e.src, e.c, "gold").state === "private") }),
-      h("div", { class: "cards" }, theirs.map(card)))));
+      groups(theirs).map((g, i, all) => [
+        all.length > 1 && g.account && h("h3", { class: "under" }, g.account),
+        h("div", { class: "cards" }, g.people.map(card))]))));
 }
+const caption = text => h("div", { class: "caption" }, text);
 const noCharacters = () => empty("characters", "None of your characters yet", "Log in to the game with the addon on, then log out. Your characters show up here by themselves.",
   state.addon !== "installed" && button("Finish setting up", () => go({ name: "welcome" }), { kind: "main" }));
 const groupHead = (title, note, g) => h("div", { class: "group" }, h("h2", {}, title), note && h("span", { class: "dim small" }, note),

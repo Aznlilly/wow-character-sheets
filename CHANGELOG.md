@@ -13,6 +13,16 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+## Addon 0.14.0 (2026-12-27)
+
+- New: it tells you once in the chat when a newer version is out, never during a fight, and Settings says how to get it.
+- New: your own accounts stand together, set apart from friends. A friend's accounts are listed under that friend when they show account names.
+
+## App 0.15.0 (2026-12-27)
+
+- New: your own accounts stand together, set apart from friends. A friend's accounts are listed under that friend when they show account names.
+- New: when a friend's addon is newer than yours, the app looks for updates right after the game saves instead of waiting.
+- Fix: empty gear and bag slots no longer show up as "Item 0", for you, your friends and in sheets.
 
 ## Sheet 9 (2026-12-27)
 

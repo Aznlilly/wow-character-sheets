@@ -571,20 +571,7 @@ function pages.characters(parent)
 		if not ns.db.settings.welcomed then
 			FirstSteps(lines)
 		end
-		local groups = ns.Groups(ns.Entries())
-		for _, group in ipairs(groups) do
-			local fresh = ""
-			if group.mine then
-				total = total + (group.gold or 0)
-			end
-			do
-				local at = 0
-				for _, entry in ipairs(group.entries) do
-					at = math.max(at, entry.at or 0)
-				end
-				fresh = group.entries[1].friend and ns.IsConnected(group.entries[1].friend) and skin.Colored("Live", C.good) or at > 0 and ("Updated " .. ns.Ago(at)) or ""
-			end
-			lines[#lines + 1] = { heading = ns.GroupName(group), sub = fresh, right = group.gold and (Money(group.gold) .. (group.partial and " shared" or "")) or "" }
+		local function gather(group)
 			local cards = {}
 			for index, entry in ipairs(group.entries) do
 				local facts = {}
@@ -602,6 +589,40 @@ function pages.characters(parent)
 				}
 			end
 			InRows(lines, cards, skin.CARDS, "cards")
+		end
+		local function heading(name, group, more)
+			local at, friend = 0, group.entries[1].friend
+			for _, entry in ipairs(group.entries) do
+				at = math.max(at, entry.at or 0)
+			end
+			more.heading, more.right = name, group.gold and (Money(group.gold) .. (group.partial and " shared" or "")) or ""
+			if not more.under then
+				more.sub = friend and ns.IsConnected(friend) and skin.Colored("Live", C.good) or at > 0 and ("Updated " .. ns.Ago(at)) or ""
+			end
+			lines[#lines + 1] = more
+		end
+		local people = ns.People(ns.Entries())
+		for index, person in ipairs(people) do
+			local several = #person.groups > 1
+			if person.mine then
+				total = total + (person.gold or 0)
+				if several then
+					lines[#lines + 1] = { caption = "My accounts" }
+				end
+			elseif index == 1 or people[index - 1].mine then
+				lines[#lines + 1] = { caption = "Friends" }
+			end
+			if not person.mine then
+				heading(person.person, person, {})
+			end
+			for _, group in ipairs(person.groups) do
+				if person.mine then
+					heading(several and not group.account and "This account" or ns.GroupName(group), group, {})
+				elseif several and group.account then
+					heading(group.account, group, { small = true, under = true })
+				end
+				gather(group)
+			end
 		end
 		gold:SetText(Money(total))
 		skin.Fill(list, #lines > 0 and lines or { { empty = "characters", text = "No characters yet" } }, "characters")
@@ -791,15 +812,7 @@ local function FillWho(add)
 	add("Everyone", function() return filter.person == nil end, function()
 		filter.person, filter.mine, filter.account, filter.character = nil, nil, nil, nil
 	end)
-	local people = {}
-	for _, group in ipairs(ns.Groups(ns.Entries())) do
-		local person = people[#people]
-		if not person or person.person ~= group.person or person.mine ~= group.mine then
-			person = { person = group.person, mine = group.mine, groups = {} }
-			people[#people + 1] = person
-		end
-		person.groups[#person.groups + 1] = group
-	end
+	local people = ns.People(ns.Entries())
 	for _, person in ipairs(people) do
 		local function choose(account)
 			filter.person, filter.mine, filter.account, filter.character = person.person, person.mine, account, nil
@@ -1827,7 +1840,7 @@ local DOTS = { done = "good", todo = "warn", error = "bad" }
 
 -- Addons can't copy anything themselves, so this selects the text for Ctrl+C.
 local report
-local function ShowReport()
+function ns.ShowCopy(title, hint, copy)
 	if not report then
 		report = CreateFrame("Frame", "CharacterSheetsReport", UIParent)
 		report:SetSize(520, 440)
@@ -1836,9 +1849,8 @@ local function ShowReport()
 		report:EnableMouse(true)
 		skin.Box(report, "back")
 		skin.Box(report, "edge", "outline", "BORDER")
-		local title = skin.Text(report, "heading")
-		title:SetPoint("TOPLEFT", 18, -16)
-		title:SetText("Copy the report")
+		report.title = skin.Text(report, "heading")
+		report.title:SetPoint("TOPLEFT", 18, -16)
 		report.hint = skin.Text(report, "small", "dim")
 		report.hint:SetPoint("TOPLEFT", 18, -44)
 		report.hint:SetPoint("TOPRIGHT", -18, -44)
@@ -1872,8 +1884,9 @@ local function ShowReport()
 		local done = skin.Button(report, "Done", "main", function() report:Hide() end)
 		done:SetPoint("BOTTOMRIGHT", -14, 14)
 	end
-	report.copy = ns.Report()
-	report.hint:SetText("Press Ctrl+C, then paste it in a message to whoever helps you. It has no names in it.")
+	report.copy = copy
+	report.title:SetText(title)
+	report.hint:SetText(hint)
 	report.text:SetText(report.copy)
 	report:Show()
 	report.text:SetFocus()
@@ -1901,7 +1914,9 @@ function pages.recorded(parent)
 			{ heading = verdict[1], sub = verdict[2] },
 			{ buttons = {
 				{ text = "Check again", kind = "main", click = function() ns.RunCheck() end },
-				{ text = "Copy the report", click = ShowReport },
+				{ text = "Copy the report", click = function()
+					ns.ShowCopy("Copy the report", "Press Ctrl+C, then paste it in a message to whoever helps you. It has no names in it.", ns.Report())
+				end },
 			} },
 		}
 		local function add(from)
@@ -1943,7 +1958,19 @@ function pages.settings(parent)
 				ns.RefreshWindow()
 			end } } }
 		end
-		skin.Fill(list, {
+		local new, lines = ns.NewVersion(), {}
+		if new then
+			lines = {
+				{ heading = "Update" },
+				{ text = new == "" and "A newer version is out" or "Version " .. new .. " is out", switches = {}, last = true, sub = ns.HowToUpdate() },
+			}
+			if not ns.shared then
+				lines[#lines + 1] = { buttons = { { text = "Copy the address", click = function()
+					ns.ShowCopy("Get the new version", "Press Ctrl+C, then paste it in your browser.", ns.SITE)
+				end } } }
+			end
+		end
+		for _, line in ipairs({
 			{ heading = "Who this window shows" },
 			switch("My other WoW accounts", "The ones you share with on the Sharing page" .. (ns.shared and ", and those from the companion app" or ""), "hideAccounts", true),
 			switch("My friends", ns.shared and "From sharing in the game, and from their sheets" or "The ones you share with on the Sharing page", "hideFriends", true, true),
@@ -1961,7 +1988,10 @@ function pages.settings(parent)
 				settings.welcomed = nil
 				ns.OpenWindow("characters")
 			end } } },
-		}, "settings")
+		}) do
+			lines[#lines + 1] = line
+		end
+		skin.Fill(list, lines, "settings")
 	end
 end
 
@@ -1981,29 +2011,51 @@ local unfolded = {}
 local RefreshSidebar
 function RefreshSidebar()
 	local lines, entries, counts = {}, ns.Entries(), {}
-	local groups, theirs = ns.Groups(entries), 0
-	for _, group in ipairs(groups) do
-		theirs = theirs + (group.mine and 0 or 1)
+	local people, theirs = ns.People(entries), 0
+	for _, person in ipairs(people) do
+		theirs = theirs + (person.mine and 0 or 1)
 	end
-	for _, group in ipairs(groups) do
-		local called, open, click = ns.GroupName(group), true, nil
-		-- Many friends only fit when most of them are folded.
-		if theirs > MANY and not group.mine then
-			open = unfolded[called] == true
-			for _, entry in ipairs(group.entries) do
-				open = open or page == "character" and entry.key == selected
-			end
-			click = function()
-				unfolded[called] = not open or nil
-				RefreshSidebar()
-			end
-		end
-		lines[#lines + 1] = { heading = called, small = true, right = #group.entries, plain = true, open = open, click = click }
-		for _, entry in ipairs(open and group.entries or {}) do
+	local function list(group)
+		for _, entry in ipairs(group.entries) do
 			lines[#lines + 1] = {
 				crest = entry.char, text = ns.FullName(entry.char), color = skin.ClassColor(entry.char), sub = ((entry.char.level or 0) > 0 and (entry.char.level .. " ") or "") .. (entry.char.class or ""),
 				active = page == "character" and entry.key == selected, click = function() OpenCharacter(entry) end,
 			}
+		end
+	end
+	for index, person in ipairs(people) do
+		local several = #person.groups > 1
+		if person.mine then
+			if several then
+				lines[#lines + 1] = { caption = "My accounts" }
+			end
+			for _, group in ipairs(person.groups) do
+				lines[#lines + 1] = { heading = several and not group.account and "This account" or ns.GroupName(group), small = true, right = #group.entries, plain = true }
+				list(group)
+			end
+		else
+			if index == 1 or people[index - 1].mine then
+				lines[#lines + 1] = { caption = "Friends" }
+			end
+			local called, open, click = person.person, true, nil
+			-- Many friends only fit when most of them are folded.
+			if theirs > MANY then
+				open = unfolded[called] == true
+				for _, entry in ipairs(person.entries) do
+					open = open or page == "character" and entry.key == selected
+				end
+				click = function()
+					unfolded[called] = not open or nil
+					RefreshSidebar()
+				end
+			end
+			lines[#lines + 1] = { heading = called, small = true, right = #person.entries, plain = true, open = open, click = click }
+			for _, group in ipairs(open and person.groups or {}) do
+				if several and group.account then
+					lines[#lines + 1] = { heading = group.account, small = true, under = true, right = #group.entries, plain = true }
+				end
+				list(group)
+			end
 		end
 	end
 	skin.Fill(window.roster, lines, "roster")
@@ -2016,7 +2068,7 @@ function RefreshSidebar()
 		skin.Paint(button.label, on and C.text or C.dim)
 		skin.Paint(button.icon, on and C.text or C.dim)
 		button.count:SetText(counts[key] or "")
-		button.dot:SetShown(key == "friends" and next(ns.db.requests) ~= nil)
+		button.dot:SetShown(key == "friends" and next(ns.db.requests) ~= nil or key == "settings" and ns.NewVersion() ~= nil)
 		if button.dot:IsShown() then
 			button.count:SetText("")
 		end

@@ -90,4 +90,5 @@ client({ shared: true }).run(read(__dirname, "tests.lua"), "tests.lua");
 require("./sync.js")(world({ a: ["Mira Vale", false], b: ["Pip Oakhollow", true] }));
 require("./conflicts.js")(world);
 require("./progress.js")(world);
+require("./update.js")(world);
 require("./accounts.js")(world({ friend: ["Mira Vale", false], one: ["Pip Oakhollow", false], two: ["Bram Moss", false] }));

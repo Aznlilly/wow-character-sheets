@@ -1,4 +1,5 @@
 //! The addon's data, typed and ready for the window and the sheets.
+use crate::addon::version_number;
 use crate::luadata::{self, Key, Value};
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -21,6 +22,10 @@ pub struct Data {
     /// id, the character's, and whether it goes in.
     #[serde(skip)]
     pub sheet_adds: Vec<(String, String, bool)>,
+    /// A newer version of the addon that this one heard of from someone else's addon.
+    /// Only a claim, so it's a reason to look, never what to install.
+    #[serde(skip)]
+    pub heard_of: Option<String>,
 }
 
 /// What a friend's addon sent. Never merged into the owner's own characters, so
@@ -325,6 +330,7 @@ impl Data {
             }
         }
         data.friends = db.get("friends").numbered().map(|(_, f)| live_friend(f, &data)).collect();
+        data.heard_of = db.get("update").get("version").str().filter(|v| version_number(v).is_some());
         for (id, choices) in db.get("sheetAdds").entries() {
             for (guid, wanted) in choices.entries() {
                 if let (Key::Str(id), Key::Str(guid)) = (id, guid) {

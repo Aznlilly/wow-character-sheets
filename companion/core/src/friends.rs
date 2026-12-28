@@ -124,6 +124,11 @@ fn materials(text: &str, items: &mut Items) -> Vec<Stack> {
     found.into_iter().map(|(count, name)| Stack { id: items.id(&name), count, ..Default::default() }).collect()
 }
 
+/// Apps up to 0.14.0 took some empty slots for "Item 0", and sheets can still say so.
+fn item_of(table: &Table, row: &[Value]) -> Option<String> {
+    table.text(row, "Item").filter(|name| name != "Item 0")
+}
+
 pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     let table = |tab: usize| sheet.tabs.get(&TAB_IDS[tab]).and_then(|cells| Table::new(cells));
     let people = table(0)
@@ -212,7 +217,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
 
     if let Some(t) = table(1) {
         for row in t.rows {
-            let (Some(who), Some(slot), Some(item)) = (t.text(row, "Character"), t.text(row, "Slot"), t.text(row, "Item")) else { continue };
+            let (Some(who), Some(slot), Some(item)) = (t.text(row, "Character"), t.text(row, "Slot"), item_of(&t, row)) else { continue };
             let (Some(&who), Some((slot, _))) = (index.get(&who), SLOTS.iter().find(|(_, name)| *name == slot)) else { continue };
             let id = items.id(&item);
             let link = items.describe(id, &t, row);
@@ -222,7 +227,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
 
     if let Some(t) = table(2) {
         for row in t.rows {
-            let (Some(who), Some(place), Some(item)) = (t.text(row, "Character"), t.text(row, "Where"), t.text(row, "Item")) else { continue };
+            let (Some(who), Some(place), Some(item)) = (t.text(row, "Character"), t.text(row, "Where"), item_of(&t, row)) else { continue };
             let Some(&who) = index.get(&who) else { continue };
             let id = items.id(&item);
             let link = items.describe(id, &t, row);

@@ -248,6 +248,7 @@ end
 --   doll, live, figure           a whole character with the gear around it
 --   bar                          a skill and how far along it is
 --   buttons                      things to do
+--   caption                      sets the groups below it apart
 --   empty                        a page with nothing on it, and why
 
 skin.CELL, skin.CARDS, skin.PICKS = 42, 3, 3
@@ -255,7 +256,7 @@ local SWITCH_COLUMN = 92
 local kinds = {}
 
 local function KindOf(line)
-	for _, kind in ipairs({ "segments", "heading", "note", "switches", "columns", "picks", "cells", "cards", "pair", "doll", "bar", "buttons", "empty" }) do
+	for _, kind in ipairs({ "caption", "segments", "heading", "note", "switches", "columns", "picks", "cells", "cards", "pair", "doll", "bar", "buttons", "empty" }) do
 		if line[kind] ~= nil then
 			return kind
 		end
@@ -303,7 +304,7 @@ local function Reuse(list, count, create)
 end
 
 kinds.heading = {
-	height = function(line) return line.first and 34 or line.small and 34 or 46 end,
+	height = function(line) return line.under and 28 or line.first and 34 or line.small and 34 or 46 end,
 	create = function(f)
 		f.title, f.minor = skin.Text(f, "heading"), skin.Text(f, "bold", "dim")
 		f.right, f.sub = skin.Text(f, "body", "gold"), skin.Text(f, "small", "faint")
@@ -317,6 +318,7 @@ kinds.heading = {
 	draw = function(f, line)
 		f.title:SetText(line.small and "" or line.heading)
 		f.minor:SetText(line.small and line.heading or "")
+		skin.Paint(f.minor, line.under and COLORS.faint or COLORS.dim)
 		f.right:SetText(line.right or "")
 		skin.Paint(f.right, line.plain and COLORS.faint or COLORS.gold)
 		f.right:ClearAllPoints()
@@ -332,6 +334,17 @@ kinds.heading = {
 	end,
 }
 
+-- Sets the owner's own accounts apart from friends.
+kinds.caption = {
+	height = function(line) return line.first and 26 or 38 end,
+	create = function(f)
+		f.text, f.rule = skin.Text(f, "small", "faint"), skin.Rule(f)
+		f.text:SetPoint("BOTTOMLEFT", 2, 6)
+		f.rule:SetPoint("BOTTOMLEFT", f.text, "BOTTOMRIGHT", 10, 5)
+		f.rule:SetPoint("BOTTOMRIGHT", -8, 11)
+	end,
+	draw = function(f, line) f.text:SetText(line.caption) end,
+}
 kinds.note = {
 	-- Room for the text at the width of the narrowest list it can be in.
 	height = function(line) return 14 + 16 * math.ceil(#line.note / (line.wide and 105 or 66)) end,

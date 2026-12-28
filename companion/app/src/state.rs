@@ -104,6 +104,8 @@ struct Inner {
     friends_checked: Option<Instant>,
     /// When to write the addon's copy again. None while it's up to date.
     hand_off_at: Option<Instant>,
+    /// The addon version this app has ready, for the notice in the game.
+    newest_addon: String,
     /// Figures the armory didn't have, and when it was asked.
     no_figure: HashMap<String, Instant>,
 }
@@ -166,6 +168,7 @@ impl Inner {
             let own = live.iter().filter(|(_, f, _)| f.own).flat_map(|(_, f, _)| f.dressed());
             text += &handoff::own_figures(own, figures);
         }
+        text += &handoff::newest(&self.newest_addon, self.settings.manual_updates);
         let written = locate::write_shared(game, &text);
         // The game may be reading the file right now, so a failure is tried again.
         self.hand_off_at = written.is_err().then(|| Instant::now() + Duration::from_secs(30));
@@ -270,6 +273,9 @@ struct UpdateState {
     addon_problem: Option<String>,
     #[serde(skip)]
     next: Option<Instant>,
+    /// The last version a friend's addon mentioned. Each is a reason to look once.
+    #[serde(skip)]
+    heard_of: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -370,13 +376,14 @@ impl App {
         if let Some(newer) = downloaded.filter(|a| is_newer(&a.version, &addon.version) && a.schema <= SCHEMA) {
             addon = newer;
         }
+        let newest_addon = addon.version.clone();
         let app = App {
             folder,
             version,
             program: std::env::current_exe().ok(),
             addon: Mutex::new(Arc::new(addon)),
             updates: Mutex::default(),
-            inner: Mutex::new(Inner { settings, shared, ..Default::default() }),
+            inner: Mutex::new(Inner { settings, shared, newest_addon, ..Default::default() }),
             google: Mutex::new(Google::new(Default::default(), Box::new(SystemStore))),
         };
         if updated {
@@ -525,6 +532,7 @@ impl App {
         if hours > 0 {
             inner.settings.update_hours = Some(hours);
         }
+        inner.hand_off_at = Some(Instant::now());
         self.save(&inner)?;
         drop(inner);
         // Turned on again: look right away. A shorter wait counts from now.
@@ -593,6 +601,9 @@ impl App {
                     continue;
                 }
                 write_safely(&self.folder.join(ADDON_FILE), &text)?;
+                let mut inner = self.inner();
+                (inner.newest_addon, inner.hand_off_at) = (addon.version.clone(), Some(Instant::now()));
+                drop(inner);
                 *self.addon.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(addon);
             } else if self.inner().settings.tried_update.as_ref() != Some(&new.version) {
                 let program = self.program.as_ref().ok_or("The app couldn't find its own file.")?;
@@ -1055,6 +1066,13 @@ impl App {
                 if let Err(e) = self.save(&inner) {
                     inner.data_error = Some(e);
                 }
+            }
+            let heard = inner.by_account.values().filter_map(|d| d.heard_of.clone()).max_by_key(|v| version_number(v));
+            let newer = heard.filter(|v| is_newer(v, &inner.newest_addon));
+            drop(inner);
+            let mut state = self.updates();
+            if newer.is_some() && state.heard_of != newer {
+                (state.heard_of, state.next) = (newer, None);
             }
             changed = true;
         }

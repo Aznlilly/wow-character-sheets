@@ -1,7 +1,7 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.13.0"
+ns.version = "0.14.0"
 ns.schema = 1 -- how the saved data is laid out
 -- What brings older saved data up to date: ns.upgrades[1] turns layout 1 into 2,
 -- and so on. Whoever raises ns.schema adds a step here. The companion app reads the
@@ -152,6 +152,7 @@ local handlers = {}
 function handlers.ADDON_LOADED(name)
 	if name == ADDON then
 		InitDB()
+		ns.CheckVersion()
 		ns.CreateMinimapButton()
 		ns.RegisterOptions()
 	end
@@ -182,6 +183,7 @@ function handlers.PLAYER_ENTERING_WORLD()
 	end
 end
 
+function handlers.PLAYER_REGEN_ENABLED() ns.TellAfterFight() end
 function handlers.PLAYER_LEVEL_UP() ns.Queue("character", 1) end
 function handlers.PLAYER_MONEY() ns.Queue("character", 0.1) end
 function handlers.PLAYER_GUILD_UPDATE() ns.Queue("character", 1) end

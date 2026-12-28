@@ -971,11 +971,6 @@ local function SendVersion(friend)
 	Wake(0.1)
 end
 
-local function VersionNumber(text)
-	local major, minor, patch = text:match("^(%d+)%.(%d+)%.(%d+)$")
-	return major and #text <= 11 and tonumber(major) * 1e6 + tonumber(minor) * 1e3 + tonumber(patch) or nil
-end
-
 -- kind: "own" or "friend". Chosen by hand it stays, whatever the game says.
 function ns.SetKind(friend, kind)
 	if friend.kind == kind then
@@ -1748,6 +1743,7 @@ local function Received(prefix, text, channel, sender)
 		local friend = FindFriend(name, "")
 		if friend then
 			Peer(friend).ahead = true
+			ns.SawVersion(nil)
 			Changed()
 		end
 		return
@@ -1766,8 +1762,9 @@ local function Received(prefix, text, channel, sender)
 						ns.Greet(friend)
 					end
 				end)
-			elseif VersionNumber(text:match("^V:(.*)$") or "") then
+			elseif ns.VersionNumber(text:match("^V:(.*)$") or "") then
 				peer.version = text:sub(3)
+				ns.SawVersion(peer.version)
 				Changed()
 			elseif text == "C:1" then
 				peer.rows = true
@@ -1827,9 +1824,9 @@ function ns.FriendStatus(friend)
 	if friend.kind == "own" and not ns.IsOwn(friend) then
 		return "Connected. On the other account, choose “My other account” for " .. (MyName() or "this character") .. " too."
 	end
-	local theirs = peer.version and VersionNumber(peer.version)
-	if theirs and theirs ~= VersionNumber(ns.version) then
-		local newer = theirs > VersionNumber(ns.version)
+	local theirs = peer.version and ns.VersionNumber(peer.version)
+	if theirs and theirs ~= ns.VersionNumber(ns.version) then
+		local newer = theirs > ns.VersionNumber(ns.version)
 		return ("Connected. Their addon is %s (%s), so something new may be missing until %s is updated."):format(newer and "newer than yours" or "older than yours", peer.version, newer and "yours" or "theirs")
 	end
 	return "Connected. Changes are sent as they happen."
