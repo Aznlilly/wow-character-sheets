@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 /// The version of the sheets this app makes: which tabs and columns they have, and
 /// how they look. `versions check` raises it when any of that changes, and existing
 /// sheets are then laid out again.
-pub const LAYOUT: u32 = 13;
+pub const LAYOUT: u32 = 14;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -187,8 +187,10 @@ fn details(data: &Data, stack: &Stack) -> Cell {
 }
 
 /// Columns that only friends' apps read. They are in the sheet, but hidden.
-pub const FOR_THE_APP: [&str; 4] = ["Icon", "Picture", PLACE, SHEET_VERSION];
+pub const FOR_THE_APP: [&str; 5] = ["Icon", "Picture", PLACE, SHEET_VERSION, CHECK];
 pub const SHEET_VERSION: &str = "Sheet version";
+/// Tells friends' apps whether someone changed the sheet by hand.
+pub const CHECK: &str = "Check";
 
 /// What the "What's shared" tab says about a part. Friends' apps read these back.
 pub const SHARED: &str = "Shared";

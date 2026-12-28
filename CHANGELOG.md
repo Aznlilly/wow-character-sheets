@@ -7,9 +7,6 @@ The app, the addon and the sheets each have their own version. Write what change
 ### App
 
 
-
-
-
 ### Addon
 
 
@@ -18,7 +15,18 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+## Sheet 14 (2026-12-27)
 
+- New: a checksum in the "What's shared" tab, so friends' apps can tell when a sheet was changed by hand. Sorting and filtering don't count.
+- New: Google asks "are you sure" before someone changes one of the app's tabs by hand.
+
+## App 0.20.0 (2026-12-27)
+
+- New: "Add their sheet" on every friend who only shares in the game. Their name is filled in, and the game and the sheet stay together as one friend, also after you rename them.
+- New: the app notices when someone changed a friend's sheet by hand. Their card says so, and you keep seeing what was in it before, until your friend's app puts it right.
+- New: your own sheets that update by themselves are put right within about 15 minutes after someone changed them by hand. Tabs you made yourself are left alone.
+- Fix: merged cells, frozen rows, tables or a filter added by hand no longer stop a sheet from updating.
+- Fix: impossible numbers and times that are still to come in a friend's sheet are skipped, and how old a friend's gold is comes along again.
 
 ## Sheet 13 (2026-12-27)
 

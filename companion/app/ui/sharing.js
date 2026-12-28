@@ -268,7 +268,7 @@ function editor() {
 }
 
 // ---- friends
-let link = "", friendName = "", adding = false, findFriend = "";
+let link = "", friendName = "", adding = false, findFriend = "", sheetFor = null;
 const EVERY = [[5, "Every 5 minutes"], [15, "Every 15 minutes"], [30, "Every 30 minutes"], [60, "Every hour"], [360, "Every 6 hours"], [0, "Only when I ask"]];
 function friendsPage() {
   const names = [...new Set([...state.friends, ...state.liveFriends].map(f => f.name))].sort((a, b) => a.localeCompare(b));
@@ -276,7 +276,7 @@ function friendsPage() {
   return h("div", { class: "page" },
     heading("Friends", "See your friends' characters next to your own, and search theirs too.",
       state.friends.length > 0 && button(busy === "refresh" ? "Refreshing…" : "Refresh sheets", refreshAll, { icon: "refresh", disabled: busy || !state.signedIn }),
-      names.length > 0 && !adding && button("Add a friend", () => { adding = true; render(); document.getElementById("friend-name")?.focus(); }, { kind: "main", icon: "plus" })),
+      names.length > 0 && !adding && button("Add a friend", () => { adding = true; sheetFor = null; link = ""; render(); document.getElementById("friend-name")?.focus(); }, { kind: "main", icon: "plus" })),
     !state.signedIn && state.friends.length > 0 && h("div", { class: "note" }, svg("warn"), h("span", { class: "grow" }, "You're signed out of Google, so friends' sheets aren't being refreshed."), state.googleReady && signInButton()),
     (adding || !names.length) && addFriend(names),
     names.length > 8 && h("label", { class: "field" }, h("input", { type: "search", class: "text", id: "find-friend", value: findFriend, placeholder: `Find one of ${names.length} friends`, "aria-label": "Find a friend", oninput: e => { findFriend = e.target.value; render(); } })),
@@ -284,8 +284,29 @@ function friendsPage() {
     state.friends.length > 0 && h("div", { class: "row small dim" }, "Check friends' sheets", h("select", { id: "every", "aria-label": "How often friends' sheets are checked", onchange: e => act("every", () => invoke("set_friend_minutes", { minutes: Number(e.target.value) })) },
       EVERY.map(([minutes, text]) => h("option", { value: minutes, selected: state.friendMinutes === minutes }, text)))));
 }
+/** Adds a friend's sheet. With the name of a friend who is here already, it joins them. */
+const addSheet = typed => act("friend", async () => {
+  const wanted = typed.trim(), same = f => f.name.toLowerCase() === wanted.toLowerCase();
+  const game = wanted && state.liveFriends.find(same), known = game || (wanted && state.friends.find(same));
+  await invoke("add_friend", { link, name: known ? known.name : wanted, inGame: game ? game.added : null });
+  link = friendName = "";
+  adding = false;
+  sheetFor = null;
+}, "Added. It refreshes by itself from now on.");
+const linkField = id => h("label", { class: "field" }, h("span", {}, "Link to their sheet"), h("input", { type: "text", class: "text", id, value: link, placeholder: "Leave empty to look through your Drive", oninput: e => { link = e.target.value; } }));
+const continueButton = add => button(busy === "friend" ? "Finish in your browser…" : "Continue in Google", add, { kind: "main", disabled: busy });
+const CONFIRM = "Google asks you to confirm the sheet. The app can only open sheets you confirm.";
+/** The way a friend doesn't use yet, on their own card. */
+function otherWay(name, sheets, games) {
+  if (!games.length) return h("div", {}, svg("live"), h("div", {}, "In the game ", h("span", { class: "dim small" }, "Not yet. Click the gold card on the minimap, choose Sharing and add their character. They add yours.")));
+  if (sheets.length || !state.googleReady || games.every(f => f.own)) return false;
+  const open = sheetFor === name, show = on => () => { sheetFor = on ? name : null; link = ""; adding = false; render(); if (on) document.getElementById("their-link")?.focus(); };
+  return [h("div", {}, svg("sheet"), h("div", {}, "Google Sheet ", h("span", { class: "dim small" }, "Not yet. With one you also get updates while you're not both playing.")),
+    button(open ? "Cancel" : "Add their sheet", show(!open), { kind: open ? "quiet small" : "small", icon: open ? undefined : "plus", disabled: busy })),
+  open && h("div", { class: "their-sheet" }, h("p", { class: "dim small" }, `${name} shares a sheet from this app with your Google account and sends you the link.`),
+    state.signedIn ? [linkField("their-link"), h("div", { class: "row" }, continueButton(() => addSheet(name)), h("span", { class: "faint small grow" }, CONFIRM))] : h("div", {}, signInButton()))];
+}
 function addFriend(names) {
-  const add = () => act("friend", async () => { await invoke("add_friend", { link, name: friendName }); link = friendName = ""; adding = false; }, "Added. It refreshes by itself from now on.");
   return h("div", { class: "two" },
     h("section", { class: "panel" }, h("div", { class: "row" }, svg("live"), h("h2", {}, "Live, in the game")),
       h("p", { class: "dim" }, "Best if you play at the same time. Changes arrive within seconds, and neither of you needs Google."),
@@ -295,9 +316,8 @@ function addFriend(names) {
       !state.googleReady ? h("p", { class: "dim" }, NO_GOOGLE) : !state.signedIn ? h("div", {}, signInButton()) : [
         h("label", { class: "field" }, h("span", {}, "What do you call them?"), h("input", { type: "text", class: "text", id: "friend-name", value: friendName, maxlength: 60, list: "known", placeholder: "Any name you like", oninput: e => { friendName = e.target.value; } })),
         h("datalist", { id: "known" }, names.map(name => h("option", { value: name }))),
-        h("label", { class: "field" }, h("span", {}, "Link to their sheet"), h("input", { type: "text", class: "text", id: "friend-link", value: link, placeholder: "Leave empty to look through your Drive", oninput: e => { link = e.target.value; } })),
-        h("div", {}, button(busy === "friend" ? "Finish in your browser…" : "Continue in Google", add, { kind: "main", disabled: busy })),
-        h("p", { class: "faint small" }, "Google asks you to confirm the sheet. The app can only open sheets you confirm.")]));
+        names.length > 0 && h("p", { class: "faint small" }, "Already sharing with them? Use the same name, and both ways go together."),
+        linkField("friend-link"), h("div", {}, continueButton(() => addSheet(friendName))), h("p", { class: "faint small" }, CONFIRM)]));
 }
 function friendCard(name) {
   const sheets = state.friends.filter(f => f.name === name), games = state.liveFriends.filter(f => f.name === name), all = [...sheets, ...games];
@@ -313,8 +333,9 @@ function friendCard(name) {
     all.some(f => !f.error) && partChips(shared),
     h("div", { class: "ways" },
       games.map(f => h("div", {}, svg("live"), h("div", {}, "In the game ", h("span", { class: "dim small" }, `as ${f.added}`)), h("span", { class: "dim small" }, `Updated ${ago(f.refreshedAt)}`))),
-      sheets.map(f => h("div", {}, svg("sheet"), h("div", {}, h("span", {}, f.title || "Google Sheet"), f.newer && h("p", { class: "dim small" }, "Made with a newer version of the app. Something may be missing here until you update yours."), f.error && h("p", { class: "error small" }, f.error)),
+      sheets.map(f => h("div", {}, svg("sheet"), h("div", {}, h("span", {}, f.title || "Google Sheet"), f.newer && h("p", { class: "dim small" }, "Made with a newer version of the app. Something may be missing here until you update yours."), f.edited && !f.error && h("p", { class: "dim small" }, "Someone changed this sheet by hand, so something may be missing or wrong. It comes right by itself when your friend's app updates it."), f.error && h("p", { class: "error small" }, f.error)),
         !f.error && h("span", { class: "dim small" }, `Read ${ago(f.refreshedAt)}`),
-        button("Remove", () => act("unfriend", () => invoke("remove_friend", { id: f.id }), `Removed ${f.title || f.name}.`), { kind: "quiet small danger", disabled: busy })))),
+        button("Remove", () => act("unfriend", () => invoke("remove_friend", { id: f.id }), `Removed ${f.title || f.name}.`), { kind: "quiet small danger", disabled: busy }))),
+      otherWay(name, sheets, games)),
     games.length > 0 && h("p", { class: "faint small" }, sheets.length ? "Two ways, one friend: the newest data is shown." : "To rename or remove them, open Sharing in the game."));
 }

@@ -7,8 +7,8 @@ use sheets_core::friends::{self, Shared, Sheet};
 use sheets_core::google::{Google, Grant, OauthClient, SystemStore, SHEET_GONE};
 use sheets_core::handoff;
 use sheets_core::locate::{self, AddonState, Kept, NextStep, SavedFile};
-use sheets_core::model::{Data, LiveFriend, SCHEMA};
-use sheets_core::share::{checksum, data_for, tabs, Cell, Share, FOR_THE_APP, LAYOUT};
+use sheets_core::model::{Data, LiveFriend, SheetFriend, SCHEMA};
+use sheets_core::share::{checksum, data_for, tabs, Cell, Share, Tab, FOR_THE_APP, LAYOUT};
 use sheets_core::updates::{self, Updates};
 use sheets_core::visual::{canvases, Canvas};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -102,6 +102,9 @@ struct Inner {
     shared: HashMap<String, Shared>,
     friend_errors: HashMap<String, String>,
     friends_checked: Option<Instant>,
+    sheets_checked: Option<Instant>,
+    /// What was found in a sheet the last time it was repaired.
+    repaired: HashMap<String, String>,
     /// When to write the addon's copy again. None while it's up to date.
     hand_off_at: Option<Instant>,
     /// The addon version this app has ready, for the notice in the game.
@@ -117,6 +120,7 @@ const FIGURE_AGE: Duration = Duration::from_secs(6 * 3600);
 const NO_FIGURE: Duration = Duration::from_secs(3600);
 
 const FRIEND_MINUTES: u64 = 15;
+const CHECK_SHEETS: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,6 +129,9 @@ struct Friend {
     id: String,
     name: String,
     refreshed_at: Option<i64>,
+    /// Whom in the game it was added for, by the name they were added with there.
+    #[serde(default)]
+    in_game: Option<String>,
 }
 
 impl Inner {
@@ -199,15 +206,12 @@ impl Inner {
         // The owner's other accounts are read from their own files.
         let mine = |f: &LiveFriend| f.own && f.data.characters.iter().any(|c| self.by_account.values().any(|d| d.characters.iter().any(|m| m.guid == c.guid)));
         let known = all.filter(|(_, f)| !f.data.characters.is_empty() && !mine(f));
+        let sheets: Vec<SheetFriend> =
+            self.settings.friends.iter().map(|f| SheetFriend { name: &f.name, in_game: f.in_game.as_deref(), data: self.shared.get(&f.id).map(|s| &s.data) }).collect();
         known
             .map(|(id, friend)| {
-                let has = |name: &str| {
-                    name.eq_ignore_ascii_case(&friend.added) || friend.data.characters.iter().any(|c| c.full_name().eq_ignore_ascii_case(name))
-                };
-                let sheet = self.settings.friends.iter().find(|f| {
-                    self.shared.get(&f.id).is_some_and(|s| s.data.characters.iter().any(|c| has(&c.full_name())))
-                });
-                let name = sheet.map(|f| f.name.clone()).or_else(|| friend.label.clone()).unwrap_or_else(|| if friend.own { "My other account".into() } else { friend.added.clone() });
+                let sheet = friend.sheet_name(&sheets).map(str::to_string);
+                let name = sheet.or_else(|| friend.label.clone()).unwrap_or_else(|| if friend.own { "My other account".into() } else { friend.added.clone() });
                 (id, friend, name)
             })
             .collect()
@@ -324,6 +328,8 @@ struct LiveView {
     name: String,
     live: bool,
     added: String,
+    /// Another account of the owner's own.
+    own: bool,
     refreshed_at: Option<i64>,
     #[serde(flatten)]
     shared: Shared,
@@ -356,6 +362,13 @@ fn write_safely(path: &Path, text: &str) -> Result<(), String> {
         fs::rename(temporary, path)
     };
     write().map_err(|e| format!("Couldn't save {}: {e}", path.display()))
+}
+
+/// What a sheet would hold right now.
+fn contents(inner: &Inner, share: &Share) -> (Vec<Tab>, Vec<Canvas>) {
+    let names = inner.settings.accounts.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
+    let data = data_for(&inner.by_account, &inner.data, share);
+    (tabs(&data, share, &names), canvases(&data, share, &names))
 }
 
 fn friend_file(folder: &Path, id: &str) -> PathBuf {
@@ -483,8 +496,9 @@ impl App {
                     name,
                     live: true,
                     added: f.added.clone(),
+                    own: f.own,
                     refreshed_at: f.at,
-                    shared: Shared { title: String::new(), data: f.data.clone(), sections: f.sections.clone(), newer: false },
+                    shared: Shared { title: String::new(), data: f.data.clone(), sections: f.sections.clone(), ..Default::default() },
                 })
                 .collect(),
             friend_minutes: inner.settings.friend_minutes.unwrap_or(FRIEND_MINUTES),
@@ -842,9 +856,7 @@ impl App {
             if inner.data.characters.is_empty() {
                 return Err("There is no character data to publish yet.".into());
             }
-            let names = inner.settings.accounts.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
-            let data = data_for(&inner.by_account, &inner.data, &share);
-            let content = (tabs(&data, &share, &names), canvases(&data, &share, &names));
+            let content = contents(&inner, &share);
             (share, content)
         };
         let sum = checksum(&content.0, &content.1);
@@ -886,7 +898,8 @@ impl App {
 
     /// Adds the sheets a person chose in Google's file window.
     /// `name` is what the person calls this friend. When empty, the sheet's name is used.
-    pub fn add_friends(&self, client: &OauthClient, grant: &Grant, name: &str) -> Result<(), String> {
+    /// `in_game` is whom in the game it is for, by the name they were added with there.
+    pub fn add_friends(&self, client: &OauthClient, grant: &Grant, name: &str, in_game: Option<&str>) -> Result<(), String> {
         let own: Vec<String> = self.inner().settings.shares.iter().filter_map(|s| s.sheet_id.clone()).collect();
         self.google().complete_pick(client, grant, &own)?;
         if grant.picked.is_empty() {
@@ -898,17 +911,25 @@ impl App {
                 problems.push("That's one of your own sheets. Its characters are already here.".to_string());
             } else if let Err(e) = self.refresh_friend(client, id, true) {
                 problems.push(e);
-            } else if !name.is_empty() {
-                self.rename_friend(id, name)?;
+            } else {
+                if let Some(added) = in_game {
+                    self.inner().settings.friends.iter_mut().filter(|f| f.id == *id).for_each(|f| f.in_game = Some(added.to_string()));
+                }
+                if !name.is_empty() {
+                    self.rename_friend(id, name)?;
+                }
             }
         }
         if problems.is_empty() { Ok(()) } else { Err(problems.join(" ")) }
     }
 
     fn refresh_friend(&self, client: &OauthClient, id: &str, add: bool) -> Result<(), String> {
-        let result = self.google().read(client, id).and_then(|sheet| Ok((friends::read(id, &sheet)?, sheet)));
+        let result = self.google().read(client, id).map(|sheet| (friends::read(id, &sheet), sheet));
         let mut inner = self.inner();
         let known = inner.settings.friends.iter().position(|f| f.id == id);
+        // What was read before their sheet was changed by hand is worth more than what's
+        // there now. Their app puts it right with its next update.
+        let result = result.and_then(|(read, sheet)| Ok((friends::worth_keeping(inner.shared.get(id), read)?, sheet)));
         let (shared, sheet) = match result {
             Ok(read) => read,
             Err(e) => {
@@ -922,7 +943,7 @@ impl App {
         let at = match known {
             Some(at) => at,
             None if add => {
-                inner.settings.friends.push(Friend { id: id.to_string(), name: sheet.title.clone(), refreshed_at: None });
+                inner.settings.friends.push(Friend { id: id.to_string(), name: sheet.title.clone(), refreshed_at: None, in_game: None });
                 inner.settings.friends.len() - 1
             }
             // Removed while it was being read.
@@ -949,6 +970,43 @@ impl App {
             1 => Err("Couldn't refresh one sheet. The reason is next to it.".into()),
             n => Err(format!("Couldn't refresh {n} sheets. The reasons are next to them.")),
         }
+    }
+
+    /// Looks whether someone changed one of the person's own sheets by hand, and writes it
+    /// again if so. Goes by the clock alone: a repair right after playing would tell
+    /// friends that someone played, maybe on an account that isn't in the sheet.
+    /// Returns true when it did something.
+    pub fn repair_sheets_when_due(&self) -> bool {
+        let shares: Vec<Share> = {
+            let mut inner = self.inner();
+            if inner.sheets_checked.is_some_and(|at| at.elapsed() < CHECK_SHEETS) {
+                return false;
+            }
+            inner.sheets_checked = Some(Instant::now());
+            // The others wait for the person anyway, or are about to be written.
+            inner.settings.shares.iter().filter(|s| s.auto && !s.stale && s.layout == Some(LAYOUT)).cloned().collect()
+        };
+        if shares.is_empty() || sheets_core::google::TokenStore::load(&SystemStore).is_none() {
+            return false;
+        }
+        let Some(client) = self.client() else { return false };
+        let mut repaired = false;
+        for share in shares {
+            let Some(sheet) = &share.sheet_id else { continue };
+            let (tabs, canvases) = contents(&self.inner(), &share);
+            // Only what was written last can be compared. Something newer gets written anyway.
+            if share.published_sum.as_ref() != Some(&checksum(&tabs, &canvases)) {
+                continue;
+            }
+            let Ok(Some(found)) = self.google().changed(&client, sheet, &tabs, &canvases) else { continue };
+            // Still the same after a repair: then it isn't from someone's hand, and writing
+            // it over and over helps nobody.
+            if self.inner().repaired.insert(share.id.clone(), found.clone()) == Some(found) {
+                continue;
+            }
+            repaired |= self.publish_if(&share.id, true).is_ok();
+        }
+        repaired
     }
 
     /// Returns true when friends' sheets were read again because it was time.

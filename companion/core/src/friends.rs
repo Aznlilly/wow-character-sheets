@@ -2,9 +2,10 @@
 //! People can edit their sheets, so columns are found by name and anything
 //! unexpected is skipped.
 use crate::model::{is_secondary, picture_from_link, Challenge, Character, Deed, TalentTree, Milestone, Reputation, Talent, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
-use crate::share::{read_time, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, IN_USE, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, SLOTS, TAB_IDS};
+use crate::share::{read_time, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, IN_USE, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, SLOTS, TAB_IDS, CHECK, Cell, Tab};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 
 /// The cells of a published sheet, by tab id.
@@ -23,6 +24,126 @@ pub struct Shared {
     pub sections: Vec<&'static str>,
     /// Made by a newer app: what this one knows is shown, the rest is left out.
     pub newer: bool,
+    /// Someone changed it by hand since the friend's app wrote it.
+    pub edited: bool,
+    /// It says what its contents should add up to. Sheets before version 14 don't.
+    #[serde(skip)]
+    pub checked: bool,
+}
+
+/// The first sheet version with a checksum.
+const FIRST_CHECKED: i64 = 14;
+/// The way the checksum is worked out. An app that doesn't know a way leaves it alone.
+const CHECK_WAY: &str = "1-";
+/// Far more than anyone has. What comes after is left out.
+const MOST_CHARACTERS: usize = 500;
+const MOST_TEXT: usize = 5_000;
+const MOST_NAME: usize = 60;
+const MOST_NUMBER: f64 = 2_000_000_000.0;
+/// Clocks can be a little off. A time later than this would win over every newer copy.
+const AHEAD: i64 = 600;
+
+/// What a cell holds, the same before Google has it and after. Google leaves out a
+/// quote at the start and can give numbers back a little rounded.
+pub(crate) fn plain(cell: &Value) -> String {
+    match cell {
+        Value::String(s) => s.trim_start_matches('\'').split_whitespace().collect::<Vec<_>>().join(" "),
+        Value::Number(n) => format!("{:.4}", n.as_f64().unwrap_or_default()),
+        Value::Bool(b) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// A checksum of everything in the tabs the app reads. The order of rows and columns
+/// doesn't count, so a sorted list is still the same. The sheet's id is part of it, so
+/// two sheets never show the same one.
+pub fn fingerprint(sheet_id: &str, sheet: &Sheet) -> String {
+    let mut sum = Sha256::new();
+    sum.update(sheet_id);
+    for (tab, cells) in &sheet.tabs {
+        let Some((header, rows)) = cells.split_first() else { continue };
+        let mut columns: Vec<(String, usize)> = header.iter().enumerate().map(|(i, name)| (plain(name), i)).filter(|(name, _)| !name.is_empty() && name != CHECK).collect();
+        columns.sort();
+        let line = |row: &Vec<Value>| columns.iter().map(|(_, i)| row.get(*i).map(plain).unwrap_or_default()).collect::<Vec<_>>();
+        let mut lines: Vec<String> = rows.iter().map(line).filter(|l| l.iter().any(|c| !c.is_empty())).map(|l| l.join("\u{1f}")).collect();
+        lines.sort();
+        sum.update(format!("\u{1d}{tab}\u{1e}"));
+        sum.update(columns.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>().join("\u{1f}"));
+        for line in lines {
+            sum.update("\u{1e}");
+            sum.update(line);
+        }
+    }
+    let sum: String = sum.finalize().iter().take(12).map(|b| format!("{b:02x}")).collect();
+    format!("{CHECK_WAY}{sum}")
+}
+
+/// The tabs with their checksum in them, as they go into that sheet.
+pub fn with_check(sheet_id: &str, tabs: &[Tab]) -> Vec<Tab> {
+    let values = |t: &Tab| {
+        let row = |r: &Vec<Cell>| r.iter().map(|c| match c {
+            Cell::Text(s) | Cell::Item(s, _) => json!(s),
+            Cell::Number(n) => json!(n),
+        }).collect();
+        std::iter::once(t.header.iter().map(|h| json!(h)).collect()).chain(t.rows.iter().map(row)).collect()
+    };
+    let sheet = Sheet { title: String::new(), tabs: tabs.iter().map(|t| (t.id, values(t))).collect() };
+    let check = fingerprint(sheet_id, &sheet);
+    let mut tabs = tabs.to_vec();
+    for t in tabs.iter_mut().filter(|t| t.id == TAB_IDS[6]) {
+        if t.rows.is_empty() {
+            // A sheet without characters has one too, or it would look like someone emptied it.
+            t.rows.push(vec![Cell::Text(String::new()); t.header.len()]);
+        }
+        t.header.push(CHECK);
+        t.rows.iter_mut().for_each(|r| r.push(Cell::Text(check.clone())));
+    }
+    tabs
+}
+
+/// Whether the sheet has a checksum, and whether its contents no longer match it.
+fn check(sheet_id: &str, sheet: &Sheet) -> (bool, bool) {
+    let Some(t) = sheet.tabs.get(&TAB_IDS[6]).and_then(|cells| Table::new(cells)) else { return (false, false) };
+    let found: Vec<String> = t.rows.iter().filter_map(|r| t.text(r, CHECK)).collect();
+    if found.is_empty() {
+        return (false, t.rows.iter().any(|r| t.int(r, SHEET_VERSION) >= FIRST_CHECKED));
+    }
+    if found.iter().any(|sum| !sum.starts_with(CHECK_WAY)) {
+        // Newer than this app, or typed over: a sheet of this version uses the way above.
+        return (true, t.rows.iter().any(|r| t.int(r, SHEET_VERSION) == i64::from(LAYOUT)));
+    }
+    let right = fingerprint(sheet_id, sheet);
+    (true, found.iter().any(|sum| *sum != right))
+}
+
+const EDITED: &str = "Someone changed this sheet by hand, so you see what was in it before. It comes right by itself when your friend's app updates it.";
+
+/// What to show after reading a sheet again: an edited one doesn't replace a good copy.
+pub fn worth_keeping(before: Option<&Shared>, now: Result<Shared, String>) -> Result<Shared, String> {
+    let good = before.filter(|b| !b.edited);
+    match (now, good) {
+        // The checksum is gone, or the tab that shows whose sheet it is.
+        (Ok(now), Some(before)) if now.edited || (before.checked && !now.checked) => Err(EDITED.into()),
+        (Err(_), Some(_)) => Err(EDITED.into()),
+        (now, _) => now,
+    }
+}
+
+/// Sheets hold whatever someone typed: this is a number the app and the game can use.
+fn whole(n: f64) -> i64 {
+    if n.is_finite() { n.clamp(-MOST_NUMBER, MOST_NUMBER) as i64 } else { 0 }
+}
+
+/// The numbers of the game that go with a row, or nothing when they can't be right.
+fn numbers(text: Option<String>) -> Vec<i64> {
+    let known: Option<Vec<i64>> = text.unwrap_or_default().split(' ').map(|n| n.parse().ok().filter(|n: &i64| n.abs() <= MOST_NUMBER as i64)).collect();
+    known.unwrap_or_default()
+}
+
+/// None for a time that is still to come.
+fn past(text: Option<String>) -> Option<i64> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(i64::MAX - AHEAD, |t| t.as_secs() as i64);
+    read_time(&text?).filter(|at| *at <= now + AHEAD)
 }
 
 /// Google file ids. Anything else must not end up in a path or an address.
@@ -56,7 +177,9 @@ impl<'a> Table<'a> {
     }
     fn text(&self, row: &[Value], column: &str) -> Option<String> {
         let text = match row.get(*self.columns.get(column)?)? {
-            Value::String(s) => s.trim().to_string(),
+            // What Google shows for a formula that went wrong, like "#REF!".
+            Value::String(s) if s.starts_with('#') && s.ends_with(['!', '?', 'A']) && !s.contains(' ') => return None,
+            Value::String(s) => s.trim().chars().take(MOST_TEXT).collect::<String>(),
             Value::Number(n) => n.to_string(),
             _ => return None,
         };
@@ -70,7 +193,11 @@ impl<'a> Table<'a> {
         }
     }
     fn int(&self, row: &[Value], column: &str) -> i64 {
-        self.number(row, column).map_or(0, |n| n as i64)
+        self.number(row, column).map_or(0, |n| whole(n).max(0))
+    }
+    /// A picture's number in the game.
+    fn icon(&self, row: &[Value]) -> Option<i64> {
+        Some(self.int(row, "Icon")).filter(|n| *n > 0)
     }
 }
 
@@ -95,10 +222,10 @@ impl Items {
         if let Some(q) = table.text(row, "Quality").and_then(|q| QUALITIES.iter().position(|known| *known == q)) {
             item.quality = Some(q as i64);
         }
-        item.item_level = item.item_level.or(table.number(row, "Item level").map(|n| n as i64));
+        item.item_level = item.item_level.or(table.number(row, "Item level").map(|n| whole(n).max(0)));
         item.kind = item.kind.take().or(table.text(row, "Type"));
         item.sub_kind = item.sub_kind.take().or(table.text(row, "Kind"));
-        item.icon = item.icon.or(table.number(row, "Icon").map(|n| n as i64));
+        item.icon = item.icon.or(table.icon(row));
         let details = table.text(row, "Details")?;
         let lines = details.split(LINE_BREAK).map(|l| match l.split_once("  ") {
             Some((left, right)) => Line { left: left.into(), right: Some(right.into()), ..Default::default() },
@@ -114,7 +241,7 @@ impl Items {
 fn materials(text: &str, items: &mut Items) -> Vec<Stack> {
     let mut found: Vec<(i64, String)> = Vec::new();
     for part in text.split(", ") {
-        let counted = part.split_once(" × ").and_then(|(n, name)| Some((n.trim().parse().ok()?, name.to_string())));
+        let counted = part.split_once(" × ").and_then(|(n, name)| Some((n.trim().parse().ok().map(|n: f64| whole(n).max(1))?, name.to_string())));
         match (counted, found.last_mut()) {
             (Some(material), _) => found.push(material),
             (None, Some((_, name))) => *name = format!("{name}, {part}"),
@@ -139,7 +266,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     let mut index: HashMap<String, usize> = HashMap::new();
     for row in people.rows {
         let Some(full) = people.text(row, "Character") else { continue };
-        if index.contains_key(&full) {
+        if index.contains_key(&full) || full.chars().count() > MOST_NAME || characters.len() == MOST_CHARACTERS {
             continue;
         }
         let (name, surname) = match full.split_once(' ') {
@@ -155,13 +282,13 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
             account: people.text(row, "Account").unwrap_or_default(),
             name,
             surname,
-            level: people.int(row, "Level"),
+            level: Some(people.int(row, "Level")).filter(|n| *n <= 100).unwrap_or(0),
             class_file: class.as_ref().map(|c| c.to_uppercase().replace(' ', "")),
             class,
             race: people.text(row, "Race"),
             faction: people.text(row, "Faction"),
             guild: people.text(row, "Guild"),
-            money: people.number(row, "Gold").map_or(0, |g| (g * 10_000.0).round() as i64),
+            money: people.number(row, "Gold").filter(|g| g.is_finite()).map_or(0, |g| (g.clamp(0.0, MOST_NUMBER) * 10_000.0).round() as i64),
             ..Default::default()
         });
     }
@@ -197,14 +324,14 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     }
     if let Some(t) = &states {
         for row in t.rows {
-            let at = t.text(row, "Last recorded").and_then(|time| read_time(&time));
+            let at = past(t.text(row, "Last recorded"));
             if let (Some(who), Some(at)) = (t.text(row, "Character").and_then(|who| index.get(&who).copied()), at) {
                 characters[who].scanned.insert("sheet".into(), at);
             }
             // Sheets before version 10 only have the one time.
             if let Some(&who) = t.text(row, "Character").and_then(|who| index.get(&who)) {
                 for (part, title) in PART_TIMES {
-                    if let Some(at) = t.text(row, title).and_then(|time| read_time(&time)) {
+                    if let Some(at) = past(t.text(row, title)) {
                         characters[who].scanned.insert(part.into(), at);
                     }
                 }
@@ -293,10 +420,10 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
                 step: t.int(row, "Done"),
                 steps: t.int(row, "Out of"),
                 note: t.text(row, "Next"),
-                icon: t.number(row, "Icon").map(|n| n as i64),
+                icon: t.icon(row),
                 one: t.text(row, "Who needs it").as_deref() == Some(ONE_NEEDS_IT),
                 bank: false,
-                week: t.number(row, "Done this week").map(|n| n as i64),
+                week: t.number(row, "Done this week").map(|n| whole(n).max(0)),
                 reset: t.text(row, "Week ends").and_then(|time| read_time(&time)),
                 parts: DEEDS
                     .iter()
@@ -313,7 +440,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
         for row in t.rows {
             let (Some(who), Some(tree), Some(name)) = (t.text(row, "Character"), t.text(row, "Tree"), t.text(row, "Talent")) else { continue };
             let Some(&who) = index.get(&who) else { continue };
-            let place: Vec<i64> = t.text(row, PLACE).unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
+            let place: Vec<i64> = numbers(t.text(row, PLACE));
             let [id, talent, x, y, set, picture] = place[..] else { continue };
             let trees = &mut characters[who].talents;
             let at = trees.iter().position(|one| (one.id, one.set) == (id, set)).unwrap_or_else(|| {
@@ -321,7 +448,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
                 trees.push(TalentTree { id, name: tree, set, active, icon: Some(picture).filter(|n| *n > 0), spent: t.int(row, "Points in tree"), ..Default::default() });
                 trees.len() - 1
             });
-            let icon = t.number(row, "Icon").map(|n| n as i64);
+            let icon = t.icon(row);
             trees[at].talents.push(Talent { id: talent, name, icon, rank: t.int(row, "Points"), max: t.int(row, "Maximum"), x, y, about: t.text(row, "Details") });
         }
     }
@@ -330,10 +457,10 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
         for row in t.rows {
             let (Some(who), Some(name)) = (t.text(row, "Character"), t.text(row, "Faction")) else { continue };
             let Some(&who) = index.get(&who) else { continue };
-            let place: Vec<i64> = t.text(row, PLACE).unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
+            let place: Vec<i64> = numbers(t.text(row, PLACE));
             let [id, standing] = place[..] else { continue };
             let (group, label) = (t.text(row, "Kind").unwrap_or_default(), t.text(row, "Standing").unwrap_or_default());
-            characters[who].reputation.push(Reputation { id, name, group, standing, label, value: t.int(row, "Reputation"), most: t.int(row, "Out of") });
+            characters[who].reputation.push(Reputation { id, name, group, standing, label, value: t.number(row, "Reputation").map_or(0, whole), most: t.int(row, "Out of") });
         }
     }
 
@@ -341,14 +468,14 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
         for row in t.rows {
             let (Some(who), Some(tree), Some(name)) = (t.text(row, "Character"), t.text(row, "Tree"), t.text(row, "Talent")) else { continue };
             let Some(&who) = index.get(&who) else { continue };
-            let place: Vec<i64> = t.text(row, PLACE).unwrap_or_default().split(' ').filter_map(|n| n.parse().ok()).collect();
+            let place: Vec<i64> = numbers(t.text(row, PLACE));
             let [id, talent, x, y] = place[..] else { continue };
             let trees = &mut characters[who].legacy;
             let at = trees.iter().position(|one| one.id == id).unwrap_or_else(|| {
                 trees.push(TalentTree { id, name: tree, spent: t.int(row, "Points in tree"), ..Default::default() });
                 trees.len() - 1
             });
-            let icon = t.number(row, "Icon").map(|n| n as i64);
+            let icon = t.icon(row);
             trees[at].talents.push(Talent { id: talent, name, icon, rank: t.int(row, "Points"), max: t.int(row, "Maximum"), x, y, about: t.text(row, "Details") });
         }
     }
@@ -360,11 +487,11 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
             let all = &mut characters[who].challenges;
             let (points, about) = (t.int(row, "Points"), t.text(row, "Details"));
             if name == ALL_POINTS {
-                (all.points, all.most) = (points, about.and_then(|text| text.rsplit(' ').next()?.parse().ok()));
+                (all.points, all.most) = (points, about.and_then(|text| text.rsplit(' ').next()?.parse().ok().map(whole)));
                 continue;
             }
             let mine = t.text(row, "Finished by").as_deref() == Some(BY_THIS_ONE);
-            let icon = t.number(row, "Icon").map(|n| n as i64);
+            let icon = t.icon(row);
             // Below zero, so it's never taken for one of the game's own numbers.
             all.done.push(Challenge { id: -1 - order as i64, name, category: t.text(row, "Kind").unwrap_or_default(), points, icon, about, order: order as i64, mine });
         }
@@ -395,5 +522,6 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     // Only the known names move, because the sheet has them in order already and
     // may be in another language.
     characters.iter_mut().for_each(|c| c.professions.sort_by_key(|p| is_secondary(p.id, &p.name)));
-    Ok(Shared { title: sheet.title.clone(), data: Data { characters, items: items.known, recipes, tooltips: items.tooltips, ..Default::default() }, sections, newer })
+    let (checked, edited) = check(sheet_id, sheet);
+    Ok(Shared { checked, edited, title: sheet.title.clone(), data: Data { characters, items: items.known, recipes, tooltips: items.tooltips, ..Default::default() }, sections, newer })
 }

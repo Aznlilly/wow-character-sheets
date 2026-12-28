@@ -2,8 +2,8 @@
 //!
 //! The only permission asked for is `drive.file`: files this app creates. It
 //! can't see anything else in the person's Drive.
-use crate::friends::{valid_id, Sheet};
-use crate::share::{Cell, Tab, EMPTY, FOR_THE_APP, NOT_RECORDED, NOT_SHARED, TAB_IDS};
+use crate::friends::{fingerprint, plain, valid_id, with_check, Sheet};
+use crate::share::{Cell, Tab, CHECK, EMPTY, FOR_THE_APP, NOT_RECORDED, NOT_SHARED, TAB_IDS};
 use crate::visual::{Canvas, Content, BACK, BAR, BAR_REST, CANVAS_IDS, FIGURE};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::blocking::{Client, Response};
@@ -201,7 +201,36 @@ impl Google {
 
     /// Reads a sheet that a friend's copy of this app published.
     pub fn read(&mut self, client: &OauthClient, id: &str) -> Result<Sheet, String> {
-        const MOST_ROWS: usize = 50_000;
+        let (title, tabs) = self.cells(client, id, &TAB_IDS)?;
+        Ok(Sheet { title: title.unwrap_or_else(|| "Friend".into()), tabs })
+    }
+
+    /// Whether someone changed one of this app's own sheets by hand, going by what is
+    /// written in it. Only reads, so Google's "last edited" stays as it is.
+    /// Returns what it found, to recognize the same thing later.
+    pub fn changed(&mut self, client: &OauthClient, id: &str, tabs: &[Tab], canvases: &[Canvas]) -> Result<Option<String>, String> {
+        let ids: Vec<i64> = TAB_IDS.into_iter().chain(CANVAS_IDS).collect();
+        let (_, mut cells) = self.cells(client, id, &ids)?;
+        let same = |canvas: &Canvas| cells.get(&canvas.id).is_some_and(|rows| canvas.spots.iter().all(|spot| {
+            let wanted = match &spot.content {
+                Content::Text(text) => text.clone(),
+                Content::Colored(pieces) => pieces.iter().map(|(piece, _)| piece.as_str()).collect(),
+                _ => return true,
+            };
+            let there = rows.get(spot.row).and_then(|r| r.get(spot.column)).map(plain).unwrap_or_default();
+            there == plain(&json!(wanted))
+        }));
+        let drawn = canvases.iter().all(same);
+        let there = cells.values().flatten().flatten().fold(Sha256::new(), |sum, cell| sum.chain_update(plain(cell)).chain_update("\u{1f}"));
+        cells.retain(|tab, _| TAB_IDS.contains(tab));
+        let sheet = Sheet { title: String::new(), tabs: cells };
+        // What Google makes of the values was looked at when they were written.
+        let whole = tabs.iter().all(|t| sheet.tabs.contains_key(&t.id)) && written_check(&sheet).is_some_and(|sum| sum == fingerprint(id, &sheet));
+        Ok((!whole || !drawn).then(|| URL_SAFE_NO_PAD.encode(there.finalize())))
+    }
+
+    /// The values in some of a spreadsheet's tabs, and its title.
+    fn cells(&mut self, client: &OauthClient, id: &str, wanted: &[i64]) -> Result<(Option<String>, Cells), String> {
         let token = self.access_token(client)?;
         let get = |url: url::Url| -> Result<Value, String> {
             let reply = self.http.get(url).bearer_auth(&token).send().map_err(offline)?;
@@ -215,27 +244,28 @@ impl Google {
             url::Url::parse_with_params(&format!("{base}{path}"), query).map_err(|e| e.to_string())
         };
         let about = get(address("", &[("fields", "properties.title,sheets.properties(sheetId,title)")])?)?;
-        let mut sheet = Sheet { title: about["properties"]["title"].as_str().unwrap_or("Friend").to_string(), ..Default::default() };
+        let title = about["properties"]["title"].as_str().map(str::to_string);
+        let mut found = Cells::new();
         // Tabs are recognized by id, so a friend can rename them.
         let tabs: Vec<(i64, String)> = about["sheets"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|s| Some((s["properties"]["sheetId"].as_i64()?, s["properties"]["title"].as_str()?.to_string())))
-            .filter(|(tab, _)| TAB_IDS.contains(tab))
+            .filter(|(tab, _)| wanted.contains(tab))
             .collect();
         if tabs.is_empty() {
-            return Ok(sheet);
+            return Ok((title, found));
         }
-        let ranges: Vec<String> =
-            tabs.iter().map(|(_, title)| format!("'{}'!A1:Z{MOST_ROWS}", title.replace('\'', "''"))).collect();
+        // Whole tabs: one of them has more columns than there are letters.
+        let ranges: Vec<String> = tabs.iter().map(|(_, title)| format!("'{}'", title.replace('\'', "''"))).collect();
         let mut query = vec![("valueRenderOption", "UNFORMATTED_VALUE")];
         query.extend(ranges.iter().map(|r| ("ranges", r.as_str())));
         let mut cells = get(address("/values:batchGet", &query)?)?;
         for ((tab, _), range) in tabs.iter().zip(cells["valueRanges"].as_array_mut().into_iter().flatten()) {
-            sheet.tabs.insert(*tab, serde_json::from_value(range["values"].take()).unwrap_or_default());
+            found.insert(*tab, serde_json::from_value(range["values"].take()).unwrap_or_default());
         }
-        Ok(sheet)
+        Ok((title, found))
     }
 
     pub fn sign_out(&mut self) {
@@ -287,15 +317,15 @@ impl Google {
         created: &mut dyn FnMut(&str),
     ) -> Result<String, String> {
         let token = self.access_token(client)?;
-        let (id, existing, pictures_allowed, between) = match sheet_id {
+        let (id, about) = match sheet_id {
             Some(id) => {
-                let url = format!("{}/{id}?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets.properties(sheetId,title)", self.endpoints.sheets);
+                let url = format!("{}/{id}?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets(properties(sheetId,title),tables(tableId),protectedRanges(description))", self.endpoints.sheets);
                 let reply = self.http.get(url).bearer_auth(&token).send().map_err(offline)?;
                 if reply.status().as_u16() == 404 {
                     return Err(SHEET_GONE.into());
                 }
                 let about = accept(reply)?;
-                (id.to_string(), sheet_names(&about), pictures_allowed(&about), separator(&about))
+                (id.to_string(), about)
             }
             None => {
                 let titles = new_titles(&BTreeMap::new(), tabs, canvases);
@@ -307,23 +337,107 @@ impl Google {
                 let id = reply["spreadsheetId"].as_str().ok_or("Google didn't return the new sheet.")?.to_string();
                 // Record it now, so a failure below can't lead to a second sheet.
                 created(&id);
-                (id, sheet_names(&reply), pictures_allowed(&reply), separator(&reply))
+                (id, reply)
             }
         };
-        let body = json!({"requests": requests(&existing, tabs, canvases, between)});
+        let tabs = &with_check(&id, tabs);
         let url = format!("{}/{id}:batchUpdate", self.endpoints.sheets);
-        accept(self.http.post(&url).bearer_auth(&token).json(&body).send().map_err(offline)?)?;
-        if !canvases.is_empty() && !pictures_allowed {
+        let http = self.http.clone();
+        let send = |requests: Vec<Value>| -> Result<Value, String> {
+            accept(http.post(&url).bearer_auth(&token).json(&json!({"requests": requests})).send().map_err(offline)?)
+        };
+        if let Err(e) = send(update(&about, tabs, canvases)) {
+            // Something was done to these tabs that gets in the way. New ones don't have it.
+            if !e.contains("(400)") || send(start_over(&about, tabs, canvases)).is_err() {
+                return Err(e);
+            }
+        }
+        // In case Google gives something back in another way than it was written, which
+        // friends would take for a change by hand.
+        if let Ok((_, there)) = self.cells(client, &id, &TAB_IDS) {
+            let sheet = Sheet { title: String::new(), tabs: there };
+            let right = fingerprint(&id, &sheet);
+            if written_check(&sheet).is_some_and(|sum| sum != right) {
+                let _ = send(correct_check(tabs, &right));
+            }
+        }
+        if !canvases.is_empty() && !pictures_allowed(&about) {
             // Saves everyone who opens the sheet from having to allow its pictures.
             // On its own, because the sheet is fine without it.
-            let body = json!({"requests": [{"updateSpreadsheetProperties": {
+            let _ = send(vec![json!({"updateSpreadsheetProperties": {
                 "properties": {"importFunctionsExternalUrlAccessAllowed": true},
                 "fields": "importFunctionsExternalUrlAccessAllowed",
-            }}]});
-            let _ = self.http.post(&url).bearer_auth(&token).json(&body).send();
+            }})]);
         }
         Ok(id)
     }
+}
+
+type Cells = BTreeMap<i64, Vec<Vec<Value>>>;
+
+/// The checksum in a sheet, when all of its rows say the same.
+fn written_check(sheet: &Sheet) -> Option<String> {
+    let (header, rows) = sheet.tabs.get(&TAB_IDS[6])?.split_first()?;
+    let at = header.iter().position(|h| h == CHECK)?;
+    let mut sums = rows.iter().map(|r| r.get(at).and_then(Value::as_str));
+    let first = sums.next()??;
+    sums.all(|sum| sum == Some(first)).then(|| first.to_string())
+}
+
+fn correct_check(tabs: &[Tab], right: &str) -> Vec<Value> {
+    let Some(t) = tabs.iter().find(|t| t.id == TAB_IDS[6]) else { return Vec::new() };
+    let at = t.header.len() - 1;
+    vec![json!({"updateCells": {
+        "range": {"sheetId": t.id, "startRowIndex": 1, "endRowIndex": t.rows.len() + 1, "startColumnIndex": at, "endColumnIndex": at + 1},
+        "rows": t.rows.iter().map(|_| json!({"values": [{"userEnteredValue": {"stringValue": right}}]})).collect::<Vec<_>>(),
+        "fields": "userEnteredValue",
+    }})]
+}
+
+fn ours(id: i64) -> bool {
+    TAB_IDS.contains(&id) || CANVAS_IDS.contains(&id)
+}
+
+/// Everything that brings a spreadsheet up to date, whatever people did to it.
+pub fn update(about: &Value, tabs: &[Tab], canvases: &[Canvas]) -> Vec<Value> {
+    let sheets = || about["sheets"].as_array().into_iter().flatten().map(|s| (s["properties"]["sheetId"].as_i64().unwrap_or(0), s)).filter(|(id, _)| ours(*id));
+    // Google's own tables don't go together with a filter. Their cells are written again.
+    let mut out: Vec<Value> = sheets()
+        .flat_map(|(_, s)| s["tables"].as_array().into_iter().flatten())
+        .map(|t| json!({"deleteTable": {"tableId": t["tableId"]}}))
+        .collect();
+    out.extend(requests(&sheet_names(about), tabs, canvases, separator(about)));
+    let guarded: BTreeSet<i64> = sheets().filter(|(_, s)| s["protectedRanges"].as_array().into_iter().flatten().any(|p| p["description"] == GUARD)).map(|(id, _)| id).collect();
+    out.extend(guards(tabs, canvases, &guarded));
+    out
+}
+
+const GUARD: &str = "Character Sheets fills in this tab. Changes made by hand are lost with the next update.";
+
+/// Google asks "are you sure" before someone changes these tabs by hand.
+fn guards(tabs: &[Tab], canvases: &[Canvas], guarded: &BTreeSet<i64>) -> Vec<Value> {
+    let ids = canvases.iter().map(|c| c.id).chain(tabs.iter().map(|t| t.id)).filter(|id| !guarded.contains(id));
+    ids.map(|id| json!({"addProtectedRange": {"protectedRange": {"range": {"sheetId": id}, "description": GUARD, "warningOnly": true}}})).collect()
+}
+
+/// Makes the app's own tabs anew and leaves the others alone. Loses nothing but how
+/// people arranged them.
+pub fn start_over(about: &Value, tabs: &[Tab], canvases: &[Canvas]) -> Vec<Value> {
+    const FOR_NOW: i64 = 71_999;
+    let (mine, others): (BTreeMap<_, _>, BTreeMap<_, _>) = sheet_names(about).into_iter().partition(|(id, _)| ours(*id));
+    let mut title = String::from("Updating");
+    while others.values().chain(mine.values()).any(|t| t.eq_ignore_ascii_case(&title)) {
+        title.push('.');
+    }
+    // A spreadsheet can't be without tabs, not even in between.
+    let mut out = vec![json!({"addSheet": {"properties": {"sheetId": FOR_NOW, "title": title}}})];
+    out.extend(mine.keys().map(|id| json!({"deleteSheet": {"sheetId": id}})));
+    let mut there = others;
+    there.insert(FOR_NOW, title);
+    out.extend(requests(&there, tabs, canvases, separator(about)));
+    out.extend(guards(tabs, canvases, &BTreeSet::new()));
+    out.push(json!({"deleteSheet": {"sheetId": FOR_NOW}}));
+    out
 }
 
 /// The tabs a spreadsheet has: their ids, and what they are called now.
@@ -434,6 +548,9 @@ fn fixed_width(column: &str) -> Option<i64> {
     }
 }
 
+/// Also what the app never writes, to clear what people put there.
+const ALL_OF_A_CELL: &str = "userEnteredValue,userEnteredFormat,textFormatRuns,note,dataValidation,pivotTable";
+
 /// One of the tabs with pictures. Every cell is written, so nothing old stays.
 fn draw(new: Option<&String>, at: usize, canvas: &Canvas, between: char, out: &mut Vec<Value>) {
     let grid = json!({"rowCount": canvas.rows.len(), "columnCount": canvas.columns.len(), "hideGridlines": true});
@@ -441,9 +558,10 @@ fn draw(new: Option<&String>, at: usize, canvas: &Canvas, between: char, out: &m
     if new.is_none() {
         // Merged cells would be in the way of a smaller grid.
         out.push(json!({"unmergeCells": {"range": {"sheetId": canvas.id}}}));
+        out.push(json!({"clearBasicFilter": {"sheetId": canvas.id}}));
         out.push(json!({"updateSheetProperties": {
             "properties": look,
-            "fields": "tabColorStyle,gridProperties(rowCount,columnCount,hideGridlines)",
+            "fields": "tabColorStyle,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount,hideGridlines)",
         }}));
     } else {
         out.push(json!({"addSheet": {"properties": look}}));
@@ -524,7 +642,7 @@ fn draw(new: Option<&String>, at: usize, canvas: &Canvas, between: char, out: &m
     out.push(json!({"updateCells": {
         "range": {"sheetId": canvas.id},
         "rows": rows,
-        "fields": "userEnteredValue,userEnteredFormat,textFormatRuns,note",
+        "fields": ALL_OF_A_CELL,
     }}));
     out.extend(merged);
     for (dimension, sizes) in [("COLUMNS", &canvas.columns), ("ROWS", &canvas.rows)] {
@@ -533,8 +651,8 @@ fn draw(new: Option<&String>, at: usize, canvas: &Canvas, between: char, out: &m
         for same in sizes.chunk_by(|a, b| a == b) {
             out.push(json!({"updateDimensionProperties": {
                 "range": {"sheetId": canvas.id, "dimension": dimension, "startIndex": start, "endIndex": start + same.len()},
-                "properties": {"pixelSize": same[0]},
-                "fields": "pixelSize",
+                "properties": {"pixelSize": same[0], "hiddenByUser": false},
+                "fields": "pixelSize,hiddenByUser",
             }}));
             start += same.len();
         }
@@ -545,6 +663,10 @@ fn draw(new: Option<&String>, at: usize, canvas: &Canvas, between: char, out: &m
 pub fn requests(existing: &BTreeMap<i64, String>, tabs: &[Tab], canvases: &[Canvas], between: char) -> Vec<Value> {
     let titles = new_titles(existing, tabs, canvases);
     let mut out = Vec::new();
+    // At least one tab has to be visible when others are deleted, and it's the one to open.
+    if let Some(id) = canvases.iter().map(|c| c.id).chain(tabs.iter().map(|t| t.id)).next().filter(|id| existing.contains_key(id)) {
+        out.push(json!({"updateSheetProperties": {"properties": {"sheetId": id, "hidden": false}, "fields": "hidden"}}));
+    }
     for (at, canvas) in canvases.iter().enumerate() {
         draw(titles.get(&canvas.id), at, canvas, between, &mut out);
     }
@@ -560,6 +682,8 @@ pub fn requests(existing: &BTreeMap<i64, String>, tabs: &[Tab], canvases: &[Canv
         });
         let look = json!({"sheetId": tab.id, "title": titles.get(&tab.id), "gridProperties": grid, "tabColorStyle": rgb(0x9AA0A6)});
         if existing.contains_key(&tab.id) {
+            // A filter can't go over merged cells.
+            out.push(json!({"unmergeCells": {"range": {"sheetId": tab.id}}}));
             out.push(json!({"updateSheetProperties": {
                 "properties": look,
                 "fields": "tabColorStyle,gridProperties(rowCount,columnCount,frozenRowCount,frozenColumnCount,hideGridlines)",
@@ -592,7 +716,7 @@ pub fn requests(existing: &BTreeMap<i64, String>, tabs: &[Tab], canvases: &[Canv
         out.push(json!({"updateCells": {
             "range": {"sheetId": tab.id},
             "rows": rows,
-            "fields": "userEnteredValue,userEnteredFormat",
+            "fields": ALL_OF_A_CELL,
         }}));
         // A line under every row instead of stripes, so sorting keeps it neat.
         out.push(json!({"repeatCell": {
@@ -613,8 +737,8 @@ pub fn requests(existing: &BTreeMap<i64, String>, tabs: &[Tab], canvases: &[Canv
         for (start, height) in [(0, 34), (1, 27)] {
             out.push(json!({"updateDimensionProperties": {
                 "range": {"sheetId": tab.id, "dimension": "ROWS", "startIndex": start, "endIndex": if start == 0 { 1 } else { tab.rows.len().max(1) + 1 }},
-                "properties": {"pixelSize": height},
-                "fields": "pixelSize",
+                "properties": {"pixelSize": height, "hiddenByUser": false},
+                "fields": "pixelSize,hiddenByUser",
             }}));
         }
         // A column that was hidden before can hold something else by now.

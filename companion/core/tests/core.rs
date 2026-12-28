@@ -3,10 +3,10 @@ use sheets_core::luadata::{parse, Value};
 use sheets_core::model::{sort_professions, Data, PARTS, Profession, Line, Stack};
 use sheets_core::addon::{is_newer, Addon};
 use sheets_core::figure::{self, Figure};
-use sheets_core::share::{Cell, Scope, Share, Tab};
+use sheets_core::share::{Cell, Scope, Share, Tab, LAYOUT, TAB_IDS};
 use sheets_core::updates::{self, Updates, REPO};
 use sheets_core::visual::{canvases, Canvas, Content};
-use sheets_core::{friends, handoff, locate, model::Character, share};
+use sheets_core::{friends, google, handoff, locate, model::Character, share};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -252,7 +252,7 @@ fn working(line: &str, _: &str) -> (u16, String) {
     (200, match line.split(' ').nth(1).unwrap() {
         "/token" => r#"{"access_token":"A","expires_in":3600,"refresh_token":"R","scope":"https://www.googleapis.com/auth/drive.file"}"#,
         "/sheets" => r#"{"spreadsheetId":"NEW","sheets":[{"properties":{"sheetId":71001}}]}"#,
-        "/sheets/NEW?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets.properties(sheetId,title)" => r#"{"properties":{"importFunctionsExternalUrlAccessAllowed":true,"locale":"de_DE"},"sheets":[{"properties":{"sheetId":71001}},{"properties":{}}]}"#,
+        "/sheets/NEW?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets(properties(sheetId,title),tables(tableId),protectedRanges(description))" => r#"{"properties":{"importFunctionsExternalUrlAccessAllowed":true,"locale":"de_DE"},"sheets":[{"properties":{"sheetId":71001}},{"properties":{}}]}"#,
         _ => "{}",
     }.into())
 }
@@ -550,7 +550,7 @@ fn the_addon_gets_other_accounts_and_friends() {
 #[test]
 fn times_survive_the_sheet() {
     let mut data = sample();
-    for at in [1_798_391_100, 951_782_400, 4_107_542_340] {
+    for at in [1_798_391_100, 951_782_400, 1_582_934_340] {
         data.characters[0].scanned = [("bags".to_string(), at)].into();
         let sheet = as_sheet(&data, &everything());
         assert_eq!(friends::read("S", &sheet).unwrap().data.characters[0].last_seen(), at);
@@ -842,23 +842,71 @@ fn every_recipe_says_who_knows_it() {
     }
 }
 
-/// The tabs of a spreadsheet: id to (name, rows, columns).
-type Book = BTreeMap<i64, (String, i64, i64)>;
+/// A tab of a spreadsheet, with what people can do to it.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Leaf {
+    name: String,
+    rows: i64,
+    columns: i64,
+    frozen: (i64, i64),
+    /// Rows, then columns, each from and to.
+    merged: Vec<[i64; 4]>,
+    filter: bool,
+    tables: Vec<String>,
+    guarded: bool,
+    hidden: bool,
+}
+type Book = BTreeMap<i64, Leaf>;
+
+/// What Google tells about a spreadsheet.
+fn about(book: &Book) -> serde_json::Value {
+    let sheets: Vec<_> = book.iter().map(|(id, leaf)| serde_json::json!({
+        "properties": {"sheetId": id, "title": leaf.name},
+        "tables": leaf.tables.iter().map(|t| serde_json::json!({"tableId": t})).collect::<Vec<_>>(),
+        "protectedRanges": if leaf.guarded { vec![serde_json::json!({"description": "Character Sheets fills in this tab. Changes made by hand are lost with the next update."})] } else { vec![] },
+    })).collect();
+    serde_json::json!({"properties": {"locale": "en_US"}, "sheets": sheets})
+}
 
 /// Applies an update the way Google does: all of it, or a reason why not. Knows the
 /// rules that this app's requests could break.
 fn update(book: &mut Book, sent: &[serde_json::Value]) -> Result<(), String> {
     let mut next = book.clone();
-    let mut merged: BTreeMap<i64, BTreeSet<(i64, i64)>> = BTreeMap::new();
     for (at, request) in sent.iter().enumerate() {
         let (kind, body) = request.as_object().unwrap().iter().next().unwrap();
         let wrong = |why: String| Err(format!("Invalid requests[{at}].{kind}: {why}"));
+        if kind == "deleteTable" {
+            let id = body["tableId"].as_str().unwrap();
+            if !next.values().any(|leaf| leaf.tables.iter().any(|t| t == id)) {
+                return wrong("no such table".into());
+            }
+            next.values_mut().for_each(|leaf| leaf.tables.retain(|t| t != id));
+            continue;
+        }
+        if kind == "clearBasicFilter" {
+            next.get_mut(&body["sheetId"].as_i64().unwrap()).unwrap().filter = false;
+            continue;
+        }
+        if kind == "addProtectedRange" {
+            assert_eq!(body["protectedRange"]["warningOnly"], true, "nobody is locked out");
+            let Some(leaf) = next.get_mut(&body["protectedRange"]["range"]["sheetId"].as_i64().unwrap()) else { return wrong("no such tab".into()) };
+            assert!(!std::mem::replace(&mut leaf.guarded, true), "once is enough");
+            continue;
+        }
+        if kind == "updateSheetProperties" && body["fields"] == "hidden" {
+            next.get_mut(&body["properties"]["sheetId"].as_i64().unwrap()).unwrap().hidden = false;
+            continue;
+        }
         if kind == "addSheet" || kind == "updateSheetProperties" {
             let look = &body["properties"];
             let id = look["sheetId"].as_i64().unwrap();
-            let (rows, columns) = (look["gridProperties"]["rowCount"].as_i64().unwrap(), look["gridProperties"]["columnCount"].as_i64().unwrap());
-            let frozen = |key: &str| look["gridProperties"][key].as_i64().unwrap_or(0);
-            if rows <= frozen("frozenRowCount") || columns <= frozen("frozenColumnCount") {
+            let grid = &look["gridProperties"];
+            let (rows, columns) = (grid["rowCount"].as_i64().unwrap_or(1000), grid["columnCount"].as_i64().unwrap_or(26));
+            // What isn't in the list of fields stays as it was.
+            let before = next.get(&id).map_or((0, 0), |leaf| leaf.frozen);
+            let frozen = |key: &str, before: i64| if kind == "addSheet" || body["fields"].as_str().unwrap().contains(key) { grid[key].as_i64().unwrap_or(0) } else { before };
+            let still = (frozen("frozenRowCount", before.0), frozen("frozenColumnCount", before.1));
+            if rows <= still.0 || columns <= still.1 {
                 return wrong("everything is frozen".into());
             }
             if kind == "addSheet" {
@@ -866,26 +914,30 @@ fn update(book: &mut Book, sent: &[serde_json::Value]) -> Result<(), String> {
                 if title.is_empty() || next.contains_key(&id) || look["index"].as_i64().unwrap_or(0) > next.len() as i64 {
                     return wrong("no name, a taken id or a place past the end".into());
                 }
-                if next.values().any(|(name, ..)| name.to_lowercase() == title.to_lowercase()) {
+                if next.values().any(|leaf| leaf.name.to_lowercase() == title.to_lowercase()) {
                     return wrong(format!("A sheet with the name \"{title}\" already exists. Please enter another name."));
                 }
-                next.insert(id, (title.into(), rows, columns));
+                next.insert(id, Leaf { name: title.into(), rows, columns, frozen: still, ..Default::default() });
             } else {
                 assert!(!body["fields"].as_str().unwrap().contains("title"), "a name someone gave a tab stays");
                 let Some(tab) = next.get_mut(&id) else { return wrong(format!("No grid with id: {id}")) };
-                (tab.1, tab.2) = (rows, columns);
+                if tab.merged.iter().any(|m| m[1] > rows || m[3] > columns) {
+                    return wrong("merged cells in the way".into());
+                }
+                (tab.rows, tab.columns, tab.frozen) = (rows, columns, still);
             }
             continue;
         }
         if kind == "deleteSheet" {
-            if next.remove(&body["sheetId"].as_i64().unwrap()).is_none() || next.is_empty() {
+            if next.remove(&body["sheetId"].as_i64().unwrap()).is_none() || next.values().all(|leaf| leaf.hidden) {
                 return wrong("nothing to delete, or nothing left".into());
             }
             continue;
         }
         let range = [&body["range"], &body["filter"]["range"], &body["dimensions"]].into_iter().find(|r| r.is_object()).unwrap();
         let id = range["sheetId"].as_i64().unwrap();
-        let Some((_, rows, columns)) = next.get(&id) else { return wrong(format!("No grid with id: {id}")) };
+        let Some(leaf) = next.get_mut(&id) else { return wrong(format!("No grid with id: {id}")) };
+        let (rows, columns) = (&leaf.rows, &leaf.columns);
         let inside = |start: &str, end: &str, most: i64| {
             let (start, end) = (range[start].as_i64().unwrap_or(0), range[end].as_i64().unwrap_or(most));
             (start < end && end <= most).then_some(start..end)
@@ -895,10 +947,25 @@ fn update(book: &mut Book, sent: &[serde_json::Value]) -> Result<(), String> {
             return wrong(format!("range outside the grid: {range}"));
         };
         if kind == "mergeCells" {
-            let taken = merged.entry(id).or_default();
-            if !down.flat_map(|r| across.clone().map(move |c| (r, c))).all(|cell| taken.insert(cell)) {
+            if leaf.filter || !leaf.tables.is_empty() {
+                return wrong("merging inside a filter or table".into());
+            }
+            if leaf.merged.iter().any(|m| down.start < m[1] && m[0] < down.end && across.start < m[3] && m[2] < across.end) {
                 return wrong("cells merged twice".into());
             }
+            leaf.merged.push([down.start, down.end, across.start, across.end]);
+            continue;
+        }
+        if kind == "unmergeCells" {
+            leaf.merged.clear();
+            continue;
+        }
+        if kind == "setBasicFilter" {
+            if !leaf.tables.is_empty() || leaf.merged.iter().any(|m| m[1] - m[0] > 1) {
+                return wrong("a table or merged cells under a filter".into());
+            }
+            leaf.filter = true;
+            continue;
         }
         let cells = body["rows"].as_array().map(Vec::as_slice).unwrap_or_default();
         if cells.len() as i64 > *rows || cells.iter().any(|r| r["values"].as_array().unwrap().len() as i64 > *columns) {
@@ -952,10 +1019,10 @@ fn google_accepts_every_choice_of_parts() {
         serde_json::from_value::<Share>(share).unwrap()
     };
     let publish = |book: &mut Book, share: &Share| {
-        let names = book.iter().map(|(id, tab)| (*id, tab.0.clone())).collect();
+        let names = book.iter().map(|(id, tab)| (*id, tab.name.clone())).collect();
         update(book, &requests(&names, &tabs(&data, share), &drawn(&data, share), ','))
     };
-    let own = |title: &str| (title.to_string(), 100, 26);
+    let own = |title: &str| Leaf { name: title.into(), rows: 100, columns: 26, ..Default::default() };
     let everything = (1 << (PARTS.len() + 1)) - 1;
     // Each part alone, all but that one, and all: in a new sheet, again, and after other choices.
     let choices: Vec<usize> = (0..=PARTS.len()).flat_map(|at| [1 << at, everything ^ (1 << at)]).chain([0, everything]).collect();
@@ -970,8 +1037,8 @@ fn google_accepts_every_choice_of_parts() {
     // Tabs people made or renamed keep their names, and ours go around them.
     let mut book = Book::from([(0, own("progress")), (5, own("Talents list")), (71101, own("Gear"))]);
     publish(&mut book, &share(everything)).unwrap();
-    assert_eq!((book[&0].0.as_str(), book[&71101].0.as_str()), ("progress", "Gear"));
-    assert_eq!((book[&71105].0.as_str(), book[&71011].0.as_str(), book[&71002].0.as_str()), ("Progress (2)", "Talents list (2)", "Gear (2)"));
+    assert_eq!((book[&0].name.as_str(), book[&71101].name.as_str()), ("progress", "Gear"));
+    assert_eq!((book[&71105].name.as_str(), book[&71011].name.as_str(), book[&71002].name.as_str()), ("Progress (2)", "Talents list (2)", "Gear (2)"));
 }
 
 #[test]
@@ -992,8 +1059,8 @@ fn a_new_sheet_starts_with_every_tab_once() {
     let mut book = Book::new();
     for tab in body("POST /sheets HTTP")["sheets"].as_array().unwrap() {
         let title = tab["properties"]["title"].as_str().unwrap().to_string();
-        assert!(book.values().all(|(name, ..)| *name != title), "{title} twice");
-        book.insert(tab["properties"]["sheetId"].as_i64().unwrap(), (title, 1000, 26));
+        assert!(book.values().all(|leaf| leaf.name != title), "{title} twice");
+        book.insert(tab["properties"]["sheetId"].as_i64().unwrap(), Leaf { name: title, rows: 1000, columns: 26, ..Default::default() });
     }
     assert_eq!(book.len(), 20);
     update(&mut book, body("NEW:batchUpdate")["requests"].as_array().unwrap()).unwrap();
@@ -1502,6 +1569,21 @@ fn talents_and_reputation_are_shared_one_by_one() {
 }
 
 #[test]
+fn a_sheet_joins_the_same_friend_in_the_game() {
+    use sheets_core::model::SheetFriend;
+    let lua = br#"CharacterSheetsDB = { ["schema"] = 1, ["characters"] = {}, ["friends"] = { { ["added"] = "Pip Lark", ["parts"] = { "gear" },
+        ["characters"] = { ["Player-1-0A"] = { ["name"] = "Pip", ["surname"] = "Lark", ["level"] = 12 }, ["Player-1-0B"] = { ["name"] = "Oona", ["surname"] = "Reed", ["level"] = 9 } } } } }"#;
+    let friend = Data::from_lua(lua).unwrap().friends.remove(0);
+    let sheet = |name: &str| Data { characters: vec![Character { name: name.into(), ..Default::default() }], ..Default::default() };
+    let (same, other) = (sheet("oona reed"), sheet("Wren"));
+    let one = |name, in_game, data| SheetFriend { name, in_game, data };
+    assert_eq!(friend.sheet_name(&[one("Wren's", None, Some(&other)), one("Jo", None, Some(&same))]), Some("Jo"), "a character in both");
+    assert_eq!(friend.sheet_name(&[one("Wren's", None, Some(&other)), one("Unread", None, None)]), None);
+    // Chosen by hand it holds without a character in common, and after renaming.
+    assert_eq!(friend.sheet_name(&[one("Jo", None, Some(&same)), one("My friend", Some("pip lark"), Some(&other))]), Some("My friend"));
+}
+
+#[test]
 fn friends_in_the_game_have_pictures_when_they_share_gear() {
     let read = |parts: &str, private: &str| {
         let lua = format!(r#"CharacterSheetsDB = {{ ["schema"] = 1, ["characters"] = {{}}, ["friends"] = {{ {{ ["added"] = "Pip Lark", ["parts"] = {{ {parts} }},
@@ -1623,4 +1705,303 @@ fn sheets_say_how_old_each_part_is() {
     assert!(!read(&data, &quiet).scanned.contains_key("bank") && !all_text(&data, &quiet).contains("2026-12-20"));
     data.characters[0].scanned.clear();
     read(&data, &everything());
+}
+
+#[test]
+fn nothing_done_by_hand_stops_an_update() {
+    let data = all_parts();
+    let (plain, pages) = (tabs(&data, &everything()), drawn(&data, &everything()));
+    let own = |title: &str| Leaf { name: title.into(), rows: 100, columns: 26, ..Default::default() };
+    let mut clean = Book::from([(0, own("Notes"))]);
+    let publish = |book: &mut Book| update(book, &google::update(&about(book), &plain, &pages));
+    publish(&mut clean).unwrap();
+    let before = clean.clone();
+    publish(&mut clean).unwrap();
+    assert_eq!(clean, before, "an update changes nothing about tabs that are fine");
+    assert!(clean.iter().all(|(id, leaf)| leaf.guarded == (*id != 0)), "Google asks before someone edits our tabs, not theirs");
+
+    type Hand = (&'static str, fn(&mut Leaf));
+    let hands: [Hand; 9] = [
+        ("rows and columns added", |l| (l.rows, l.columns) = (l.rows + 40, l.columns + 9)),
+        ("rows and columns removed", |l| (l.rows, l.columns) = (2, 2)),
+        ("cells merged", |l| l.merged = vec![[0, l.rows, 0, 2]]),
+        ("frozen", |l| l.frozen = (l.rows - 1, l.columns - 1)),
+        ("frozen after adding rows", |l| (l.rows, l.columns, l.frozen) = (3000, 200, (2500, 150))),
+        ("filter added", |l| l.filter = true),
+        ("filter removed", |l| l.filter = false),
+        ("made a table", |l| (l.filter, l.merged, l.tables) = (false, vec![], vec![format!("table of {}", l.name)])),
+        ("hidden, protection removed", |l| (l.hidden, l.guarded) = (true, false)),
+    ];
+    let ours: Vec<i64> = before.keys().copied().filter(|id| *id != 0).collect();
+    for (what, hand) in hands {
+        // One tab at a time, and all at once.
+        for changed in ours.iter().map(|id| vec![*id]).chain([ours.clone()]) {
+            let mut book = before.clone();
+            changed.iter().for_each(|id| hand(book.get_mut(id).unwrap()));
+            publish(&mut book).unwrap_or_else(|e| panic!("{what} in {changed:?}: {e}"));
+            // Which of our tabs someone hides is up to them.
+            book.iter_mut().for_each(|(_, leaf)| leaf.hidden = false);
+            assert_eq!(book, before, "{what} in {changed:?}");
+        }
+    }
+    for gone in ours.iter().map(|id| vec![*id]).chain([ours.clone()]) {
+        let mut book = before.clone();
+        gone.iter().for_each(|id| drop(book.remove(id)));
+        // And someone's own tab took the name.
+        book.insert(5, own(&before[&gone[0]].name));
+        publish(&mut book).unwrap();
+        assert_eq!((book.len(), &book[&0], &book[&5]), (before.len() + 1, &own("Notes"), &own(&before[&gone[0]].name)));
+    }
+
+    // Whatever else it was: new tabs, and only ours.
+    for mut book in [before.clone(), before.iter().filter(|(id, _)| **id != 0).map(|(id, l)| (*id, l.clone())).collect()] {
+        let theirs = book.get(&0).cloned();
+        let sent = google::start_over(&about(&book), &plain, &pages);
+        update(&mut book, &sent).unwrap();
+        assert_eq!(book.get(&0).cloned(), theirs);
+        assert!(ours.iter().all(|id| book[id] == before[id]) && book.len() == ours.len() + usize::from(theirs.is_some()));
+    }
+}
+
+/// A sheet as the app writes it now, with its checksum.
+fn checked_sheet(id: &str, data: &Data, share: &Share) -> friends::Sheet {
+    let cell = |c: &Cell| match c {
+        Cell::Text(s) | Cell::Item(s, _) => serde_json::json!(s),
+        Cell::Number(n) => serde_json::json!(n),
+    };
+    let mut sheet = as_sheet(data, share);
+    for t in friends::with_check(id, &tabs(data, share)) {
+        let header = t.header.iter().map(|h| serde_json::json!(h)).collect();
+        sheet.tabs.insert(t.id, std::iter::once(header).chain(t.rows.iter().map(|r| r.iter().map(cell).collect())).collect());
+    }
+    sheet
+}
+
+#[test]
+fn a_checksum_tells_edits_from_sorting() {
+    let mut data = all_parts();
+    data.characters[0].guild = Some("'Twas  a  Guild ".into());
+    let sheet = checked_sheet("ONE", &data, &everything());
+    let edited = |sheet: &friends::Sheet| friends::read("ONE", sheet).unwrap().edited;
+    let shared = friends::read("ONE", &sheet).unwrap();
+    assert!(shared.checked && !shared.edited);
+
+    let mut same = sheet.clone();
+    for cells in same.tabs.values_mut() {
+        // Sorted, columns moved, and back from Google: no empty cells at the end, a bit of rounding.
+        cells[1..].reverse();
+        for row in cells.iter_mut() {
+            row.reverse();
+            for cell in row.iter_mut() {
+                if let Some(n) = cell.as_f64() { *cell = serde_json::json!(n + 1e-9) }
+                if let Some(s) = cell.as_str() { *cell = serde_json::json!(s.trim_start_matches('\'')) }
+            }
+            while row.last().is_some_and(|c| *c == "") { row.pop(); }
+        }
+        cells.push(vec![]);
+    }
+    assert!(!edited(&same));
+
+    for (tab, cells) in &sheet.tabs {
+        let mut one = sheet.clone();
+        let there = one.tabs.get_mut(tab).unwrap();
+        there[1][0] = serde_json::json!("Someone Else");
+        assert!(edited(&one), "a cell in {tab}");
+        let mut one = sheet.clone();
+        one.tabs.get_mut(tab).unwrap().push(cells[1].clone());
+        assert!(edited(&one), "a row copied in {tab}");
+        let mut one = sheet.clone();
+        one.tabs.get_mut(tab).unwrap().remove(1);
+        assert!(edited(&one), "a row removed in {tab}");
+        if ![TAB_IDS[0], TAB_IDS[6]].contains(tab) {
+            let mut one = sheet.clone();
+            one.tabs.remove(tab);
+            assert!(edited(&one), "without {tab}");
+        }
+    }
+    // Someone took the checksum out, or typed over it.
+    for typed in ["", "hello", "1-0123"] {
+        let mut one = sheet.clone();
+        let cells = one.tabs.get_mut(&TAB_IDS[6]).unwrap();
+        let at = cells[0].len() - 1;
+        cells[1..].iter_mut().for_each(|r| r[at] = serde_json::json!(typed));
+        cells[1..].iter_mut().for_each(|r| r[SHEET_VERSION_AT] = serde_json::json!(LAYOUT.max(14)));
+        assert!(edited(&one), "{typed:?}");
+    }
+    // Older sheets don't have one, and that's fine.
+    let mut old = as_sheet(&data, &everything());
+    old.tabs.get_mut(&TAB_IDS[6]).unwrap()[1..].iter_mut().for_each(|r| r[SHEET_VERSION_AT] = serde_json::json!(13));
+    let old = friends::read("ONE", &old).unwrap();
+    assert!(!old.checked && !old.edited);
+
+    // An edited sheet doesn't replace a good copy, but is better than nothing.
+    let mut one = sheet.clone();
+    one.tabs.get_mut(&TAB_IDS[0]).unwrap()[1][2] = serde_json::json!(7);
+    let read = |sheet: &friends::Sheet| friends::read("ONE", sheet);
+    let bad = read(&one).unwrap();
+    assert!(friends::worth_keeping(Some(&shared), read(&one)).is_err() && friends::worth_keeping(Some(&shared), Err("no people".into())).is_err());
+    assert!(friends::worth_keeping(Some(&shared), read(&as_sheet(&data, &everything()))).is_err(), "the checksum is gone");
+    assert!(friends::worth_keeping(None, read(&one)).is_ok_and(|s| s.edited) && friends::worth_keeping(Some(&bad), read(&one)).is_ok());
+    assert!(friends::worth_keeping(Some(&bad), read(&sheet)).is_ok_and(|s| !s.edited) && friends::worth_keeping(Some(&old), read(&sheet)).is_ok());
+
+    // Two sheets with the same in them can't be matched by it.
+    let sum = |id: &str| { let s = checked_sheet(id, &data, &everything()); s.tabs[&TAB_IDS[6]][1].last().unwrap().clone() };
+    assert_ne!(sum("ONE"), sum("TWO"));
+    // Nor does a sheet nobody is in look like someone emptied it.
+    let empty = checked_sheet("ONE", &Data::default(), &everything());
+    let read = friends::read("ONE", &empty).unwrap();
+    assert!(read.checked && !read.edited && read.data.characters.is_empty());
+}
+const SHEET_VERSION_AT: usize = 14;
+
+#[test]
+fn nonsense_in_a_sheet_stays_out_of_the_app_and_the_game() {
+    let data = all_parts();
+    let good = as_sheet(&data, &everything());
+    let long = "x".repeat(60_000);
+    let mut nonsense = vec![
+        serde_json::json!(null), serde_json::json!(true), serde_json::json!(-1), serde_json::json!(1e300), serde_json::json!(-1e300), serde_json::json!(0.5),
+        serde_json::json!("NaN"), serde_json::json!("inf"), serde_json::json!("#REF!"), serde_json::json!("2999-01-01 00:00 UTC"), serde_json::json!("9999999999999999999 1 1 1 1 1"),
+        serde_json::json!("\"}} os.exit() --[[ ]] \\ |cffff0000|Hx|h\n<img src=x onerror=alert(1)>"), serde_json::json!(long),
+    ];
+    let check = |sheet: &friends::Sheet, what: &str| {
+        let Ok(shared) = friends::read("SHEET", sheet) else { return };
+        let soon = 4_000_000_000;
+        for c in &shared.data.characters {
+            assert!((0..=100).contains(&c.level) && c.money >= 0 && c.last_seen() < soon, "{what}: {} {} {}", c.level, c.money, c.last_seen());
+            assert!(c.scanned.values().all(|at| *at < 4_000_000_000), "{what}");
+            assert!(c.full_name().chars().count() <= 60 && !c.name.is_empty(), "{what}");
+            assert!(c.bags.iter().chain(&c.bank).flat_map(|b| b.slots.values()).all(|s| (1..=2_000_000_000).contains(&s.count)), "{what}");
+        }
+        assert!(shared.data.items.values().all(|i| i.icon.is_none_or(|n| n > 0) && i.name.as_ref().is_none_or(|n| n.len() <= 5_000)), "{what}");
+        let none = BTreeSet::new();
+        let source = handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(&shared.sections), live: false, figures: &none };
+        let lua = handoff::lua(&[source], &[], &Data::default(), 1);
+        // Its tables, without the few lines of code around them.
+        assert_eq!(lua.lines().count(), 10, "{what}: a line break got out");
+        for line in lua.lines().filter(|l| l.starts_with("s.")) {
+            // Outside of texts there are only names, numbers and tables, and every one ends.
+            let (mut inside, mut open, mut letters) = (false, 0, line.strip_prefix("s.").unwrap().split_once("return ").unwrap().1.strip_suffix(" end)()").unwrap().chars());
+            while let Some(c) = letters.next() {
+                match c {
+                    '\\' if inside => assert!(matches!(letters.next(), Some('"' | '\\')), "{what}"),
+                    '|' if inside => assert_eq!(letters.next(), Some('|'), "{what}: a color or link got through"),
+                    '"' => inside = !inside,
+                    _ if inside => {}
+                    '{' => open += 1,
+                    '}' => open -= 1,
+                    c => assert!(c.is_ascii_alphanumeric() || "[]=,-_".contains(c), "{what}: {c} outside a text"),
+                }
+            }
+            assert!(!inside && open == 0, "{what}: a text or table doesn't end");
+        }
+    };
+    for (tab, cells) in &good.tabs {
+        for column in 0..cells[0].len() {
+            for (kind, value) in nonsense.iter().enumerate() {
+                let mut sheet = good.clone();
+                sheet.tabs.get_mut(tab).unwrap()[1..].iter_mut().for_each(|r| r[column] = value.clone());
+                check(&sheet, &format!("{tab} {} nonsense {kind}", cells[0][column]));
+                // The headings too.
+                let mut sheet = good.clone();
+                sheet.tabs.get_mut(tab).unwrap()[0][column] = value.clone();
+                check(&sheet, &format!("{tab} heading {column} nonsense {kind}"));
+            }
+        }
+        for rows in [vec![], vec![vec![]], vec![vec![]; 3], cells[1..].to_vec(), cells[..1].to_vec()] {
+            let mut sheet = good.clone();
+            sheet.tabs.insert(*tab, rows);
+            check(&sheet, &format!("{tab} other rows"));
+        }
+    }
+    nonsense.clear();
+    // Times to come don't win over what's really newer.
+    let mut sheet = good.clone();
+    let states = sheet.tabs.get_mut(&TAB_IDS[6]).unwrap();
+    states[1..].iter_mut().for_each(|r| r.iter_mut().filter(|c| c.as_str().is_some_and(|s| s.ends_with(" UTC"))).for_each(|c| *c = serde_json::json!("2999-01-01 00:00 UTC")));
+    assert!(friends::read("SHEET", &sheet).unwrap().data.characters.iter().all(|c| c.last_seen() == 0));
+}
+
+/// A stand-in for one spreadsheet that keeps what is written to it.
+static KEPT: Mutex<BTreeMap<i64, Vec<Vec<serde_json::Value>>>> = Mutex::new(BTreeMap::new());
+
+fn keeping(line: &str, body: &str) -> (u16, String) {
+    let mut kept = KEPT.lock().unwrap();
+    let address = line.split(' ').nth(1).unwrap();
+    if address == "/token" {
+        return working(line, body);
+    }
+    if address.contains(":batchUpdate") {
+        let body: serde_json::Value = serde_json::from_str(body).unwrap();
+        // Google won't touch a tab with something odd in it until the tab is made anew.
+        let starts_over = body["requests"][0]["addSheet"]["properties"]["title"] == "Updating";
+        if kept.contains_key(&-1) && !starts_over {
+            return (400, r#"{"error":{"message":"something odd"}}"#.into());
+        }
+        kept.remove(&-1);
+        for request in body["requests"].as_array().unwrap() {
+            let cells = &request["updateCells"];
+            let Some(rows) = cells["rows"].as_array() else { continue };
+            let there = kept.entry(cells["range"]["sheetId"].as_i64().unwrap()).or_default();
+            let (down, across) = (cells["range"]["startRowIndex"].as_u64().unwrap_or(0) as usize, cells["range"]["startColumnIndex"].as_u64().unwrap_or(0) as usize);
+            if down == 0 { there.clear(); }
+            for (r, row) in rows.iter().enumerate() {
+                if there.len() <= down + r { there.push(vec![]); }
+                for (c, cell) in row["values"].as_array().unwrap().iter().enumerate() {
+                    let value = &cell["userEnteredValue"];
+                    // This Google thinks one name is better written another way.
+                    let value = value["stringValue"].as_str().map(|s| serde_json::json!(s.replace("Bram", "Brâm"))).or(value.get("numberValue").cloned()).unwrap_or(serde_json::json!(""));
+                    let line = &mut there[down + r];
+                    if line.len() <= across + c { line.push(value) } else { line[across + c] = value }
+                }
+            }
+        }
+        return (200, "{}".into());
+    }
+    let wanted = kept.iter().filter(|(id, _)| **id > 0);
+    if address.contains("values:batchGet") {
+        let asked: Vec<i64> = url::Url::parse(&format!("http://x{address}")).unwrap().query_pairs().filter(|(k, _)| k == "ranges").map(|(_, v)| v.trim_matches('\'').parse().unwrap()).collect();
+        let ranges: Vec<_> = asked.iter().map(|id| serde_json::json!({"values": kept[id]})).collect();
+        return (200, serde_json::json!({"valueRanges": ranges}).to_string());
+    }
+    let sheets: Vec<_> = wanted.map(|(id, _)| serde_json::json!({"properties": {"sheetId": id, "title": id.to_string()}})).collect();
+    (200, serde_json::json!({"properties": {"title": "Mine"}, "sheets": sheets}).to_string())
+}
+
+#[test]
+fn an_own_sheet_changed_by_hand_is_noticed_and_put_right() {
+    let mut data = all_parts();
+    data.characters[0].name = "Bram".into();
+    let (plain, pages) = (tabs(&data, &everything()), drawn(&data, &everything()));
+    let (endpoints, log) = fake_google(keeping);
+    let mut google = Google::new(endpoints, Box::new(Memory(Arc::new(Mutex::new(Some("R".into()))))));
+    let id = "AN-ID-THAT-IS-LONG-ENOUGH";
+    google.publish(&client(), Some(id), "Mine", &plain, &pages, &mut |_| ()).unwrap();
+    // Whatever Google makes of the values, a friend's app agrees that nobody edited it.
+    let read = friends::read(id, &google.read(&client(), id).unwrap()).unwrap();
+    assert!(read.checked && !read.edited);
+    assert!(read.data.characters.iter().any(|c| c.name == "Brâm") && read.data.characters.iter().any(|c| c.scanned.contains_key("gold")), "also the columns after Z");
+
+    // Leaving out the pages, where this Google's own spelling counts as a change.
+    let writes = || log.lock().unwrap().iter().filter(|(l, _)| l.contains(":batchUpdate")).count();
+    let so_far = writes();
+    assert_eq!(google.changed(&client(), id, &plain, &[]).unwrap(), None);
+    assert!(google.changed(&client(), id, &plain, &pages).unwrap().is_some());
+    assert_eq!(writes(), so_far, "looking changes nothing");
+    let clean = KEPT.lock().unwrap().clone();
+    type Kept = BTreeMap<i64, Vec<Vec<serde_json::Value>>>;
+    let hands: [fn(&mut Kept); 4] = [
+        |kept| kept.get_mut(&TAB_IDS[0]).unwrap()[1][2] = serde_json::json!(99),
+        |kept| drop(kept.remove(&TAB_IDS[1])),
+        |kept| drop(kept.remove(&TAB_IDS[6])),
+        // Something Google refuses the update over.
+        |kept| { kept.insert(-1, vec![]); kept.get_mut(&TAB_IDS[2]).unwrap().truncate(1) },
+    ];
+    for hand in hands {
+        hand(&mut KEPT.lock().unwrap());
+        assert!(google.changed(&client(), id, &plain, &[]).unwrap().is_some());
+        google.publish(&client(), Some(id), "Mine", &plain, &pages, &mut |_| ()).unwrap();
+        assert_eq!(google.changed(&client(), id, &plain, &[]).unwrap(), None);
+        assert!(*KEPT.lock().unwrap() == clean);
+    }
 }

@@ -52,7 +52,24 @@ pub struct LiveFriend {
     pub data: Data,
 }
 
+/// A friend with a sheet, as far as it takes to tell whether someone in the game is the same one.
+pub struct SheetFriend<'a> {
+    pub name: &'a str,
+    /// Whom in the game this sheet was added for, by the name they were added with there.
+    pub in_game: Option<&'a str>,
+    pub data: Option<&'a Data>,
+}
+
 impl LiveFriend {
+    /// The name given to this friend's sheet, if they share one too. A choice someone made
+    /// counts first, then characters that are in both.
+    pub fn sheet_name<'a>(&self, sheets: &[SheetFriend<'a>]) -> Option<&'a str> {
+        let has = |name: &str| name.eq_ignore_ascii_case(&self.added) || self.data.characters.iter().any(|c| c.full_name().eq_ignore_ascii_case(name));
+        let chosen = sheets.iter().find(|s| s.in_game.is_some_and(|name| name.eq_ignore_ascii_case(&self.added)));
+        let same = || sheets.iter().find(|s| s.data.is_some_and(|data| data.characters.iter().any(|c| has(&c.full_name()))));
+        chosen.or_else(same).map(|s| s.name)
+    }
+
     /// Whose gear can be seen, so whose picture can be too.
     pub fn dressed(&self) -> impl Iterator<Item = &Character> {
         let shared = self.own || self.sections.contains(&"gear");

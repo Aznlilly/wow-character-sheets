@@ -88,7 +88,7 @@ fn sign_in(handle: AppHandle, app: State<App>) -> Reply<()> {
 
 /// Opens Google's file window. `link` narrows it to one sheet.
 #[tauri::command(async)]
-fn add_friend(handle: AppHandle, app: State<App>, link: String, name: String) -> Reply<()> {
+fn add_friend(handle: AppHandle, app: State<App>, link: String, name: String, in_game: Option<String>) -> Reply<()> {
     let client = app.client().ok_or(state::NO_CLIENT)?;
     let only = match link.trim() {
         "" => None,
@@ -97,7 +97,7 @@ fn add_friend(handle: AppHandle, app: State<App>, link: String, name: String) ->
     let sign_in = SignIn::start_pick(&Default::default(), &client, only.as_deref())?;
     handle.opener().open_url(&sign_in.url, None::<&str>).map_err(|e| format!("Couldn't open your browser: {e}"))?;
     let grant = sign_in.wait()?;
-    let result = app.add_friends(&client, &grant, name.trim());
+    let result = app.add_friends(&client, &grant, name.trim(), in_game.as_deref());
     show(&handle);
     result
 }
@@ -261,7 +261,9 @@ fn main() {
             // On its own, so a slow connection doesn't delay noticing new saves.
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
-                if handle.state::<App>().refresh_friends_when_due() {
+                let app = handle.state::<App>();
+                let (read, repaired) = (app.refresh_friends_when_due(), app.repair_sheets_when_due());
+                if read || repaired {
                     let _ = handle.emit("changed", ());
                 }
                 std::thread::sleep(Duration::from_secs(5));
