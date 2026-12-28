@@ -47,7 +47,7 @@ fn install_addon(app: State<App>) -> Reply<()> {
 /// Whether anything is wrong is in the view, next to the versions.
 #[tauri::command(async)]
 fn look_for_updates(app: State<App>) -> Reply<()> {
-    app.look_for_updates()
+    app.check_now()
 }
 
 #[tauri::command(async)]
@@ -295,6 +295,9 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let WindowEvent::Focused(true) = event {
+                window.state::<App>().window_in_use();
+            }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.state::<App>().quit_on_close() {
                     window.app_handle().exit(0);

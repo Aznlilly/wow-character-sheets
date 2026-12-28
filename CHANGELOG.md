@@ -13,6 +13,13 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+## App 0.22.1 (2026-12-27)
+
+- Fix: "Check now" looks at the app and the addon each on their own, installs a newer addon right away, and says what happened with both.
+- Fix: a problem with one of the two no longer holds up the other.
+- Fix: opening the app's window also looks for new versions, at most every ten minutes.
+- Fix: Settings says when the addon was last known to be the newest, instead of only "up to date".
+
 ## Sheet 15 (2026-12-27)
 
 - New: a page with graphs of gold over time, and a tab with the numbers behind them, when gold history is turned on.

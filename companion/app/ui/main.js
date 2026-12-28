@@ -54,7 +54,22 @@ function sidebar() {
 }
 const installAddon = () => act("addon", () => invoke("install_addon"), () => state.updates.needsReload ? "Addon installed. In the game, type /reload twice." : "Addon installed. It loads when you start the game.");
 const restart = () => act("restart", () => invoke("restart"));
-const lookForUpdates = () => act("look", async () => { await invoke("look_for_updates"); }, "That was the check. Anything new is on its way.");
+/** Looks for both parts, and says what happened to each. */
+function lookForUpdates() {
+  const had = state.addonVersion;
+  return act("look", () => invoke("look_for_updates"), () => `${appNews()} ${addonNews(had)}`);
+}
+const appNews = () => state.updates.app ? `App ${state.updates.app} is ready. Press Restart to use it.` : `App ${state.versions.app} is the newest.`;
+function addonNews(had) {
+  const { updates: u, versions: v, addonVersion: has } = state;
+  if (!state.game) return "The addon goes in once the game is found.";
+  if (u.waiting) return `Addon ${v.addon} is ready, and goes in once WoW is closed.`;
+  if (u.addonProblem) return "The addon couldn't be installed. Settings says why.";
+  if (state.addon === "missing") return "The addon isn't in the game. Install puts it back.";
+  if (has !== had) return `Addon updated to ${has}.${u.needsReload ? " Type /reload in the game twice." : ""}`;
+  // The new app can bring a newer one.
+  return u.app ? "The new app looks at the addon again when it starts." : `Addon ${has} is the newest.`;
+}
 const chooseGame = () => act("game", () => invoke("choose_game"));
 
 // ---- settings
@@ -68,7 +83,7 @@ function settingsPage() {
     installed: `Version ${v.addon}. ` + ({
       load: "Installed. If the game is open, type /reload twice: the first loads it, the second saves your data with it. If not, it loads when you start the game, and your next /reload or logout saves.",
       save: "Installed and loaded. Type /reload once more, or log out, so your data is saved with it.",
-    }[state.addonStep] || "Installed and up to date."),
+    }[state.addonStep] || (state.updates.checkedAt ? `Installed. The newest version as of ${ago(state.updates.checkedAt)}.` : "Installed.")),
     outdated: state.updates.waiting ? `Version ${v.addon} is ready. The game has ${old}. It needs a full close: exit WoW and it goes in by itself. It loads when you start the game, and your next /reload or logout saves your data with it.` : old === v.addon ? `Version ${v.addon}. Some of its files were changed. That's fine if it was you. Reinstalling brings the originals back.` : `Version ${v.addon} is ready. The game has ${old}.`,
     damaged: `Some of its files are missing. ${state.updates.waiting ? "They come back by themselves once the game is closed." : "Repairing puts them back."}`,
     newer: `Version ${old} is installed. This app comes with an older one, ${v.addon}, so it leaves yours alone.`,

@@ -9,7 +9,7 @@ use sheets_core::handoff;
 use sheets_core::locate::{self, AddonState, Kept, NextStep, SavedFile};
 use sheets_core::model::{Data, LiveFriend, SheetFriend, SCHEMA};
 use sheets_core::share::{checksum, data_for, tabs, Cell, Share, Tab, FOR_THE_APP, LAYOUT};
-use sheets_core::updates::{self, Updates};
+use sheets_core::updates::{self, New, Updates};
 use sheets_core::visual::{canvases, day_text, Canvas};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -27,6 +27,7 @@ const SETTINGS_FILE: &str = "settings.json";
 const ADDON_FILE: &str = "addon.json";
 /// How often to look for new versions, unless someone chose otherwise.
 const UPDATE_HOURS: u64 = 6;
+const LOOK_ON_OPENING: Duration = Duration::from_secs(600);
 const LOOK_AGAIN: Duration = Duration::from_secs(3600);
 
 #[derive(Default, Serialize, Deserialize)]
@@ -241,6 +242,8 @@ pub struct App {
     /// The addon this app installs: its own, or a newer one that was downloaded.
     addon: Mutex<Arc<Addon>>,
     updates: Mutex<UpdateState>,
+    /// One look for new versions at a time: by itself, or because someone asked.
+    looking: Mutex<()>,
     inner: Mutex<Inner>,
     google: Mutex<Google>,
     /// Someone gave up on what they were doing in the browser.
@@ -304,6 +307,12 @@ struct UpdateState {
     /// The last version a friend's addon mentioned. Each is a reason to look once.
     #[serde(skip)]
     heard_of: Option<String>,
+    /// When it last tried, also without an answer.
+    #[serde(skip)]
+    looked: Option<Instant>,
+    /// Someone who only updates when they ask did ask, and the game was open.
+    #[serde(skip)]
+    asked: bool,
 }
 
 #[derive(Serialize)]
@@ -423,6 +432,7 @@ impl App {
             program: std::env::current_exe().ok(),
             addon: Mutex::new(Arc::new(addon)),
             updates: Mutex::default(),
+            looking: Mutex::default(),
             inner: Mutex::new(Inner { settings, shared, newest_addon, ..Default::default() }),
             google: Mutex::new(Google::new(Default::default(), Box::new(SystemStore))),
             gave_up: AtomicBool::new(false),
@@ -597,21 +607,20 @@ impl App {
 
     /// Runs every half minute. Returns true when the window should redraw.
     pub fn update(&self) -> bool {
+        let _turn = self.looking.lock().unwrap_or_else(|e| e.into_inner());
         let before = serde_json::to_string(&*self.updates()).ok();
         let mut installed = false;
         if self.inner().settings.manual_updates {
-            self.look_at_files();
-            self.updates().waiting = false;
+            if self.updates().asked {
+                installed = self.finish_asked();
+            } else {
+                self.look_at_files();
+                self.updates().waiting = false;
+            }
         } else {
             let due = self.updates().next.is_none_or(|at| at <= Instant::now());
             if due {
-                // The game may have been installed after this app.
-                if self.game().is_none() {
-                    if let Some(game) = locate::find_game() {
-                        let _ = self.set_game(game);
-                        installed = true;
-                    }
-                }
+                installed = self.find_missing_game();
                 let _ = self.look_for_updates();
             }
             installed |= self.keep_addon();
@@ -619,12 +628,49 @@ impl App {
         installed || before != serde_json::to_string(&*self.updates()).ok()
     }
 
+    /// Someone is looking at the window, so it should know what is new. Not more often
+    /// than every ten minutes, and the look itself happens in `update`.
+    pub fn window_in_use(&self) {
+        let mut state = self.updates();
+        if state.looked.is_some_and(|at| at.elapsed() > LOOK_ON_OPENING) {
+            state.next = None;
+        }
+    }
+
+    /// When someone presses the button: looks for both parts, and an addon that is
+    /// newer than the one in the game goes in right away if it can.
+    pub fn check_now(&self) -> Result<(), String> {
+        let _turn = self.looking.lock().unwrap_or_else(|e| e.into_inner());
+        self.find_missing_game();
+        let result = self.look_for_updates();
+        // Also when GitHub didn't answer: the app may have a newer one already.
+        self.finish_asked();
+        result
+    }
+
+    /// For those who only update when they ask, it goes on until the addon is in.
+    fn finish_asked(&self) -> bool {
+        let installed = self.keep_addon();
+        let mut state = self.updates();
+        state.asked = state.waiting;
+        installed
+    }
+
+    /// The game may have been installed after this app.
+    fn find_missing_game(&self) -> bool {
+        match self.game().is_none().then(locate::find_game).flatten() {
+            Some(game) => self.set_game(game).is_ok(),
+            None => false,
+        }
+    }
+
     /// Downloads whatever is newer. The app is replaced on disk and starts next time.
-    pub fn look_for_updates(&self) -> Result<(), String> {
+    fn look_for_updates(&self) -> Result<(), String> {
         let result = self.download_updates(&update_source());
         let wait = Duration::from_secs(self.inner().settings.update_hours().max(1) * 3600);
         let mut state = self.updates();
         state.next = Some(Instant::now() + if result.is_ok() { wait } else { LOOK_AGAIN });
+        state.looked = Some(Instant::now());
         state.problem = result.as_ref().err().cloned();
         if result.is_ok() {
             state.checked_at = Some(now());
@@ -632,34 +678,46 @@ impl App {
         result
     }
 
+    /// Each part on its own: a problem with one doesn't hold up the other.
     fn download_updates(&self, updates: &Updates) -> Result<(), String> {
         let app = self.updates().app.clone().unwrap_or_else(|| self.version.clone());
+        let mut result = Ok(());
         for new in updates.newest(&[("addon", &self.addon().version), ("app", &app)])? {
-            if new.part == "addon" {
-                let text = String::from_utf8(updates.download(&new)?).map_err(|e| e.to_string())?;
-                let addon = Addon::from_package(&text)?;
-                if addon.version != new.version {
-                    return Err("The new addon doesn't match its description, so it wasn't used.".into());
-                }
-                // It saves in a way this app can't read yet. The new app comes first.
-                if addon.schema > SCHEMA {
-                    continue;
-                }
-                write_safely(&self.folder.join(ADDON_FILE), &text)?;
-                let mut inner = self.inner();
-                (inner.newest_addon, inner.hand_off_at) = (addon.version.clone(), Some(Instant::now()));
-                drop(inner);
-                *self.addon.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(addon);
-            } else if self.inner().settings.tried_update.as_ref() != Some(&new.version) {
-                let program = self.program.as_ref().ok_or("The app couldn't find its own file.")?;
-                updates::replace_program(program, &updates.download(&new)?, &new.version)?;
-                let mut inner = self.inner();
-                inner.settings.tried_update = Some(new.version.clone());
-                self.save(&inner)?;
-                drop(inner);
-                self.updates().app = Some(new.version);
-            }
+            let done = if new.part == "addon" { self.take_addon(updates, &new) } else { self.take_app(updates, new) };
+            result = result.and(done);
         }
+        result
+    }
+
+    fn take_addon(&self, updates: &Updates, new: &New) -> Result<(), String> {
+        let text = String::from_utf8(updates.download(new)?).map_err(|e| e.to_string())?;
+        let addon = Addon::from_package(&text)?;
+        if addon.version != new.version {
+            return Err("The new addon doesn't match its description, so it wasn't used.".into());
+        }
+        // It saves in a way this app can't read yet. The new app comes first.
+        if addon.schema > SCHEMA {
+            return Ok(());
+        }
+        write_safely(&self.folder.join(ADDON_FILE), &text)?;
+        let mut inner = self.inner();
+        (inner.newest_addon, inner.hand_off_at) = (addon.version.clone(), Some(Instant::now()));
+        drop(inner);
+        *self.addon.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(addon);
+        Ok(())
+    }
+
+    fn take_app(&self, updates: &Updates, new: New) -> Result<(), String> {
+        if self.inner().settings.tried_update.as_ref() == Some(&new.version) {
+            return Ok(());
+        }
+        let program = self.program.as_ref().ok_or("The app couldn't find its own file.")?;
+        updates::replace_program(program, &updates.download(&new)?, &new.version)?;
+        let mut inner = self.inner();
+        inner.settings.tried_update = Some(new.version.clone());
+        self.save(&inner)?;
+        drop(inner);
+        self.updates().app = Some(new.version);
         Ok(())
     }
 
@@ -690,7 +748,10 @@ impl App {
         let mut placed = before;
         self.look_at_files();
         let kept = locate::keep_addon(&game, &addon, &mut placed);
-        self.updates().waiting = kept == Ok(Kept::Waiting);
+        let mut state = self.updates();
+        state.waiting = kept == Ok(Kept::Waiting);
+        state.asked &= state.waiting;
+        drop(state);
         let installed = matches!(kept, Ok(Kept::Installed | Kept::NeedsReload));
         if installed {
             self.updates().needs_reload = kept == Ok(Kept::NeedsReload);
@@ -1215,5 +1276,106 @@ impl App {
             changed = true;
         }
         changed
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    /// Stands in for GitHub, with these releases: the tag, the file's name and what is in it.
+    fn github(releases: Vec<(String, &'static str, Vec<u8>)>) -> String {
+        let list: Vec<_> = releases
+            .iter()
+            .map(|(tag, name, content)| serde_json::json!({"tag_name": tag, "assets": [{"name": name, "size": content.len(), "digest": format!("sha256:{}", updates::sha256(content))}]}))
+            .collect();
+        let list = serde_json::to_vec(&list).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut asked = [0; 4096];
+                let size = stream.read(&mut asked).unwrap_or(0);
+                let asked = String::from_utf8_lossy(&asked[..size]).into_owned();
+                let body = if asked.contains("/releases?") {
+                    &list
+                } else {
+                    releases.iter().find(|(tag, name, _)| asked.contains(&format!("/{tag}/{name} "))).map_or(&list, |(_, _, content)| content)
+                };
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                let _ = stream.write_all(body);
+            }
+        });
+        address
+    }
+
+    /// The addon that comes with the app, as another version.
+    fn addon(version: &str) -> Addon {
+        let mut files = Addon::built_in().files;
+        let old = Addon::built_in().version;
+        for content in files.values_mut() {
+            if let Ok(text) = std::str::from_utf8(content) {
+                *content = text.replace(&old, version).into_bytes();
+            }
+        }
+        Addon::from_package(&Addon { files, ..Addon::built_in() }.package()).unwrap()
+    }
+
+    #[test]
+    fn a_check_updates_the_addon_on_its_own() {
+        let folder = std::env::temp_dir().join(format!("check-now-{}", std::process::id()));
+        let game = folder.join("_forever_");
+        fs::create_dir_all(&game).unwrap();
+        let known = |app: &App| app.updates().clone();
+        let installed = || locate::addon_version(&game).unwrap();
+        let start = |manual: bool| {
+            let app = App::load(folder.clone(), "1.0.0".into());
+            let mut inner = app.inner();
+            (inner.settings.game, inner.settings.manual_updates) = (Some(game.clone()), manual);
+            drop(inner);
+            app
+        };
+        let package = |version: &str| (format!("addon-v{version}"), "addon.json", addon(version).package().into_bytes());
+        for manual in [false, true] {
+            let _ = fs::remove_file(folder.join(ADDON_FILE));
+            let _ = fs::remove_dir_all(game.join("Interface"));
+            let app = start(manual);
+            locate::install_addon(&game, &addon("90.0.0")).unwrap();
+
+            // The app is the newest already, and only the addon is behind.
+            std::env::set_var("CHARACTER_SHEETS_UPDATES", github(vec![package("91.0.0")]));
+            app.check_now().unwrap();
+            assert_eq!((installed().as_str(), known(&app).waiting, known(&app).app), ("91.0.0", false, None));
+
+            // A broken app in the list doesn't keep a good addon away.
+            std::env::set_var("CHARACTER_SHEETS_UPDATES", github(vec![("app-v2.0.0".into(), "character-sheets.exe", b"broken".to_vec()), package("92.0.0")]));
+            let mut app = start(manual);
+            let program = folder.join("character-sheets.exe");
+            fs::write(&program, "the old one").unwrap();
+            app.program = Some(program.clone());
+            assert!(app.check_now().is_err() && fs::read_to_string(&program).unwrap() == "the old one");
+            assert_eq!(installed(), "92.0.0");
+
+            // The game is open and has to be closed: it goes in by itself after that,
+            // also for those who only update when they ask.
+            fs::write(game.join("running"), "").unwrap();
+            fs::remove_file(game.join("Interface/AddOns/CharacterSheets/Gold.lua")).unwrap();
+            std::env::set_var("CHARACTER_SHEETS_UPDATES", github(vec![package("93.0.0")]));
+            app.check_now().unwrap();
+            app.update();
+            assert_eq!((installed().as_str(), known(&app).waiting), ("92.0.0", true));
+            fs::remove_file(game.join("running")).unwrap();
+            assert!(app.update());
+            assert_eq!((installed().as_str(), known(&app).waiting, known(&app).asked), ("93.0.0", false, false));
+
+            // Someone who only updates when they ask gets nothing without asking.
+            std::env::set_var("CHARACTER_SHEETS_UPDATES", github(vec![package("94.0.0")]));
+            app.updates().next = None;
+            app.update();
+            assert_eq!(installed(), if manual { "93.0.0" } else { "94.0.0" });
+        }
+        fs::remove_dir_all(folder).unwrap();
     }
 }
