@@ -14,7 +14,7 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sheets_core::addon::{toc_without_version, version_number, Addon, TOC};
-use sheets_core::google::requests;
+use sheets_core::google::update;
 use sheets_core::model::Data;
 use sheets_core::share::{tabs, Scope, Share, LAYOUT};
 use sheets_core::visual::canvases;
@@ -203,11 +203,11 @@ fn sheet_content(root: &Path) -> Result<String> {
     let names: BTreeMap<String, String> = [("0", "One"), ("1", "Two")].map(|(id, name)| (id.to_string(), name.to_string())).into();
     let share = Share {
         scope: Scope::All, gear: true, bags: true, bank: true, mail: true, professions: true, recipes: true, gold: true, account_names: true,
-        progress: true, talents: true, reputation: true, legacy: true, challenges: true,
+        progress: true, talents: true, reputation: true, legacy: true, challenges: true, history: true,
         ..Default::default()
     };
     let (tabs, canvases) = (tabs(&data, &share, &names), canvases(&data, &share, &names));
-    let sent = requests(&BTreeMap::new(), &tabs, &canvases, ',');
+    let sent = update(&serde_json::Value::Null, &tabs, &canvases);
     let numbered = [format!("sheet version {LAYOUT}"), format!("Number({LAYOUT}.0)]")];
     let all = format!("{tabs:?}{sent:?}").replace(&numbered[0], "sheet version").replace(&numbered[1], "Number]");
     Ok(hash(all.as_bytes()))

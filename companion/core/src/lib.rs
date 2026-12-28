@@ -2,6 +2,7 @@
 pub mod addon;
 pub mod figure;
 pub mod friends;
+pub mod gold;
 pub mod google;
 pub mod handoff;
 pub mod locate;

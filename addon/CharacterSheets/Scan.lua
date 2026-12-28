@@ -204,7 +204,9 @@ function scans.character(char)
 	char.sex = ns.Clean(UnitSex("player")) or char.sex
 	local level = ns.Clean(UnitLevel("player"))
 	char.level = level and level > 0 and level or char.level
+	ns.CloseDay(char)
 	char.money = ns.Clean(GetMoney()) or char.money
+	char.goldDay = ns.Day()
 	char.guild = ns.Clean((GetGuildInfo("player")))
 	char.region = GetCurrentRegionName and GetCurrentRegionName() or char.region
 	-- Forever has rulesets instead of realms, so this can be blank.

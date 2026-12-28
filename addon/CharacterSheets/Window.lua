@@ -127,6 +127,7 @@ local NAV = {
 	{ key = "items", label = "Items", icon = "items" },
 	{ key = "recipes", label = "Recipes", icon = "recipes" },
 	{ key = "progress", label = "Progress", icon = "progress" },
+	{ key = "gold", label = "Gold", icon = "gold" },
 	{ key = "friends", label = "Sharing", icon = "friends" },
 	{ key = "settings", label = "Settings", icon = "settings" },
 }
@@ -150,6 +151,8 @@ local PARTS = {
 		note = "All your characters earn points together, so many points on a low level can hint at others." },
 	{ key = "challenges", label = "Legacy challenges", help = "What is finished, and how many points were earned", note = WARNING, tone = "warn" },
 	{ key = "gold", label = "Gold", help = "Each character's gold and the total" },
+	{ key = "history", label = "Gold history", help = "What they had at the end of each day, as a graph", needs = "gold",
+		note = "It also shows on which days a character's gold changed, and so when it was played." },
 }
 local function Lower(label)
 	return (label:lower():gsub("^legacy", "Legacy"))
@@ -918,6 +921,11 @@ function pages.character(parent)
 		under:SetText(label)
 		facts[index] = { value = value, under = under }
 	end
+	-- The gold leads to how it came about.
+	local purse = CreateFrame("Button", nil, hero)
+	purse:SetPoint("TOPLEFT", facts[1].value, -8, 6)
+	purse:SetPoint("BOTTOMRIGHT", facts[1].under, 8, -6)
+	parent.purse = purse
 
 	local tabs = {}
 	for _, info in ipairs(PARTS) do
@@ -988,7 +996,7 @@ function pages.character(parent)
 		local shown, first, x, private, row = nil, nil, 0, {}, {}
 		for _, info in ipairs(PARTS) do
 			local open, tab = IsOpen(entry, info.key), tabs[info.key]
-			if not open then
+			if not open and (not info.needs or IsOpen(entry, info.needs)) then
 				private[#private + 1] = Lower(info.label)
 			end
 			if tab then
@@ -1067,12 +1075,19 @@ function pages.character(parent)
 			end
 		end
 		local right = 20
+		purse:SetShown(entry.gold ~= nil)
 		for index, value in ipairs({ entry.gold and Money(entry.gold) or false, levels > 0 and math.floor(levels / count + 0.5) or false }) do
 			local fact = facts[index]
 			fact.value:SetShown(value and true or false)
 			fact.under:SetShown(value and true or false)
 			if value then
 				fact.value:SetText(value)
+				if index == 1 then
+					local there = ns.GoldPoints(entry) ~= nil
+					purse:SetScript("OnClick", function() ns.OpenGold(entry) end)
+					purse:EnableMouse(there)
+					fact.under:SetText(there and "Gold over time" or "Gold")
+				end
 				fact.value:ClearAllPoints()
 				fact.value:SetPoint("TOPRIGHT", -right, -24)
 				fact.under:ClearAllPoints()
@@ -1476,6 +1491,7 @@ function pages.items(parent) return Finder(parent, "Items", "items") end
 function pages.recipes(parent) return Finder(parent, "Recipes", "recipes") end
 function pages.progress(parent) return Finder(parent, "Progress", "progress") end
 function pages.search(parent) return Finder(parent, "Results") end
+function pages.gold(parent) return ns.GoldPage(parent, MAIN, function(entry) OpenCharacter(entry) end) end
 
 -- ---- Friends
 
@@ -1737,15 +1753,16 @@ local function WhatLines(lines, choice, accounts)
 	for index, info in ipairs(PARTS) do
 		local switches = {}
 		for column, parts in ipairs(tables) do
-			switches[column] = { on = parts[info.key] == true, set = function(on)
+			local possible = not info.needs or parts[info.needs] == true
+			switches[column] = { on = possible and parts[info.key] == true, enabled = possible, set = function(on)
 				parts[info.key] = on or nil
 				Chosen()
 			end }
 		end
-		lines[#lines + 1] = { icon = info.key == "gold" and "gold" or info.key, text = info.label, sub = #tables == 1 and info.help or nil, switches = switches, last = index == #PARTS and #shared < 2 }
+		lines[#lines + 1] = { icon = info.key, text = info.label, sub = #tables == 1 and (switches[1].enabled and info.help or "Turn on Gold to share this too") or nil, switches = switches, last = index == #PARTS and #shared < 2 }
 		if info.note then
 			for _, parts in ipairs(tables) do
-				if parts[info.key] then
+				if parts[info.key] and (not info.needs or parts[info.needs]) then
 					lines[#lines + 1] = { note = info.note, tone = info.tone }
 					break
 				end
@@ -2080,7 +2097,7 @@ function pages.friends(parent)
 		if friend.sheet then
 			local names = {}
 			for _, info in ipairs(PARTS) do
-				if choice and choice[info.key] then
+				if choice and choice[info.key] and (not info.needs or choice[info.needs]) then
 					names[#names + 1] = Lower(info.label)
 				end
 			end
@@ -2610,12 +2627,12 @@ local function CreateWindow()
 		f.nav[info.key] = button
 	end
 	local top, bottom = skin.Rule(side), skin.Rule(side)
-	top:SetPoint("TOPLEFT", 0, -308)
-	top:SetPoint("TOPRIGHT", 0, -308)
+	top:SetPoint("TOPLEFT", 0, -342)
+	top:SetPoint("TOPRIGHT", 0, -342)
 	bottom:SetPoint("BOTTOMLEFT", 0, 46)
 	bottom:SetPoint("BOTTOMRIGHT", 0, 46)
 	f.roster = skin.List(side, SIDE - 32)
-	f.roster:SetPoint("TOPLEFT", 12, -312)
+	f.roster:SetPoint("TOPLEFT", 12, -346)
 	f.roster:SetPoint("BOTTOMLEFT", 12, 50)
 	f.status = CreateFrame("Button", nil, side)
 	f.status:SetPoint("BOTTOMLEFT", 12, 8)

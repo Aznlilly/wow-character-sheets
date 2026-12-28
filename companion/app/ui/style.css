@@ -172,3 +172,14 @@ tbody tr:hover { background: #ffffff06; } .number { text-align: right !important
 @media (max-width: 1130px) { .editor { grid-template-columns: 1fr; } .editor > :last-child { position: static; } main { padding-inline: 28px; } .spare { display: none; } .setting { grid-template-columns: 1fr; gap: 10px; } .setting h2 { padding-top: 0; } }
 .welcome .btn.quiet { margin-left: -15px; } input::-webkit-calendar-picker-indicator { display: none !important; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Gold over time */
+.purse { display: block; padding: 6px 10px; margin: -6px -10px; border: 0; border-radius: 10px; background: none; text-align: inherit; } .purse:hover:enabled { background: #ffffff0f; } .purse:disabled { cursor: default; color: inherit; } .purse span { display: inline-flex; align-items: center; gap: 6px; }
+.purses { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; } .purses .panel { padding: 13px 16px 14px; } .purses b { display: block; margin-top: 6px; font: 23px/1.2 var(--display); white-space: nowrap; } .purses .faint { white-space: nowrap; }
+@media (max-width: 1130px) { .purses { grid-template-columns: repeat(3, 1fr); } }
+.gold-page .seg button { white-space: nowrap; } .gold-page select { max-width: 260px; }
+.chart { height: 300px; } .chart svg { display: block; } .chart text, .sheet-chart text { font: 12px Figtree; font-variant-numeric: tabular-nums; }
+.key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; } .legend { display: flex; flex-wrap: wrap; gap: 4px 20px; color: var(--dim); font-size: 13px; }
+.days { max-height: 300px; overflow: auto; margin-inline: -22px; } .days thead th { top: 0; font-size: 13px; color: var(--dim); }
+.movers { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 2px 14px; margin: 12px -8px -6px; } .movers .who:hover { background: var(--raised); } .movers b { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sheet-chart { position: relative; background: #f7f5f0; color: #202124; } .sheet-chart > b { position: absolute; left: 20px; top: 12px; font-size: 16px; } .sheet-chart .legend { position: absolute; left: 20px; top: 38px; color: #5f6368; } .sheet-chart svg { display: block; }

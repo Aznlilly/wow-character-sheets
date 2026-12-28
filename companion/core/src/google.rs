@@ -3,8 +3,8 @@
 //! The only permission asked for is `drive.file`: files this app creates. It
 //! can't see anything else in the person's Drive.
 use crate::friends::{fingerprint, plain, valid_id, with_check, Sheet};
-use crate::share::{Cell, Tab, CHECK, EMPTY, FOR_THE_APP, NOT_RECORDED, NOT_SHARED, TAB_IDS};
-use crate::visual::{Canvas, Content, BACK, BAR, BAR_REST, CANVAS_IDS, FIGURE};
+use crate::share::{Cell, Tab, CHECK, EMPTY, FOR_THE_APP, NOT_RECORDED, NOT_SHARED, FIRST_DAY, TAB_IDS};
+use crate::visual::{Canvas, Content, Graph, BACK, BAR, BAR_REST, CANVAS_IDS, FIGURE, GRAPH_IDS};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::blocking::{Client, Response};
 use serde::Deserialize;
@@ -321,7 +321,7 @@ impl Google {
         let token = self.access_token(client)?;
         let (id, about) = match sheet_id {
             Some(id) => {
-                let url = format!("{}/{id}?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets(properties(sheetId,title),tables(tableId),protectedRanges(description))", self.endpoints.sheets);
+                let url = format!("{}/{id}?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets(properties(sheetId,title),tables(tableId),protectedRanges(description),charts(chartId))", self.endpoints.sheets);
                 let reply = self.http.get(url).bearer_auth(&token).send().map_err(offline)?;
                 if reply.status().as_u16() == 404 {
                     return Err(SHEET_GONE.into());
@@ -408,10 +408,74 @@ pub fn update(about: &Value, tabs: &[Tab], canvases: &[Canvas]) -> Vec<Value> {
         .flat_map(|(_, s)| s["tables"].as_array().into_iter().flatten())
         .map(|t| json!({"deleteTable": {"tableId": t["tableId"]}}))
         .collect();
+    out.extend(old_charts(about));
     out.extend(requests(&sheet_names(about), tabs, canvases, separator(about)));
+    out.extend(canvases.iter().flat_map(charts));
     let guarded: BTreeSet<i64> = sheets().filter(|(_, s)| s["protectedRanges"].as_array().into_iter().flatten().any(|p| p["description"] == GUARD)).map(|(id, _)| id).collect();
     out.extend(guards(tabs, canvases, &guarded));
     out
+}
+
+/// The app's own charts, wherever someone moved them. They are made anew every time.
+fn old_charts(about: &Value) -> Vec<Value> {
+    let all = about["sheets"].as_array().into_iter().flatten().flat_map(|s| s["charts"].as_array().into_iter().flatten());
+    all.filter_map(|c| c["chartId"].as_i64()).filter(|id| GRAPH_IDS.contains(id)).map(|id| json!({"deleteEmbeddedObject": {"objectId": id}})).collect()
+}
+
+/// What a page's charts are drawn from, in rows below the page that nobody sees: the
+/// days, and then a row for each line.
+fn numbers_below(canvas: &Canvas) -> Vec<Vec<Value>> {
+    let value = |n: Value, pattern: &str, kind: &str| json!({"userEnteredValue": {"numberValue": n}, "userEnteredFormat": {"numberFormat": {"type": kind, "pattern": pattern}}});
+    let name = |text: &str| json!({"userEnteredValue": {"stringValue": text}});
+    let rows = |graph: &Graph| {
+        let days = std::iter::once(name("Day")).chain(graph.days.iter().map(|day| value(json!(day + FIRST_DAY), "d mmm yyyy", "DATE"))).collect();
+        let lines = graph.lines.iter().map(|line| {
+            std::iter::once(name(&line.name)).chain(line.values.iter().map(|v| v.map_or(json!({}), |v| value(json!(v), "#,##0\"g\"", "NUMBER")))).collect()
+        });
+        std::iter::once(days).chain(lines.collect::<Vec<_>>()).collect::<Vec<Vec<Value>>>()
+    };
+    canvas.graphs.iter().flat_map(rows).collect()
+}
+
+/// Google's own charts, so that people can point at them. They are light, because Google
+/// only draws the names at the side in dark letters.
+fn charts(canvas: &Canvas) -> Vec<Value> {
+    let mut row = canvas.rows.len();
+    canvas.graphs.iter().map(|graph| {
+        let source = |row: usize| json!({"sourceRange": {"sources": [{
+            "sheetId": canvas.id, "startRowIndex": row, "endRowIndex": row + 1, "startColumnIndex": 0, "endColumnIndex": graph.days.len() + 1,
+        }]}});
+        let series: Vec<Value> = graph.lines.iter().enumerate().map(|(at, line)| json!({
+            "series": source(row + 1 + at),
+            "targetAxis": "LEFT_AXIS",
+            "colorStyle": rgb(line.color),
+            "lineStyle": {"width": 2, "type": "SOLID"},
+        })).collect();
+        let chart = json!({"addChart": {"chart": {
+            "chartId": graph.id,
+            "spec": {
+                "title": graph.title,
+                "titleTextFormat": {"fontFamily": "Figtree", "fontSize": 12, "bold": true, "foregroundColorStyle": rgb(0x24272B)},
+                "fontName": "Figtree",
+                "backgroundColorStyle": rgb(crate::visual::PAPER),
+                "hiddenDimensionStrategy": "SHOW_ALL",
+                "basicChart": {
+                    "chartType": if graph.area { "AREA" } else { "LINE" },
+                    "legendPosition": if graph.lines.len() > 1 { "TOP_LEGEND" } else { "NO_LEGEND" },
+                    "headerCount": 1,
+                    "axis": [{"position": "LEFT_AXIS", "viewWindowOptions": {"viewWindowMode": "EXPLICIT", "viewWindowMin": graph.bottom, "viewWindowMax": graph.top}}],
+                    "domains": [{"domain": source(row)}],
+                    "series": series,
+                },
+            },
+            "position": {"overlayPosition": {
+                "anchorCell": {"sheetId": canvas.id, "rowIndex": graph.row, "columnIndex": graph.column},
+                "widthPixels": graph.width, "heightPixels": graph.height,
+            }},
+        }}});
+        row += graph.lines.len() + 1;
+        chart
+    }).collect()
 }
 
 const GUARD: &str = "Character Sheets fills in this tab. Changes made by hand are lost with the next update.";
@@ -433,10 +497,12 @@ pub fn start_over(about: &Value, tabs: &[Tab], canvases: &[Canvas]) -> Vec<Value
     }
     // A spreadsheet can't be without tabs, not even in between.
     let mut out = vec![json!({"addSheet": {"properties": {"sheetId": FOR_NOW, "title": title}}})];
+    out.extend(old_charts(about));
     out.extend(mine.keys().map(|id| json!({"deleteSheet": {"sheetId": id}})));
     let mut there = others;
     there.insert(FOR_NOW, title);
     out.extend(requests(&there, tabs, canvases, separator(about)));
+    out.extend(canvases.iter().flat_map(charts));
     out.extend(guards(tabs, canvases, &BTreeSet::new()));
     out.push(json!({"deleteSheet": {"sheetId": FOR_NOW}}));
     out
@@ -533,6 +599,10 @@ fn cell(c: &Cell, column: &str) -> Value {
                 "userEnteredFormat": {"numberFormat": {"type": "NUMBER", "pattern": pattern}},
             })
         }
+        Cell::Day(day) => json!({
+            "userEnteredValue": {"numberValue": day + FIRST_DAY},
+            "userEnteredFormat": {"numberFormat": {"type": "DATE", "pattern": "d mmm yyyy"}, "horizontalAlignment": "LEFT"},
+        }),
         Cell::Item(s, quality) => json!({
             "userEnteredValue": {"stringValue": s},
             "userEnteredFormat": {"textFormat": {"bold": true, "foregroundColorStyle": rgb(quality_color(*quality))}},
@@ -555,7 +625,9 @@ const ALL_OF_A_CELL: &str = "userEnteredValue,userEnteredFormat,textFormatRuns,n
 
 /// One of the tabs with pictures. Every cell is written, so nothing old stays.
 fn draw(new: Option<&String>, at: usize, canvas: &Canvas, between: char, out: &mut Vec<Value>) {
-    let grid = json!({"rowCount": canvas.rows.len(), "columnCount": canvas.columns.len(), "hideGridlines": true});
+    let below = numbers_below(canvas);
+    let wide = below.iter().map(Vec::len).max().unwrap_or(0).max(canvas.columns.len());
+    let grid = json!({"rowCount": canvas.rows.len() + below.len(), "columnCount": wide, "hideGridlines": true});
     let look = json!({"sheetId": canvas.id, "index": at, "title": new, "gridProperties": grid, "tabColorStyle": rgb(0xE0B040)});
     if new.is_none() {
         // Merged cells would be in the way of a smaller grid.
@@ -640,6 +712,7 @@ fn draw(new: Option<&String>, at: usize, canvas: &Canvas, between: char, out: &m
             }}}));
         }
     }
+    cells.extend(below.iter().cloned());
     let rows: Vec<Value> = cells.into_iter().map(|values| json!({"values": values})).collect();
     out.push(json!({"updateCells": {
         "range": {"sheetId": canvas.id},
@@ -657,6 +730,15 @@ fn draw(new: Option<&String>, at: usize, canvas: &Canvas, between: char, out: &m
                 "fields": "pixelSize,hiddenByUser",
             }}));
             start += same.len();
+        }
+    }
+    for (dimension, start, end) in [("COLUMNS", canvas.columns.len(), wide), ("ROWS", canvas.rows.len(), canvas.rows.len() + below.len())] {
+        if end > start {
+            out.push(json!({"updateDimensionProperties": {
+                "range": {"sheetId": canvas.id, "dimension": dimension, "startIndex": start, "endIndex": end},
+                "properties": {"hiddenByUser": true},
+                "fields": "hiddenByUser",
+            }}));
         }
     }
 }

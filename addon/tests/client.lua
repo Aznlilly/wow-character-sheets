@@ -40,6 +40,12 @@ function Region:HookScript(k, fn)
 end
 function Region:CreateFontString() return Create("FontString", self) end
 function Region:CreateTexture() return Create("Texture", self) end
+function Region:CreateLine()
+	local line = Create("Line", self)
+	return line
+end
+function Region:SetStartPoint(...) self.from = { ... } end
+function Region:SetEndPoint(...) self.to = { ... } end
 function Region:GetText()
 	-- Like the game: a label without text has nil, and only a field has "".
 	if self.kind ~= "EditBox" and (self.shownText or "") == "" then return nil end

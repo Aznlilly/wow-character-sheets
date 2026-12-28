@@ -2,7 +2,7 @@
 //! People can edit their sheets, so columns are found by name and anything
 //! unexpected is skipped.
 use crate::model::{is_secondary, picture_from_link, Challenge, Character, Deed, TalentTree, Milestone, Reputation, Talent, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
-use crate::share::{read_time, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, IN_USE, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, SLOTS, TAB_IDS, CHECK, Cell, Tab};
+use crate::share::{read_time, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, IN_USE, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, SLOTS, TAB_IDS, CHECK, FIRST_DAY, Cell, Tab};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -39,6 +39,7 @@ const CHECK_WAY: &str = "1-";
 const MOST_CHARACTERS: usize = 500;
 const MOST_TEXT: usize = 5_000;
 const MOST_NAME: usize = 60;
+const MOST_DAYS: usize = 1_000;
 const MOST_NUMBER: f64 = 2_000_000_000.0;
 /// Clocks can be a little off. A time later than this would win over every newer copy.
 const AHEAD: i64 = 600;
@@ -84,6 +85,7 @@ pub fn with_check(sheet_id: &str, tabs: &[Tab]) -> Vec<Tab> {
         let row = |r: &Vec<Cell>| r.iter().map(|c| match c {
             Cell::Text(s) | Cell::Item(s, _) => json!(s),
             Cell::Number(n) => json!(n),
+            Cell::Day(day) => json!(day + FIRST_DAY),
         }).collect();
         std::iter::once(t.header.iter().map(|h| json!(h)).collect()).chain(t.rows.iter().map(row)).collect()
     };
@@ -299,7 +301,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     }
     let states = table(6);
     for (part, tab, column) in
-        PARTS.iter().zip([1, 2, 2, 2, 3, 4, 7, 10, 11, 8, 9]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges"]).map(|((p, t), c)| (*p, t, c))
+        PARTS.iter().zip([1, 2, 2, 2, 3, 4, 7, 10, 11, 8, 9, 12]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold history"]).map(|((p, t), c)| (*p, t, c))
     {
         let Some(contents) = table(tab) else { continue };
         let shared = match &states {
@@ -494,6 +496,25 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
             let icon = t.icon(row);
             // Below zero, so it's never taken for one of the game's own numbers.
             all.done.push(Challenge { id: -1 - order as i64, name, category: t.text(row, "Kind").unwrap_or_default(), points, icon, about, order: order as i64, mine });
+        }
+    }
+
+    if let Some(t) = table(12) {
+        let tomorrow = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(i64::MAX, |at| at.as_secs() as i64 / 86_400 + 1);
+        for row in t.rows {
+            let (Some(who), Some(gold)) = (t.text(row, "Character").and_then(|who| index.get(&who).copied()), t.number(row, "Gold")) else { continue };
+            let day = t.int(row, "Day") - FIRST_DAY;
+            // Older than the game is nonsense.
+            if (10_000..=tomorrow).contains(&day) && gold.is_finite() {
+                characters[who].history.push((day, (gold.clamp(0.0, MOST_NUMBER) * 100.0).round() as i64));
+            }
+        }
+        for c in &mut characters {
+            c.history.sort_unstable();
+            c.history.dedup_by_key(|(day, _)| *day);
+            // The last one is the gold there is now.
+            c.gold_day = c.history.pop().map_or(0, |(day, _)| day);
+            c.history.truncate(MOST_DAYS);
         }
     }
 

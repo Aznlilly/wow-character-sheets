@@ -1,11 +1,11 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.18.0"
+ns.version = "0.19.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
-ns.closeBefore = "0.18.0"
+ns.closeBefore = "0.19.0"
 ns.schema = 1 -- how the saved data is laid out
 -- What brings older saved data up to date: ns.upgrades[1] turns layout 1 into 2,
 -- and so on. Whoever raises ns.schema adds a step here. The companion app reads the
@@ -96,6 +96,7 @@ local function InitDB()
 			ns.MarkSeen(friend.choice)
 		end
 	end
+	ns.StartHistories()
 end
 
 -- Why the saved data isn't in use.
@@ -294,6 +295,11 @@ function handlers.PLAYER_LOGOUT()
 	for _, section in ipairs({ "character", "gear", "bags", "progress", "talents", "reputation", "legacy", "challenges" }) do
 		-- What still waits to be read could have changed.
 		if char and current[section] == char.guid and not pending[section] then
+			if section == "character" then
+				-- Midnight can have passed since the gold was last read.
+				ns.CloseDay(char)
+				char.goldDay = ns.Day()
+			end
 			char.scanned[section] = GetServerTime()
 		end
 	end

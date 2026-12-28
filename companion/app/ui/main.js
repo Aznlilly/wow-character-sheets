@@ -36,7 +36,7 @@ function sidebar() {
     h("label", { class: "find" }, svg("search"), h("input", { type: "search", id: "find", placeholder: "Search everything", "aria-label": "Search everything", value: query,
       oninput: e => { query = e.target.value; if (query.trim()) { page = { name: "search" }; draft = null; } else if (page.name === "search") page = { name: "characters" }; drawMain(); },
       onkeydown: e => { if (e.key === "Escape" && query) { query = ""; go({ name: "characters" }); } } }), h("kbd", {}, "Ctrl K")),
-    h("nav", {}, nav("characters", "characters", "Characters"), nav("items", "items", "Items"), nav("recipes", "recipes", "Recipes"), nav("progress", "progress", "Progress"),
+    h("nav", {}, nav("characters", "characters", "Characters"), nav("items", "items", "Items"), nav("recipes", "recipes", "Recipes"), nav("progress", "progress", "Progress"), nav("gold", "history", "Gold"),
       nav("sheets", "sheet", "Sheets", Object.keys(state.shareErrors).length ? alarm("A sheet couldn't be updated") : count(state.shares.length)),
       nav("friends", "friends", "Friends", state.friends.some(f => f.error) ? alarm("A friend's sheet can't be opened") : count(friends))),
     h("div", { class: "roster" }, mine.length > 1 && caption("My accounts"), mine.map((g, i) => fold(`mine-${i}`, g.account || "My characters", g.people, true)),
@@ -137,7 +137,7 @@ function drawMain() {
   drawn = key;
   main.replaceChildren(...[
     state.dataError && page.name !== "settings" && page.name !== "welcome" && h("div", { class: "note error", style: { "margin-bottom": "20px" } }, svg("warn"), state.dataError),
-    character ? characterPage(character) : { characters: charactersPage, items: itemsPage, recipes: recipesPage, progress: progressPage, search: searchPage, sheets: sheetsPage, friends: friendsPage, settings: settingsPage, welcome: welcomePage }[page.name](),
+    character ? characterPage(character) : { characters: charactersPage, items: itemsPage, recipes: recipesPage, progress: progressPage, gold: goldPage, search: searchPage, sheets: sheetsPage, friends: friendsPage, settings: settingsPage, welcome: welcomePage }[page.name](),
   ].filter(Boolean));
   main.scrollTop = scrolled;
 }

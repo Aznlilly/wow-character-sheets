@@ -27,11 +27,16 @@ const PARTS = [
   ["legacy", "Legacy talents", "Their three trees, and where the points are"],
   ["challenges", "Legacy challenges", "What is finished, and how many points were earned"],
   ["gold", "Gold", "Each character's gold and the total"],
+  ["history", "Gold history", "What they had at the end of each day, as a graph"],
 ];
+/** Makes no sense, and isn't shared, without the other one. */
+const NEEDS = { history: "gold" };
+const withNeeds = parts => new Set([...parts].filter(key => !NEEDS[key] || new Set(parts).has(NEEDS[key])));
 /** What two of them say about more than the characters that are shared, shown as soon as they are turned on. */
 const PART_NOTES = {
   legacy: "All your characters earn points together, so many points on a low level can hint at others.",
   challenges: "Challenges and points count for your whole Battle.net account. Whoever sees them could work out that you have characters or accounts you haven't shared.",
+  history: "It also shows on which days a character's gold changed, and so when it was played.",
 };
 const lower = label => label.toLowerCase().replace(/^legacy/, "Legacy");
 const partName = key => PARTS.find(p => p[0] === key)[1];

@@ -10,7 +10,7 @@ use sheets_core::locate::{self, AddonState, Kept, NextStep, SavedFile};
 use sheets_core::model::{Data, LiveFriend, SheetFriend, SCHEMA};
 use sheets_core::share::{checksum, data_for, tabs, Cell, Share, Tab, FOR_THE_APP, LAYOUT};
 use sheets_core::updates::{self, Updates};
-use sheets_core::visual::{canvases, Canvas};
+use sheets_core::visual::{canvases, day_text, Canvas};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -829,6 +829,7 @@ impl App {
             // Enough to fill the preview, and to scroll a little.
             c.rows.truncate(PREVIEW_ROWS * 4);
             c.spots.retain(|s| s.row + s.rows <= c.rows.len());
+            c.graphs.retain(|g| g.row < c.rows.len());
             Preview { title: c.title, header: Vec::new(), rows: Vec::new(), total: 0, canvas: Some(c) }
         });
         drawn
@@ -839,6 +840,11 @@ impl App {
                 for row in &mut t.rows {
                     let mut seen = seen.iter();
                     row.retain(|_| *seen.next().unwrap());
+                    for cell in row {
+                        if let Cell::Day(day) = cell {
+                            *cell = Cell::Text(day_text(*day));
+                        }
+                    }
                 }
                 t.header.retain(|h| !FOR_THE_APP.contains(h));
                 Preview { title: t.title, header: t.header, rows: t.rows, total, canvas: None }

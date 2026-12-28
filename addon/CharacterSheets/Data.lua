@@ -9,7 +9,7 @@ ns.SLOTS = {
 	{ 13, "Trinket 1" }, { 14, "Trinket 2" }, { 16, "Main hand" }, { 17, "Off hand" }, { 18, "Ranged" },
 }
 
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history" }
 
 function ns.FullName(char)
 	return char.surname and (char.name .. " " .. char.surname) or char.name or "?"
@@ -119,7 +119,7 @@ function ns.Entries(everything)
 				end
 				local at, goldAt = time("info"), time("gold")
 				if entry.gold == nil or (char.money and goldAt > entry.goldAt) then
-					entry.gold, entry.goldAt = char.money, goldAt
+					entry.gold, entry.goldAt, entry.goldDay = char.money, goldAt, char.goldDay or ns.Day(ns.PartTime(char, "gold"))
 				end
 				if at > (entry.newest or 0) then
 					entry.newest, entry.char = at, char

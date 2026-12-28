@@ -156,7 +156,7 @@ const reputation = (...known) => known.map((one, i) => one && { id: i + 1, group
 function person(guid, account, name, level, race, className, gold, hoursAgo, parts) {
   const [first, surname] = name.split(" "), at = NOW - hoursAgo * 3600, classFile = className.toUpperCase();
   return { guid, account, name: first, surname, level, race, class: className, classFile, faction: "Alliance", guild: "The Lamplighters", picture: `demo/${classFile}`, money: gold * 10000 + 3475,
-    gear: {}, bags: [], bank: [], mail: [], mailTotal: parts.mail?.length || 0, professions: [], progress: [], talents: [], reputation: [], legacy: [], challenges: { points: 0, most: null, done: [] }, unrecorded: [], private: [], scanned: { character: at, gear: at, bags: at, bank: at, mail: at, professions: at }, ...parts };
+    gear: {}, bags: [], bank: [], mail: [], mailTotal: parts.mail?.length || 0, professions: [], progress: [], talents: [], reputation: [], legacy: [], history: [], goldDay: 0, challenges: { points: 0, most: null, done: [] }, unrecorded: [], private: [], scanned: { character: at, gear: at, bags: at, bank: at, mail: at, professions: at }, ...parts };
 }
 const mail = (sender, subject, days, gold, list) => ({ sender, subject, money: gold * 10000, expiresAt: NOW + days * 86400, items: list.map(([id, count]) => ({ id, count, link: null, name: null })) });
 DATA.characters = [
@@ -180,17 +180,31 @@ DATA.characters = [
     gear: wear(17, "Leather", ["Agility", "Stamina", ""], [[3, "Patched Shoulderpads", 1], [15, "Threadbare Cape", 1], [5, "Dockside Vest", 2], [4, "Striped Sailor's Shirt", 1], [9, "Rope Bracers", 1], [10, "Nimble Fingers", 2], [6, "Many-Pocketed Belt", 2], [7, "Dockside Breeches", 1], [8, "Traveler's Boots", 2], [11, "Borrowed Ring", 2], [16, "Letter Opener", 2], [17, "Butter Knife", 1, "sword"]]),
     bags: [filled(16, 1, [USABLE[4], USABLE[5], ...g("Light Leather", "Linen Cloth")])], unrecorded: ["bank", "mail"], progress: progress({ "unlock Cozy Sleeping Bag": 1, "dungeon The Deadmines": 1 }), professions: crafts([["Leatherworking", 71, 1], ["Skinning", 78], ["First Aid", 40]], 150) }),
 ];
+/** Some months of earning and spending, the way the addon keeps it. */
+function saved(c, index) {
+  let seed = index * 7717 + 11, silver = c.money / 100;
+  const next = () => (seed = seed * 16807 % 2147483647) / 2147483647, today = Math.floor((Date.now() - new Date().getTimezoneOffset() * 6e4) / 864e5), past = [];
+  const daily = Math.max(silver / 90, 150);
+  // Backwards from what there is now.
+  for (let ago = 1; ago <= 130 + index * 40 % 170; ago++) {
+    if (next() < .7) silver -= next() < .05 ? -silver * .22 : (next() - .2) * daily * 1.6;
+    silver = Math.max(silver, 20 + next() * 60);
+    past.unshift([today - ago, Math.floor(silver)]);
+  }
+  return Object.assign(c, { goldDay: today, history: past.filter(([, now], i) => !i || now !== past[i - 1][1]) });
+}
+DATA.characters.forEach(saved);
 // A bank is often recorded less recently than the rest.
 DATA.characters[0].scanned.bank = NOW - 6 * 86400;
 const copy = value => structuredClone(value);
 /** Someone who shares a sheet, or shares in the game when `more` says so. */
 function friend(id, name, minutes, sections, characters, more) {
-  return { id, name, title: `${name}'s characters`, refreshedAt: NOW - minutes * 60, error: null, sections, ...more, data: { ...DATA, characters: characters.map(c => ({ ...c, scanned: { sheet: NOW - minutes * 60 } })) } };
+  return { id, name, title: `${name}'s characters`, refreshedAt: NOW - minutes * 60, error: null, sections, ...more, data: { ...DATA, characters: characters.map((c, i) => ({ ...(sections.includes("history") ? saved(c, i + 5) : c), scanned: { sheet: NOW - minutes * 60 } })) } };
 }
 const share = (id, name, parts, more) => ({ id, name, scope: "accounts", accounts: ["one", "two"], characters: [], skip: [], own: {}, auto: true, accountNames: false, sheetId: `demo-${id}`, title: null, publishedAt: NOW - 240, ...Object.fromEntries(PARTS.map(([key]) => [key, parts.includes(key)])), ...more });
 const EVERYTHING = PARTS.map(p => p[0]);
 const world = {
-  game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: "0.18.0", addonStep: null, versions: { app: "0.19.0", addon: "0.18.0", sheet: 12 }, updates: { app: null, waiting: false, needsReload: false, checkedAt: NOW - 1800, problem: null }, updateHours: 6,
+  game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: "0.19.0", addonStep: null, versions: { app: "0.22.0", addon: "0.19.0", sheet: 15 }, updates: { app: null, waiting: false, needsReload: false, checkedAt: NOW - 1800, problem: null }, updateHours: 6,
   data: DATA, dataError: null, savedAt: NOW - 130, googleReady: true, signedIn: true, shareErrors: {}, friendMinutes: 15, quitOnClose: false, hideInGame: false,
   accounts: [{ id: "one", name: "Main", used: true, characters: 2, savedAt: NOW - 150 }, { id: "two", name: "Alts", used: true, characters: 2, savedAt: NOW - 3 * 86400 }],
   shares: [share("a", "My characters", EVERYTHING, { accountNames: true }), share("b", "What I can craft", ["professions", "recipes"])],
@@ -202,7 +216,7 @@ const world = {
     person("kes", "", "Kestrel Dunn", 37, "Dwarf", "Paladin", 0, 0, { professions: crafts([["Blacksmithing", 214, 2], ["Enchanting", 180, 2], ["Cooking", 150, 1]]) }),
     person("odd", "", "Oddny Marsh", 21, "Human", "Mage", 0, 0, { professions: crafts([["Tailoring", 118, 1], ["Cooking", 96, 1]], 150) }),
     person("hal", "", "Hale Winter", 60, "Night Elf", "Druid", 0, 0, { progress: progress({ "raid Onyxia's Lair": true, "raid Barrow Deeps, last bosses": true, "boss Barrow Deeps": [9, 6], "boss Onyxia's Lair": [1, 0], "door Scholomance": 3, "unlock Riding": 2, "dungeon Scholomance": 8 }, false), professions: crafts([["Alchemy", 300], ["Herbalism", 300], ["Cooking", 300], ["Fishing", 285]]) })])],
-  liveFriends: [friend("sam", "Sam", .3, ["gear", "bags", "bank", "professions", "recipes", "progress", "talents", "reputation", "legacy", "gold"], [
+  liveFriends: [friend("sam", "Sam", .3, ["gear", "bags", "bank", "professions", "recipes", "progress", "talents", "reputation", "legacy", "gold", "history"], [
     person("wren", "Main", "Wren Hollis", 46, "Gnome", "Warlock", 212, 0, { reputation: reputation([4, 2800], [7, 900], [6, 3300], [6, 10400], [5, 200]), legacy: legacy({ "Well Rested": 5, "High Alert": 2, "Frequent Flier": 3, "Diplomat": 4 }), gear: wear(46, "Cloth", ["Intellect", "Stamina", "Increases damage done by spells by up to 14."], [[1, "Cowl of the Last Lantern", 3, "hood"], [2, "Inkstone Pendant", 2], [3, "Mantle of the Last Lantern", 3], [15, "Moth-Eaten Drape", 1], [5, "Robe of the Last Lantern", 4], [9, "Ashen Cuffs", 2], [10, "Handwraps of Small Print", 3], [6, "Cord of the Last Lantern", 2], [7, "Ashen Trousers", 2], [8, "Slippers of Quiet Exits", 3], [11, "Signet of the Lamplighters", 3], [13, "Jar of Night Air", 3, "lamp"], [16, "Contract and Quill", 3, "staff"], [18, "Wand of Low Light", 2, "wand"]]), bags: [filled(16, 2, [USABLE[0], USABLE[1], ...g("Silk Cloth", "Shimmer Dust", "Moonlit Opal")].filter(Boolean))], bank: [filled(28, 5, g("Silk Cloth", "Mithril Bar", "Silver Thread", "Nightbell"))], progress: progress({ "door City of Dalaran": 1, "shortcut Scarlet Monastery": true, "unlock Riding": 1, "unlock Cozy Sleeping Bag": 3, "dungeon The Deadmines": 4, "dungeon Uldaman": 4 }, false), professions: crafts([["Tailoring", 246], ["Mining", 190], ["First Aid", 210]]) }),
     person("tam", "Main", "Tam Ashdown", 52, "Human", "Paladin", 88, 0, { talents: spec("PALADIN", [[5, 5, 5, 4], [0, 3, 5], [5, 5, 1]]), reputation: reputation([4, 900], [5, 1500], [7, 14200], [8, 0], null, [4, 2950], [5, 5100]), legacy: legacy({ "Reinforce": 5, "For Great Honor": 5 }), gear: wear(52, "Plate", ["Strength", "Stamina", ""], [[1, "Greathelm of Open Doors", 3], [3, "Pauldrons of Open Doors", 2], [5, "Lamplighter's Breastplate", 3], [10, "Balanced Gauntlets", 2], [7, "Legplates of Open Doors", 3], [8, "Sabatons of the Toll Road", 2], [16, "Balanced Mithril Sword", 3], [17, "Tollkeeper's Shield", 3]]), bags: [filled(16, 9, [USABLE[2], TREASURE[2], ...g("Thick Hide", "Boar Haunch")])], bank: [filled(28, 3, g("Iron Bar", "Coarse Stone"))], progress: progress({ "raid Onyxia's Lair": 9, "door City of Dalaran": true, "shortcut Blackrock Depths": 1, "unlock Riding": 1, "dungeon Uldaman": 9 }, false), professions: crafts([["Leatherworking", 240], ["Skinning", 252], ["Cooking", 200]]) }),
     person("ivo", "Alts", "Ivo Larkin", 19, "Dwarf", "Hunter", 3, 0, { gear: wear(19, "Leather", ["Agility", "Stamina", ""], [[3, "Patched Shoulderpads", 1], [5, "Dockside Vest", 2], [8, "Traveler's Boots", 2], [16, "Skinner's Hatchet", 2, "axe"], [18, "Brass Hunting Rifle", 2]]), bags: [filled(16, 8, g("Light Leather", "Raw River Trout", "Linen Cloth"))], bank: [filled(28, 6, g("Copper Bar", "Silk Cloth"))], progress: progress({ "dungeon The Deadmines": 2 }, false), professions: crafts([["Blacksmithing", 88, 1], ["Mining", 97], ["Fishing", 45]], 150) })],
@@ -238,6 +252,7 @@ function preview(s) {
   if (any("reputation")) table("Reputation", ["Character", "Group", "Faction", "Standing", "Reputation", "Out of"], who.filter(c => has(c, "reputation")).flatMap(c => c.reputation.map(f => [full(c), f.group, f.name, f.label, f.most ? f.value : "", f.most || ""])));
   if (any("legacy")) table("Legacy talents", ["Character", "Tree", "Talent", "Points", "Out of"], who.filter(c => has(c, "legacy")).flatMap(c => c.legacy.flatMap(t => t.talents.map(one => [full(c), t.name, one.name, one.rank, one.max]))));
   if (any("challenges")) table("Legacy challenges", ["Character", "Category", "Challenge", "Points"], who.filter(c => has(c, "challenges")).flatMap(c => c.challenges.done.map(d => [full(c), d.category, d.name, d.points])));
+  if (any("history") && any("gold")) table("Gold history", ["Character", "Day", "Gold"], who.filter(c => has(c, "history") && has(c, "gold")).flatMap(c => goldPoints({ mine: true, person: "mine", data: DATA }, c).map(([day, copper]) => [full(c), dayText(day), copper / 1e4])));
   if (any("recipes")) table("Recipes", ["Recipe", "Who can make it"], who.filter(c => has(c, "recipes")).flatMap(c => c.professions.flatMap(p => p.recipes).map(id => [[DATA.recipes[id].name, 1], full(c)])));
   return tabs;
 }

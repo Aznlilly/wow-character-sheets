@@ -4,6 +4,8 @@
 const partIcon = key => svg(key, true);
 const partChips = (keys, all = true) => h("div", { class: "chips" }, PARTS.filter(([key]) => all || keys.includes(key)).map(([key, label]) =>
   h("span", { class: keys.includes(key) ? "chip" : "chip off", title: keys.includes(key) ? undefined : "Not shared" }, partIcon(key), label)));
+/** The switch for a part that needs another one can only be used with it. */
+const lacks = (key, parts) => NEEDS[key] && !parts.has(NEEDS[key]);
 const partNote = key => PART_NOTES[key] && h("p", { class: `part-note small ${key === "challenges" ? "warn" : "dim"}` }, PART_NOTES[key]);
 const signIn = () => act("in", () => invoke("sign_in"), "Signed in to Google.");
 const signInButton = () => busy === "in" ? inBrowser() : button("Sign in with Google", signIn, { kind: "main", disabled: busy, id: "sign-in" });
@@ -37,8 +39,8 @@ function toShare(d, only) {
     accounts: scope === "accounts" ? on : [], characters: scope === "characters" ? mine.filter(c => !d.skip.has(c.guid)).map(c => c.guid) : [],
     skip: scope === "characters" ? [] : [...d.skip].filter(guid => { const c = state.data.characters.find(c => c.guid === guid); return !c || on.includes(c.account); }),
     known: d.known,
-    ...Object.fromEntries(PARTS.map(([key]) => [key, d.parts.has(key)])),
-    own: differ ? Object.fromEntries(on.map(id => [id, [...(d.own[id] || d.parts)]])) : {},
+    ...Object.fromEntries(PARTS.map(([key]) => [key, withNeeds(d.parts).has(key)])),
+    own: differ ? Object.fromEntries(on.map(id => [id, [...withNeeds(d.own[id] || d.parts)]])) : {},
   };
 }
 const inSheet = (s, c) => { const d = toDraft(s); return d.on.has(c.account) && !d.skip.has(c.guid); };
@@ -195,7 +197,8 @@ function canvasView(c) {
       left: `${x[s.column]}px`, top: `${y[s.row]}px`, width: `${x[s.column + s.columns] - x[s.column]}px`, height: `${y[s.row + s.rows] - y[s.row]}px`,
       ...(s.fill !== null && { background: color(s.fill) }), ...(s.underline !== null && { "border-bottom": `2px solid ${color(s.underline)}` }),
       color: color(s.color), font: `${s.bold ? 650 : 400} ${s.size * 4 / 3}px/1.2 ${s.display ? "Marcellus" : "Figtree"}`, "justify-content": side[s.across], "align-items": side[s.down],
-    } }, s.content !== "fill" && inside(s)))));
+    } }, s.content !== "fill" && inside(s))),
+      (c.graphs || []).map(g => h("div", { style: { left: `${x[g.column]}px`, top: `${y[g.row]}px`, width: `${g.width}px`, height: `${g.height}px` } }, sheetChart(g)))));
 }
 function paper() {
   const t = previews[previewTab];
@@ -253,9 +256,9 @@ function editor() {
     h("p", { class: "dim small" }, "Names, levels, race, class, faction and guild are always there."),
     d.differ && on.length > 1
       ? [h("table", { class: "matrix" }, h("thead", {}, h("tr", {}, h("th", {}), on.map(a => h("th", {}, a.name)))),
-        h("tbody", {}, PARTS.map(([key, label]) => h("tr", {}, h("td", {}, h("div", { class: "row nowrap" }, svg(key), label)), on.map(a => h("td", {}, toggle(`${key}-${a.id}`, own(a).has(key), yes => flip(own(a), key, yes), `${label} for ${a.name}`))))))),
-        PARTS.filter(([key]) => on.some(a => own(a).has(key))).map(([key]) => partNote(key))]
-      : h("div", {}, PARTS.map(([key, label, help]) => [option(`part-${key}`, key, label, help, d.parts.has(key), yes => flip(d.parts, key, yes)), d.parts.has(key) && partNote(key)])));
+        h("tbody", {}, PARTS.map(([key, label]) => h("tr", {}, h("td", {}, h("div", { class: "row nowrap" }, svg(key), label)), on.map(a => h("td", {}, toggle(`${key}-${a.id}`, own(a).has(key) && !lacks(key, own(a)), yes => flip(own(a), key, yes), `${label} for ${a.name}`, lacks(key, own(a))))))))),
+        PARTS.filter(([key]) => on.some(a => withNeeds(own(a)).has(key))).map(([key]) => partNote(key))]
+      : h("div", {}, PARTS.map(([key, label, help]) => [option(`part-${key}`, key, label, lacks(key, d.parts) ? `${help}. Needs Gold.` : help, withNeeds(d.parts).has(key), yes => flip(d.parts, key, yes), lacks(key, d.parts)), withNeeds(d.parts).has(key) && partNote(key)])));
 
   return h("div", { class: "page" },
     h("header", { class: "row" }, button("", () => { draft = null; render(); }, { kind: "quiet square", icon: "left", title: "Back to sheets" }), h("h1", { class: "grow" }, d.id ? "Edit sheet" : "New sheet"),

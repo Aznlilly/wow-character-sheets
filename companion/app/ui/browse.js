@@ -43,7 +43,7 @@ function totals(mine) {
   const recipes = new Set(mine.flatMap(({ src, c }) => c.professions.flatMap(p => p.recipes.map(id => `${p.name}\n${src.data.recipes[id]?.name}`)))).size;
   const fact = (value, label, kind = "lesser") => h("div", { class: kind }, h("b", {}, value), h("span", {}, label));
   return h("section", { class: "panel" }, h("div", { class: "sum" },
-    h("div", {}, h("b", { class: "coin" }, money(all)), h("span", {}, "Your gold")),
+    h("button", { class: "purse", title: "Show your gold over time", onclick: () => openGold() }, h("b", { class: "coin" }, money(all)), h("span", {}, "Your gold", svg("history", true))),
     accounts.length > 1 && accounts.map(g => fact(money(g.gold), g.account)),
     h("div", { class: "grow" }), fact(mine.length, mine.length === 1 ? "Character" : "Characters", "lesser spare"), recipes > 0 && fact(recipes.toLocaleString(), "Recipes", "lesser spare")),
     accounts.length > 1 && all > 0 && h("div", { class: "split", "aria-hidden": "true" }, accounts.map(g => h("i", { title: `${g.account}: ${money(g.gold)}`, style: { flex: String(Math.max(g.gold, 1)) } }))));
@@ -80,9 +80,9 @@ function characterPage({ src, c }) {
   const known = Object.fromEntries(PARTS.map(([key]) => [key, part(src, c, key)]));
   const open = key => known[key].state !== "private";
   // Recipes are listed under their profession and challenges under the talents, so either one opens that tab.
-  const tabs = PARTS.filter(([key]) => !["recipes", "challenges", "gold"].includes(key)).filter(([key]) => open(key) || (WITH[key] && open(WITH[key])))
+  const tabs = PARTS.filter(([key]) => !["recipes", "challenges", "gold", "history"].includes(key)).filter(([key]) => open(key) || (WITH[key] && open(WITH[key])))
     .map(([key, label]) => [key, key === "legacy" ? "Legacy" : label]);
-  const hidden = PARTS.filter(([key]) => !open(key)).map(([, label]) => lower(label));
+  const hidden = PARTS.filter(([key]) => !open(key) && (!NEEDS[key] || open(NEEDS[key]))).map(([, label]) => lower(label));
   const shown = tabs.some(([key]) => key === tab) ? tab : tabs[0]?.[0];
   const worn = known.gear.from;
   const levels = Object.entries(worn.c.gear).filter(([slot]) => slot !== "4" && slot !== "19").map(([, s]) => item(worn.src, s.id).itemLevel || 0);
@@ -109,7 +109,8 @@ function characterPage({ src, c }) {
     h("header", { class: "hero" }, crest(c, "xl"),
       h("div", {}, h("h1", {}, fullName(c)), h("p", {}, about(c), c.guild && ` of <${c.guild}>`), place && h("p", { class: "small" }, place)),
       h("div", { class: "sum" },
-        open("gold") && h("div", {}, h("b", { class: "coin" }, money(known.gold.from.c.money)), h("span", {}, "Gold")),
+        open("gold") && h("button", { class: "purse", title: open("history") ? "Show their gold over time" : undefined, disabled: !open("history"), onclick: () => openGold(src, c) },
+          h("b", { class: "coin" }, money(known.gold.from.c.money)), h("span", {}, "Gold", open("history") && svg("history", true))),
         average > 0 && h("div", {}, h("b", {}, average), h("span", {}, "Average item level")))),
     h("div", { class: "row nowrap tabrow" }, h("div", { class: "tabs", role: "tablist" }, tabs.map(([key, label]) =>
       h("button", { role: "tab", id: `tab-${key}`, "aria-selected": String(shown === key), onclick: () => { tab = key; render(); } }, svg(key, true), label))),

@@ -38,7 +38,7 @@ fn sample() -> Data {
 fn everything() -> Share {
     Share {
         scope: Scope::All, gear: true, bags: true, bank: true, mail: true,
-        professions: true, recipes: true, progress: true, talents: true, reputation: true, legacy: true, challenges: true, gold: true, ..Default::default()
+        professions: true, recipes: true, progress: true, talents: true, reputation: true, legacy: true, challenges: true, gold: true, history: true, ..Default::default()
     }
 }
 
@@ -138,7 +138,7 @@ fn sheets_saved_by_the_first_version_keep_their_choice() {
 fn full_share_uses_special_names_and_totals_stacks() {
     let data = sample();
     let out = tabs(&data, &everything());
-    assert_eq!(out.len(), 12);
+    assert_eq!(out.len(), 13);
     assert!(format!("{:?}", out[1]).contains("Robe of the Owl"));
     for tab in &out {
         assert!(tab.rows.iter().all(|r| r.len() == tab.header.len()), "{}", tab.title);
@@ -253,7 +253,7 @@ fn working(line: &str, _: &str) -> (u16, String) {
     (200, match line.split(' ').nth(1).unwrap() {
         "/token" => r#"{"access_token":"A","expires_in":3600,"refresh_token":"R","scope":"https://www.googleapis.com/auth/drive.file"}"#,
         "/sheets" => r#"{"spreadsheetId":"NEW","sheets":[{"properties":{"sheetId":71001}}]}"#,
-        "/sheets/NEW?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets(properties(sheetId,title),tables(tableId),protectedRanges(description))" => r#"{"properties":{"importFunctionsExternalUrlAccessAllowed":true,"locale":"de_DE"},"sheets":[{"properties":{"sheetId":71001}},{"properties":{}}]}"#,
+        "/sheets/NEW?fields=properties(importFunctionsExternalUrlAccessAllowed,locale),sheets(properties(sheetId,title),tables(tableId),protectedRanges(description),charts(chartId))" => r#"{"properties":{"importFunctionsExternalUrlAccessAllowed":true,"locale":"de_DE"},"sheets":[{"properties":{"sheetId":71001}},{"properties":{}}]}"#,
         _ => "{}",
     }.into())
 }
@@ -327,6 +327,7 @@ fn as_sheet(data: &Data, share: &Share) -> friends::Sheet {
     let cell = |c: &Cell| match c {
         Cell::Text(s) | Cell::Item(s, _) => serde_json::json!(s),
         Cell::Number(n) => serde_json::json!(n),
+        Cell::Day(day) => serde_json::json!(day + share::FIRST_DAY),
     };
     let tabs = tabs(data, share).iter().map(|t| {
         let header = t.header.iter().map(|h| serde_json::json!(h)).collect();
@@ -347,7 +348,7 @@ fn a_friends_sheet_reads_back_as_published() {
     mine.tooltips.insert("enchanted".into(), vec![line("Main Hand", Some("Sword")), line("Enchanted: +3 Strength", None)]);
     mine.tooltips.insert(format!("item:{id}"), vec![line("Main Hand", Some("Sword"))]);
     let shared = friends::read("SHEET", &as_sheet(&mine, &everything())).unwrap();
-    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges"], "all but the account names");
+    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history"], "all but the account names");
     assert_eq!(shared.data.characters.len(), 4);
     assert_eq!(shared.data.tooltip(&shared.data.characters[0].gear[&16]), mine.tooltip(&mine.characters[0].gear[&16]));
     // Publishing what was read gives the same sheet again, so nothing was lost.
@@ -556,7 +557,7 @@ fn times_survive_the_sheet() {
         let sheet = as_sheet(&data, &everything());
         assert_eq!(friends::read("S", &sheet).unwrap().data.characters[0].last_seen(), at);
         if at == 1_798_391_100 {
-            assert_eq!(sheet.tabs[&71007][1][13], "2026-12-27 17:05 UTC");
+            assert_eq!(sheet.tabs[&71007][1][14], "2026-12-27 17:05 UTC");
         }
     }
     for wrong in ["", "yesterday", "2026-13-01 00:00 UTC", "2026-12-27 17:05"] {
@@ -679,7 +680,7 @@ fn each_account_can_share_something_else() {
     assert!(!serde_json::to_string(&sheet.tabs).unwrap().contains("99.0"));
     let shared = friends::read("S", &sheet).unwrap();
     let find = |name: &str| shared.data.characters.iter().find(|c| c.full_name() == name).unwrap();
-    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "gold"]);
+    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "gold"]);
     assert!(find(&first).private.is_empty());
     let figures = BTreeSet::new();
     let source = |sections| handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(sections), live: false, figures: &figures };
@@ -856,6 +857,7 @@ struct Leaf {
     tables: Vec<String>,
     guarded: bool,
     hidden: bool,
+    charts: Vec<i64>,
 }
 type Book = BTreeMap<i64, Leaf>;
 
@@ -864,6 +866,7 @@ fn about(book: &Book) -> serde_json::Value {
     let sheets: Vec<_> = book.iter().map(|(id, leaf)| serde_json::json!({
         "properties": {"sheetId": id, "title": leaf.name},
         "tables": leaf.tables.iter().map(|t| serde_json::json!({"tableId": t})).collect::<Vec<_>>(),
+        "charts": leaf.charts.iter().map(|id| serde_json::json!({"chartId": id})).collect::<Vec<_>>(),
         "protectedRanges": if leaf.guarded { vec![serde_json::json!({"description": "Character Sheets fills in this tab. Changes made by hand are lost with the next update."})] } else { vec![] },
     })).collect();
     serde_json::json!({"properties": {"locale": "en_US"}, "sheets": sheets})
@@ -882,6 +885,32 @@ fn update(book: &mut Book, sent: &[serde_json::Value]) -> Result<(), String> {
                 return wrong("no such table".into());
             }
             next.values_mut().for_each(|leaf| leaf.tables.retain(|t| t != id));
+            continue;
+        }
+        if kind == "deleteEmbeddedObject" {
+            let Some(leaf) = next.values_mut().find(|leaf| leaf.charts.iter().any(|id| *id == body["objectId"])) else { return wrong("no such chart".into()) };
+            leaf.charts.retain(|id| *id != body["objectId"]);
+            continue;
+        }
+        if kind == "addChart" {
+            let (id, spec) = (body["chart"]["chartId"].as_i64().unwrap(), &body["chart"]["spec"]["basicChart"]);
+            if next.values().any(|leaf| leaf.charts.contains(&id)) {
+                return wrong("a chart with that number already exists".into());
+            }
+            let sources: Vec<_> = spec["domains"].as_array().unwrap().iter().map(|d| &d["domain"]).chain(spec["series"].as_array().unwrap().iter().map(|s| &s["series"])).map(|s| &s["sourceRange"]["sources"][0]).collect();
+            for source in &sources {
+                let Some(leaf) = next.get(&source["sheetId"].as_i64().unwrap()) else { return wrong("numbers from a tab that isn't there".into()) };
+                let number = |key: &str| source[key].as_i64().unwrap();
+                if number("endRowIndex") > leaf.rows || number("endColumnIndex") > leaf.columns || number("endRowIndex") - number("startRowIndex") != 1 || number("endColumnIndex") != sources[0]["endColumnIndex"] {
+                    return wrong(format!("numbers outside the grid: {source}"));
+                }
+            }
+            let anchor = &body["chart"]["position"]["overlayPosition"]["anchorCell"];
+            let Some(leaf) = next.get_mut(&anchor["sheetId"].as_i64().unwrap()) else { return wrong("no such tab".into()) };
+            if anchor["rowIndex"].as_i64().unwrap() >= leaf.rows || anchor["columnIndex"].as_i64().unwrap() >= leaf.columns {
+                return wrong("placed outside the grid".into());
+            }
+            leaf.charts.push(id);
             continue;
         }
         if kind == "clearBasicFilter" {
@@ -984,6 +1013,13 @@ fn update(book: &mut Book, sent: &[serde_json::Value]) -> Result<(), String> {
     Ok(())
 }
 
+/// Gives a character a gold history, with its gold seen on `today`.
+fn saved(c: &mut Character, today: i64, history: &[(i64, i64)]) {
+    (c.history, c.gold_day) = (history.to_vec(), today);
+    c.scanned.insert("history".into(), today * 86_400);
+    c.unrecorded.retain(|p| p != "history");
+}
+
 /// Characters with something of every part.
 fn all_parts() -> Data {
     let mut data = sample();
@@ -996,6 +1032,9 @@ fn all_parts() -> Data {
     progress.scanned.insert("progress".into(), 1_798_300_000);
     progress.unrecorded.retain(|p| p != "progress");
     data.characters.push(progress);
+    for (at, c) in data.characters.iter_mut().enumerate() {
+        saved(c, 20_800 + at as i64, &[(20_600 + at as i64 * 30, 5000), (20_770, 900 * at as i64), (20_795, 7000)]);
+    }
     data
 }
 
@@ -1003,7 +1042,7 @@ fn all_parts() -> Data {
 fn no_two_tabs_share_a_name() {
     let data = all_parts();
     let (plain, pages) = (tabs(&data, &everything()), drawn(&data, &everything()));
-    assert_eq!((plain.len(), pages.len()), (12, 8), "every tab there is");
+    assert_eq!((plain.len(), pages.len()), (13, 9), "every tab there is");
     let mut names: Vec<String> = plain.iter().map(|t| t.title.to_lowercase()).chain(pages.iter().map(|c| c.title.to_lowercase())).collect();
     names.sort();
     assert!(names.windows(2).all(|two| two[0] != two[1]), "{names:?}");
@@ -1020,8 +1059,7 @@ fn google_accepts_every_choice_of_parts() {
         serde_json::from_value::<Share>(share).unwrap()
     };
     let publish = |book: &mut Book, share: &Share| {
-        let names = book.iter().map(|(id, tab)| (*id, tab.name.clone())).collect();
-        update(book, &requests(&names, &tabs(&data, share), &drawn(&data, share), ','))
+        update(book, &google::update(&about(book), &tabs(&data, share), &drawn(&data, share)))
     };
     let own = |title: &str| Leaf { name: title.into(), rows: 100, columns: 26, ..Default::default() };
     let everything = (1 << (PARTS.len() + 1)) - 1;
@@ -1063,7 +1101,7 @@ fn a_new_sheet_starts_with_every_tab_once() {
         assert!(book.values().all(|leaf| leaf.name != title), "{title} twice");
         book.insert(tab["properties"]["sheetId"].as_i64().unwrap(), Leaf { name: title, rows: 1000, columns: 26, ..Default::default() });
     }
-    assert_eq!(book.len(), 20);
+    assert_eq!(book.len(), 22);
     update(&mut book, body("NEW:batchUpdate")["requests"].as_array().unwrap()).unwrap();
 }
 
@@ -1722,7 +1760,7 @@ fn nothing_done_by_hand_stops_an_update() {
     assert!(clean.iter().all(|(id, leaf)| leaf.guarded == (*id != 0)), "Google asks before someone edits our tabs, not theirs");
 
     type Hand = (&'static str, fn(&mut Leaf));
-    let hands: [Hand; 9] = [
+    let hands: [Hand; 10] = [
         ("rows and columns added", |l| (l.rows, l.columns) = (l.rows + 40, l.columns + 9)),
         ("rows and columns removed", |l| (l.rows, l.columns) = (2, 2)),
         ("cells merged", |l| l.merged = vec![[0, l.rows, 0, 2]]),
@@ -1731,6 +1769,7 @@ fn nothing_done_by_hand_stops_an_update() {
         ("filter added", |l| l.filter = true),
         ("filter removed", |l| l.filter = false),
         ("made a table", |l| (l.filter, l.merged, l.tables) = (false, vec![], vec![format!("table of {}", l.name)])),
+        ("our charts taken away", |l| l.charts.clear()),
         ("hidden, protection removed", |l| (l.hidden, l.guarded) = (true, false)),
     ];
     let ours: Vec<i64> = before.keys().copied().filter(|id| *id != 0).collect();
@@ -1769,6 +1808,7 @@ fn checked_sheet(id: &str, data: &Data, share: &Share) -> friends::Sheet {
     let cell = |c: &Cell| match c {
         Cell::Text(s) | Cell::Item(s, _) => serde_json::json!(s),
         Cell::Number(n) => serde_json::json!(n),
+        Cell::Day(day) => serde_json::json!(day + share::FIRST_DAY),
     };
     let mut sheet = as_sheet(data, share);
     for t in friends::with_check(id, &tabs(data, share)) {
@@ -1853,7 +1893,7 @@ fn a_checksum_tells_edits_from_sorting() {
     let read = friends::read("ONE", &empty).unwrap();
     assert!(read.checked && !read.edited && read.data.characters.is_empty());
 }
-const SHEET_VERSION_AT: usize = 14;
+const SHEET_VERSION_AT: usize = 15;
 
 #[test]
 fn nonsense_in_a_sheet_stays_out_of_the_app_and_the_game() {
@@ -2030,4 +2070,105 @@ fn closing_googles_window_says_so_and_waiting_can_stop() {
     let person = std::thread::spawn({ let stop = stop.clone(); move || { std::thread::sleep(Duration::from_millis(200)); stop.store(true, std::sync::atomic::Ordering::Relaxed); } });
     assert_eq!(sign_in.wait(&stop).err().as_deref(), Some("Cancelled."));
     person.join().unwrap();
+}
+
+/// Just characters with gold: { name, account, today, copper, history }.
+fn rich(all: &[(&str, &str, i64, i64, &[(i64, i64)])]) -> Data {
+    let mut data = Data::default();
+    for (name, account, today, money, history) in all {
+        let mut c = Character { guid: format!("Player-1-{name}"), name: name.to_string(), account: account.to_string(), level: 60, money: *money, ..Default::default() };
+        c.scanned.insert("character".into(), today * 86_400);
+        saved(&mut c, *today, history);
+        data.characters.push(c);
+    }
+    data
+}
+
+#[test]
+fn gold_over_time_adds_up_like_in_the_game() {
+    use sheets_core::gold::{chart_days, chart_scale, points, Line};
+    // The same numbers as in the addon's own test.
+    let data = rich(&[("Mira", "LOGIN#1", 4, 95_050, &[(0, 1500), (1, 900)]), ("Alt", "LOGIN#1", -12, 500_000, &[(-12, 5000)])]);
+    assert_eq!(points(&data.characters[1]), [(-12, 500_000), (-11, 500_000)], "today comes after the last day that is over");
+    let line = Line::of(data.characters.iter().map(points).collect());
+    assert_eq!((line.now, line.first, line.last()), (595_050, -12, 4));
+    assert_eq!([-12, -1, 0, 3, 4].map(|day| line.at(day)), [650_000, 650_000, 650_000, 590_000, 595_050]);
+    assert_eq!((line.change(4, 1), line.change(4, 1000), line.peak(4)), (5050, -54_950, (650_000, -12)));
+    for (low, high) in [(0, 0), (0, 90), (4000, 4100), (0, 123_456_789), (99_990_000, 100_000_000), (1, i64::MAX / 1000)] {
+        let (bottom, top) = chart_scale(low, high);
+        assert!(bottom <= low && top >= high && top > bottom, "{low} {high}");
+    }
+    for span in [1, 7, 30, 90, 365, 3650] {
+        let days = chart_days(100, 100 + span, 120);
+        assert!(days.len() <= 122 && days[0] == 100 && days[days.len() - 1] == 100 + span && days.is_sorted_by(|a, b| a < b));
+    }
+}
+
+#[test]
+fn friends_get_the_gold_history_from_a_sheet() {
+    let data = rich(&[("Mira", "LOGIN#1", 20_800, 95_050, &[(20_700, 1500), (20_799, 900)]), ("Alt", "LOGIN#2", 20_810, 500_000, &[]), ("Bram", "LOGIN#1", 20_800, 10, &[(20_600, 1)])]);
+    let read = |share: &Share| friends::read("S", &as_sheet(&data, share)).unwrap();
+    let all = read(&everything());
+    for (here, there) in data.characters.iter().zip(&all.data.characters) {
+        assert_eq!((&here.history, here.gold_day, here.money), (&there.history, there.gold_day, there.money), "{}", here.name);
+    }
+    assert!(all.sections.contains(&"history"));
+    assert!(!friends::read("S", &checked_sheet("S", &data, &everything())).unwrap().edited);
+    // Never without the gold, also when an account has choices of its own.
+    let gone = |shared: &friends::Shared, name: &str| shared.data.characters.iter().find(|c| c.name == name).unwrap().history.is_empty();
+    let poor = Share { gold: false, ..everything() };
+    assert!(!read(&poor).sections.contains(&"history") && gone(&read(&poor), "Mira") && drawn(&data, &poor).iter().all(|c| c.title != "Gold over time"));
+    let own = |parts: &[&str]| Share { own: [("LOGIN#1".to_string(), parts.iter().map(|p| p.to_string()).collect())].into(), ..everything() };
+    assert!(gone(&read(&own(&["history"])), "Mira") && !gone(&read(&own(&["history", "gold"])), "Mira"));
+    let text = |share: &Share| format!("{:?}{:?}", tabs(&data, share), drawn(&data, share));
+    assert!(!text(&poor).contains("20799") && !text(&own(&["gold"])).contains("20799"));
+
+    // What someone typed into the sheet.
+    let mut sheet = as_sheet(&data, &everything());
+    let rows = sheet.tabs.get_mut(&71013).unwrap();
+    for (day, gold) in [("x", 5.0), ("99999999", 5.0), ("-4", 5.0), ("46300", f64::MAX), ("46300", -3.0)] {
+        rows.push(vec!["Mira".into(), day.into(), gold.into()]);
+    }
+    rows.push(vec!["Nobody".into(), 46_300.into(), 1.into()]);
+    rows.reverse();
+    let header = rows.pop().unwrap();
+    rows.insert(0, header);
+    let read = friends::read("S", &sheet).unwrap();
+    let mira = &read.data.characters[0];
+    assert!(mira.history.is_sorted_by(|a, b| a.0 < b.0) && mira.history.iter().all(|(day, silver)| *day > 20_000 && (0..=200_000_000_000).contains(silver)));
+}
+
+#[test]
+fn a_gold_page_says_nothing_about_an_account_outside_the_sheet() {
+    let mine: &[(i64, i64)] = &[(20_600, 5000), (20_790, 7000)];
+    let one = rich(&[("Mira", "LOGIN#1", 20_800, 900_000, mine), ("Bram", "LOGIN#1", 20_799, 100_000, &[(20_700, 2000)])]);
+    let mut both = one.clone();
+    // Older, richer and played later, so any trace of it would show.
+    both.characters.extend(rich(&[("Hidden", "LOGIN#2", 20_900, 77_770_000, &[(20_000, 660_000), (20_850, 880_000)])]).characters);
+    let share = Share { scope: Scope::Accounts, accounts: vec!["LOGIN#1".into()], account_names: true, ..everything() };
+    assert_eq!((tabs(&both, &share), drawn(&both, &share)), (tabs(&one, &share), drawn(&one, &share)));
+    let page = drawn(&one, &share).into_iter().find(|c| c.title == "Gold over time").unwrap();
+    assert_eq!(page.graphs.iter().map(|g| g.title.as_str()).collect::<Vec<_>>(), ["Everyone together, the last 3 months", "Everyone together, since 27 May 2026", "Each character"]);
+    // With the other account, each has its line.
+    let all = drawn(&both, &Share { account_names: true, ..everything() }).into_iter().find(|c| c.title == "Gold over time").unwrap();
+    assert_eq!(all.graphs[2].lines.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Bank alts", "Main"]);
+    assert_eq!(all.graphs[3].lines[0].values[0], None, "nobody's line starts before their first day");
+}
+
+#[test]
+fn many_years_and_characters_still_fit_on_the_gold_page() {
+    let history: Vec<(i64, i64)> = (0..260).map(|at| (17_000 + at * 14, at * 7919 % 100_000)).collect();
+    let names: Vec<String> = (0..60).map(|at| format!("Alt{at}")).collect();
+    let all: Vec<(&str, &str, i64, i64, &[(i64, i64)])> = names.iter().enumerate().map(|(at, name)| (name.as_str(), "LOGIN#1", 20_700, at as i64 * 10_000, &history[..])).collect();
+    let data = rich(&all);
+    let page = drawn(&data, &everything()).into_iter().find(|c| c.title == "Gold over time").unwrap();
+    let each = page.graphs.last().unwrap();
+    assert_eq!((each.lines.len(), each.lines[7].name.as_str()), (8, "All others"));
+    let sum = |at: usize| each.lines.iter().filter_map(|l| l.values[at]).sum::<f64>();
+    assert!((sum(each.days.len() - 1) - page.graphs[1].lines[0].values.last().unwrap().unwrap()).abs() < 0.01, "nobody is missing");
+    let mut book = Book::new();
+    book.insert(0, Leaf { name: "Sheet1".into(), rows: 10, columns: 5, ..Default::default() });
+    let sent = google::update(&about(&book), &tabs(&data, &everything()), &drawn(&data, &everything()));
+    update(&mut book, &sent).unwrap();
+    assert!(serde_json::to_string(&sent).unwrap().len() < 9_000_000);
 }

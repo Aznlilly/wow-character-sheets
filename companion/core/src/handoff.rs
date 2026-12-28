@@ -101,7 +101,8 @@ fn character(c: &Character, source: &Source) -> String {
         .text("faction", c.faction.as_deref())
         .number("at", Some(c.last_seen()).filter(|at| *at > 0))
         .raw("times", &list(PARTS.iter().chain(&["gold"]).filter(|p| if **p == "gold" { shares(p) } else { has(p) }).map(|p| format!("{p}={}", c.part_seen(p)))))
-        .number("money", shares("gold").then_some(c.money));
+        .number("money", shares("gold").then_some(c.money))
+        .number("goldDay", Some(c.gold_day).filter(|day| shares("gold") && *day > 0));
     if source.friend.is_some() {
         t.text("account", Some(&c.account));
     }
@@ -194,6 +195,9 @@ fn character(c: &Character, source: &Source) -> String {
             t.number("value", Some(r.value)).number("most", Some(r.most));
             t.end()
         })));
+    }
+    if has("history") {
+        t.raw("history", &list(c.history.iter().map(|(day, silver)| format!("{{{day},{silver}}}"))));
     }
     if has("challenges") {
         let done = list(c.challenges.done.iter().map(|one| {

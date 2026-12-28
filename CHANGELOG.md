@@ -7,14 +7,26 @@ The app, the addon and the sheets each have their own version. Write what change
 ### App
 
 
-
 ### Addon
-
-
 
 
 ### Sheet
 
+
+## Sheet 15 (2026-12-27)
+
+- New: a page with graphs of gold over time, and a tab with the numbers behind them, when gold history is turned on.
+
+## Addon 0.19.0 (2026-12-27)
+
+- New: remembers how much gold each character had at the end of each day. Older days become weeks and then months, so years of it stay small.
+- New: a Gold tab with a graph over time, and who gained and who lost.
+- New: gold history can be shared with friends. It's off until you turn it on, and needs Gold.
+
+## App 0.22.0 (2026-12-27)
+
+- New: a Gold page with a graph of your gold over time, together or per person, WoW account or character, from 7 days to everything.
+- New: gold history can be shared in a sheet. It's off until you turn it on, and needs Gold.
 
 ## App 0.21.0 (2026-12-27)
 

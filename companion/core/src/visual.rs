@@ -1,12 +1,15 @@
 //! The sheet tabs made to be looked at, with portraits, figures and item icons.
 //! The plain tabs hold the same data for sorting, and friends' apps read those.
+use crate::gold::{chart_days, chart_scale, points, Line};
 use crate::model::{is_secondary, Challenge, Character, Data, Milestone, Reputation, Stack, TalentTree, FULL_PICTURE, PROGRESS_GROUPS, PROGRESS_STATES};
 use crate::share::{Share, LAYOUT, SLOTS};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Every tab id used here, in the order of the tabs.
-pub const CANVAS_IDS: [i64; 8] = [71101, 71102, 71103, 71104, 71105, 71106, 71107, 71108];
+pub const CANVAS_IDS: [i64; 9] = [71101, 71102, 71103, 71104, 71105, 71106, 71107, 71108, 71109];
+/// The same for charts.
+pub const GRAPH_IDS: [i64; 4] = [71201, 71202, 71203, 71204];
 
 /// A tab where every spot has its own place and look, instead of rows of data.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -18,6 +21,34 @@ pub struct Canvas {
     pub rows: Vec<i64>,
     /// Later ones cover earlier ones.
     pub spots: Vec<Spot>,
+    pub graphs: Vec<Graph>,
+}
+
+/// Lines over time, on top of the cells from `row` and `column` on.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Graph {
+    pub id: i64,
+    pub row: usize,
+    pub column: usize,
+    pub width: i64,
+    pub height: i64,
+    pub title: String,
+    /// Filled down to the bottom, which is then nothing at all.
+    pub area: bool,
+    /// Days since 1970.
+    pub days: Vec<i64>,
+    pub lines: Vec<GraphLine>,
+    /// Where the side begins and ends.
+    pub bottom: f64,
+    pub top: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GraphLine {
+    pub name: String,
+    pub color: u32,
+    /// In gold, for each of the days. None before the first record.
+    pub values: Vec<Option<f64>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -72,6 +103,14 @@ const TILE: u32 = 0x282B2F;
 const TEXT: u32 = 0xF1EFE9;
 const DIM: u32 = 0xA3A29C;
 const GOLD: u32 = 0xF0C75E;
+const GOOD: u32 = 0x63D08C;
+const BAD: u32 = 0xFF8B7B;
+/// Behind charts.
+pub const PAPER: u32 = 0xF7F5F0;
+/// For lines on it, always handed out in this order. Checked for people who see fewer colors.
+const LINES: [u32; 7] = [0x257DE0, 0xF47230, 0x00B894, 0xF2A600, 0xEE7FAC, 0x008A17, 0x6A4CE2];
+const OTHERS: u32 = 0x85837D;
+const GOLD_LINE: u32 = 0xB07A00;
 
 fn class_color(c: &Character) -> u32 {
     let class = c.class_file.as_deref().or(c.class.as_deref()).unwrap_or_default();
@@ -143,7 +182,7 @@ fn money(copper: i64) -> String {
 
 impl Canvas {
     fn new(at: usize, title: &'static str, columns: &[i64]) -> Canvas {
-        Canvas { id: CANVAS_IDS[at], title, columns: columns.to_vec(), rows: vec![24], spots: Vec::new() }
+        Canvas { id: CANVAS_IDS[at], title, columns: columns.to_vec(), rows: vec![24], spots: Vec::new(), graphs: Vec::new() }
     }
 
     fn row(&mut self, height: i64) -> usize {
@@ -239,6 +278,7 @@ pub fn canvases(data: &Data, share: &Share, names: &BTreeMap<String, String>) ->
     if !known.is_empty() {
         out.push(reputation(&known));
     }
+    out.extend(gold(share, names, &chosen));
     if chosen.iter().any(|c| shows(c, "legacy") || shows(c, "challenges")) {
         out.push(legacy(&chosen, &shows));
     }
@@ -594,6 +634,130 @@ fn talents(known: &[&Character]) -> Canvas {
         page.row(16);
     }
     page.done()
+}
+
+/// How everyone's gold went, with charts. It counts up to the last day anything here was
+/// recorded and not to today: a sheet that changed by itself would be sent every day.
+fn gold(share: &Share, names: &BTreeMap<String, String>, chosen: &[&Character]) -> Option<Canvas> {
+    let known: Vec<&Character> = chosen.iter().copied().filter(|c| share.shares(c, "history") && c.recorded("history")).collect();
+    let all = Line::of(known.iter().map(|c| points(c)).collect());
+    let today = all.last();
+    if known.is_empty() || all.first >= today {
+        return None;
+    }
+    let mut page = Canvas::new(8, "Gold over time", &[24, 190, 190, 190, 190, 190, 24]);
+    let title = page.heading("Gold over time", 3);
+    page.text(title, 4, 2, format!("Up to {}", day_text(today)), 10, DIM).across = 2;
+    page.row(8);
+    let change = |copper: i64| match copper {
+        -99..=99 => ("No change".to_string(), DIM),
+        1.. => (format!("+{}", money(copper - copper % 100)), GOOD),
+        _ => (format!("\u{2212}{}", money(-copper - -copper % 100)), BAD),
+    };
+    let whole = |copper: i64| money(if copper >= 100 { copper - copper % 100 } else { copper });
+    let (label, value, under) = (page.row(26), page.row(34), page.row(24));
+    let (most, when) = all.peak(today);
+    let tiles = [
+        ("Now", whole(all.now), GOLD, String::new()),
+        ("7 days", change(all.change(today, 7)).0, change(all.change(today, 7)).1, String::new()),
+        ("30 days", change(all.change(today, 30)).0, change(all.change(today, 30)).1, String::new()),
+        ("Since the start", change(all.now - all.at(all.first)).0, change(all.now - all.at(all.first)).1, day_text(all.first)),
+        ("Highest", whole(most), TEXT, day_text(when)),
+    ];
+    page.fill(label, 1, 3, 5, PANEL);
+    for (at, (name, text, color, more)) in tiles.into_iter().enumerate() {
+        page.text(label, at + 1, 1, format!("   {name}"), 9, DIM).down = 2;
+        page.text(value, at + 1, 1, format!("  {text}"), 17, color).display = true;
+        page.text(under, at + 1, 1, format!("   {more}"), 9, DIM).down = 0;
+    }
+
+    let graph = |page: &mut Canvas, title: String, first: i64, lines: Vec<(String, u32, Line)>| {
+        page.row(14);
+        let row = page.row(300);
+        let days = chart_days(first, today, 120);
+        let values: Vec<Vec<Option<i64>>> = lines.iter().map(|(_, _, line)| days.iter().map(|day| (*day >= line.first || *day == today).then(|| line.at(*day))).collect()).collect();
+        let all = || values.iter().flatten().flatten().copied();
+        let (bottom, top) = chart_scale(all().min().unwrap_or(0), all().max().unwrap_or(0));
+        page.graphs.push(Graph {
+            id: GRAPH_IDS[page.graphs.len()],
+            row, column: 1, width: 950, height: 300, title,
+            area: lines.len() == 1 && bottom == 0,
+            days,
+            lines: lines.into_iter().zip(values).map(|((name, color, _), values)| GraphLine {
+                name, color, values: values.into_iter().map(|v| v.map(|copper| (copper / 100) as f64 / 100.0)).collect(),
+            }).collect(),
+            bottom: bottom as f64 / 10_000.0, top: top as f64 / 10_000.0,
+        });
+    };
+    let who = if known.len() > 1 { "Everyone together".to_string() } else { known[0].full_name() };
+    if today - all.first > 100 {
+        graph(&mut page, format!("{who}, the last 3 months"), today - 90, vec![(who.clone(), GOLD_LINE, all.clone())]);
+    }
+    graph(&mut page, format!("{who}, since {}", day_text(all.first)), all.first, vec![(who, GOLD_LINE, all.clone())]);
+    // Which account someone is on is a choice of its own.
+    let mut accounts: Vec<(&str, Vec<&Character>)> = Vec::new();
+    for c in known.iter().filter(|_| share.account_names) {
+        match accounts.iter_mut().find(|(id, _)| *id == c.account) {
+            Some((_, list)) => list.push(c),
+            None => accounts.push((&c.account, vec![c])),
+        }
+    }
+    accounts.sort_by_key(|(id, _)| names.get(*id));
+    let line = |list: &[&Character]| Line::of(list.iter().map(|c| points(c)).collect());
+    if accounts.len() > 1 {
+        let lines = accounts.iter().map(|(id, list)| (names.get(*id).cloned().unwrap_or_default(), line(list))).collect();
+        graph(&mut page, "Each account".into(), all.first, colored(lines));
+    }
+    if known.len() > 1 {
+        graph(&mut page, "Each character".into(), all.first, colored(known.iter().map(|c| (c.full_name(), line(&[c]))).collect()));
+        page.row(16);
+        let row = page.row(28);
+        for (at, name) in ["Who gained and who lost", "Now", "7 days", "30 days", "Highest"].into_iter().enumerate() {
+            let spot = page.text(row, at + 1, 1, name, 9, DIM);
+            (spot.across, spot.underline) = (if at == 0 { 0 } else { 2 }, Some(BAR_REST));
+        }
+        let mut lines: Vec<(&Character, Line)> = known.iter().map(|c| (*c, line(&[c]))).collect();
+        lines.sort_by_key(|(_, l)| std::cmp::Reverse(l.change(today, 30)));
+        for (c, l) in lines {
+            let row = page.row(28);
+            page.text(row, 1, 1, c.full_name(), 11, class_color(c)).bold = true;
+            let (week, month) = (change(l.change(today, 7)), change(l.change(today, 30)));
+            for (at, (text, color)) in [(whole(l.now), TEXT), week, month, (whole(l.peak(today).0), DIM)].into_iter().enumerate() {
+                page.text(row, at + 2, 1, text, 10, color).across = 2;
+            }
+        }
+    }
+    Some(page.done())
+}
+
+/// "27 Dec 2026"
+pub fn day_text(day: i64) -> String {
+    let text = crate::share::time(day * 86_400);
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut parts = text.split([' ', '-']).map(|p| p.parse::<usize>().unwrap_or(0));
+    let (year, month, day) = (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0));
+    format!("{day} {} {year}", months.get(month.wrapping_sub(1)).unwrap_or(&""))
+}
+
+/// Everyone's color goes by their place in the list and not by who has the most. With
+/// many, the largest get their own line and the others share one.
+fn colored(lines: Vec<(String, Line)>) -> Vec<(String, u32, Line)> {
+    let mut order: Vec<usize> = (0..lines.len()).collect();
+    order.sort_by_key(|at| std::cmp::Reverse(lines[*at].1.now));
+    let alone = if lines.len() > LINES.len() + 1 { LINES.len() } else { lines.len() };
+    let own: BTreeSet<usize> = order.into_iter().take(alone).collect();
+    let (mut out, mut rest) = (Vec::new(), Vec::new());
+    for (at, (name, line)) in lines.into_iter().enumerate() {
+        if own.contains(&at) {
+            out.push((name, *LINES.get(out.len()).unwrap_or(&OTHERS), line));
+        } else {
+            rest.push(line);
+        }
+    }
+    if !rest.is_empty() {
+        out.push(("All others".into(), OTHERS, Line::together(rest)));
+    }
+    out
 }
 
 /// What every faction thinks of everyone.

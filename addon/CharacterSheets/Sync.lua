@@ -16,7 +16,7 @@ local PIECE = 225 -- the game allows 255 bytes, and each piece carries a header
 local DENSE = 240 -- the same without base64, which makes everything a third longer
 local BATCH = 6000
 local MOST_PIECES, MOST_CHARACTERS, MOST_REQUESTS = 600, 60, 20
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "gold" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "gold", "history" }
 local IS_PART = {}
 for _, part in ipairs(PARTS) do
 	IS_PART[part] = true
@@ -197,6 +197,11 @@ local function Allowed(choice, guid, accountKey)
 	return own == true and choice or own or nil
 end
 
+-- The history says more than the gold there is now, so it never goes without it.
+local function Has(allowed, part)
+	return allowed[part] == true and (part ~= "history" or allowed.gold == true)
+end
+
 -- Marks every character there is now, of one account or all, as decided on.
 function ns.MarkSeen(choice, accountKey)
 	choice.seen = choice.seen or {}
@@ -222,7 +227,7 @@ function ns.WhatTheySee(friend)
 		if allowed then
 			characters[entry.key] = true
 			for _, part in ipairs(PARTS) do
-				if allowed[part] then
+				if Has(allowed, part) then
 					parts[part] = parts[part] or {}
 					parts[part][entry.key] = true
 				end
@@ -474,6 +479,13 @@ function PACK.reputation(found)
 	end
 	return out
 end
+function PACK.history(found)
+	local out = {}
+	for index, row in ipairs(found.data) do
+		out[index] = { row[1], row[2] }
+	end
+	return out
+end
 function PACK.challenges(found)
 	local out = { { 0, found.data.points or 0, found.data.most or 0 } }
 	for _, done in ipairs(found.data.done) do
@@ -643,9 +655,10 @@ local function Shareable(friend)
 			add("info", accountNames and "named" or "", function() return Info(entry, accountNames) end)
 			for _, part in ipairs(PARTS) do
 				if part == "progress" and not Peer(friend).takesProgress or (part == "legacy" or part == "challenges") and not Peer(friend).takesLegacy
-					or (part == "talents" or part == "reputation") and not Peer(friend).takesTalents then
+					or (part == "talents" or part == "reputation") and not Peer(friend).takesTalents
+					or part == "history" and not Peer(friend).takesHistory then
 					-- An addon from before there were any would only keep asking what it is.
-				elseif not allowed[part] then
+				elseif not Has(allowed, part) then
 					private[#private + 1] = part
 				else
 					used[part] = true
@@ -1077,6 +1090,7 @@ local function SendVersion(friend)
 	peer.queue[#peer.queue + 1] = "N:deeds"
 	peer.queue[#peer.queue + 1] = "N:legacy"
 	peer.queue[#peer.queue + 1] = "N:talents"
+	peer.queue[#peer.queue + 1] = "N:history"
 	Wake(0.1)
 end
 
@@ -1503,6 +1517,17 @@ function READ.reputation(char, data)
 	end
 end
 
+function READ.history(char, data)
+	local tomorrow = ns.Day() + 1
+	char.history = {}
+	for _, row in ipairs(Rows(data, 1000)) do
+		local last, day = char.history[#char.history], Number(row[1])
+		if day > 10000 and day <= tomorrow and (not last or day > last[1]) then
+			char.history[#char.history + 1] = { day, Number(row[2], 1e10) }
+		end
+	end
+end
+
 function READ.challenges(char, data)
 	local most = 0
 	char.challenges = { points = 0, done = {} }
@@ -1918,7 +1943,7 @@ local function Greeted(name, kind, secret, theirSecret)
 	-- A new greeting means a new start on their side, also after a crash.
 	peer.name, peer.online = name, true
 	peer.have, peer.outline, peer.incoming, peer.queue = nil, nil, nil, {}
-	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds, peer.takesLegacy, peer.takesTalents = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds, peer.takesLegacy, peer.takesTalents, peer.takesHistory = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	friend.theirSecret, friend.linked, friend.last = theirSecret, true, name
 	for _, list in ipairs({ hellos, guesses }) do
 		for index = #list, 1, -1 do
@@ -1998,6 +2023,8 @@ local function Received(prefix, text, channel, sender)
 				peer.takesLegacy = true
 			elseif text == "N:talents" then
 				peer.takesTalents = true
+			elseif text == "N:history" then
+				peer.takesHistory = true
 			elseif text == "P:1" then
 				if not peer.plain then
 					peer.plain = true

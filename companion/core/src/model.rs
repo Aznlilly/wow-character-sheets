@@ -118,6 +118,12 @@ pub struct Character {
     pub reputation: Vec<Reputation>,
     pub legacy: Vec<TalentTree>,
     pub challenges: Challenges,
+    /// What there was at the end of a day: days since 1970 and silver, oldest first.
+    /// A day that is missing was like the one before.
+    pub history: Vec<(i64, i64)>,
+    /// The day `money` was seen, where the player lives. 0 when nobody said.
+    #[serde(rename = "goldDay")]
+    pub gold_day: i64,
     /// The parts of `PARTS` the addon hasn't seen yet. Without this, a bank nobody
     /// opened would look like an empty one.
     pub unrecorded: Vec<String>,
@@ -129,7 +135,7 @@ pub struct Character {
 }
 
 /// The parts of a character that are recorded, shared and shown on their own.
-pub const PARTS: [&str; 11] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges"];
+pub const PARTS: [&str; 12] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history"];
 
 /// One of a character's three class trees or three Legacy trees, with the talents that have points.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -379,6 +385,7 @@ impl Character {
             "reputation" => self.reputation.is_empty(),
             "legacy" => self.legacy.iter().all(|t| t.talents.is_empty()),
             "challenges" => self.challenges.done.is_empty() && self.challenges.points == 0,
+            "history" => self.history.is_empty(),
             _ => self.professions.iter().all(|p| p.recipes.is_empty()),
         }
     }
@@ -435,7 +442,7 @@ impl Character {
             self.picture = other.picture.or(self.picture.take());
         }
         if has("gold") {
-            self.money = other.money;
+            (self.money, self.gold_day) = (other.money, other.gold_day);
         }
         if has("gear") {
             self.gear = other.gear;
@@ -463,6 +470,9 @@ impl Character {
         }
         if has("challenges") {
             self.challenges = other.challenges;
+        }
+        if has("history") {
+            self.history = other.history;
         }
     }
 
@@ -810,6 +820,11 @@ pub fn picture_from_link(link: &str) -> Option<String> {
     picture(&format!("Player-{server}-{number:X}"), region, 10).filter(|p| link.strip_suffix(FULL_PICTURE) == Some(p))
 }
 
+fn history_row(row: &Value) -> Option<(i64, i64)> {
+    let mut parts = row.numbered().filter_map(|(_, v)| v.int());
+    Some((parts.next()?, parts.next()?))
+}
+
 fn character(guid: &str, name: String, v: &Value) -> Character {
     let mut professions: Vec<Profession> = v
         .get("professions")
@@ -855,6 +870,8 @@ fn character(guid: &str, name: String, v: &Value) -> Character {
         faction: v.get("faction").str(),
         guild: v.get("guild").str(),
         money: v.get("money").int().unwrap_or(0),
+        gold_day: v.get("goldDay").int().unwrap_or(0),
+        history: v.get("history").numbered().filter_map(|(_, row)| history_row(row)).collect(),
         gear: v.get("gear").numbered().map(|(slot, s)| (slot, stack(s))).collect(),
         bags: containers(v.get("bags")),
         bank: containers(v.get("bank")),

@@ -1,4 +1,5 @@
 //! What a person chose to share, and the sheet tabs that come out of it.
+use crate::gold;
 use crate::model::{is_secondary, Character, Data, Stack, FULL_PICTURE, PARTS};
 use crate::visual::Canvas;
 use serde::{Deserialize, Serialize};
@@ -7,7 +8,7 @@ use std::collections::BTreeMap;
 /// The version of the sheets this app makes: which tabs and columns they have, and
 /// how they look. `versions check` raises it when any of that changes, and existing
 /// sheets are then laid out again.
-pub const LAYOUT: u32 = 14;
+pub const LAYOUT: u32 = 15;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -49,6 +50,8 @@ pub struct Share {
     pub challenges: bool,
     /// Each character's gold, with totals for the characters in this sheet only.
     pub gold: bool,
+    /// What it was at the end of each day. Only goes with the gold.
+    pub history: bool,
     /// WoW accounts that share something else than the choices above: their
     /// parts, "gold" included.
     pub own: BTreeMap<String, Vec<String>>,
@@ -85,7 +88,10 @@ impl Share {
     /// Whether this sheet has a part of this character.
     pub fn shares(&self, c: &Character, part: &str) -> bool {
         match self.own.get(&c.account) {
-            Some(parts) => parts.iter().any(|p| p == part),
+            Some(parts) => {
+                let has = |part: &str| parts.iter().any(|p| p == part);
+                has(part) && (part != "history" || has("gold"))
+            }
             None => self.usually(part),
         }
     }
@@ -124,6 +130,7 @@ impl Share {
             "legacy" => self.legacy,
             "challenges" => self.challenges,
             "gold" => self.gold,
+            "history" => self.history && self.gold,
             _ => false,
         }
     }
@@ -147,6 +154,8 @@ pub enum Cell {
     Number(f64),
     /// An item name, colored by quality.
     Item(String, Option<i64>),
+    /// Days since 1970.
+    Day(i64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -160,7 +169,7 @@ pub struct Tab {
 }
 
 /// Every tab id this app may create. A tab that is no longer wanted is removed.
-pub const TAB_IDS: [i64; 12] = [71001, 71002, 71003, 71004, 71005, 71006, 71007, 71008, 71009, 71010, 71011, 71012];
+pub const TAB_IDS: [i64; 13] = [71001, 71002, 71003, 71004, 71005, 71006, 71007, 71008, 71009, 71010, 71011, 71012, 71013];
 
 pub const SLOTS: [(i64, &str); 19] = [
     (1, "Head"), (2, "Neck"), (3, "Shoulder"), (15, "Back"), (5, "Chest"), (4, "Shirt"), (19, "Tabard"),
@@ -185,6 +194,9 @@ fn details(data: &Data, stack: &Stack) -> Cell {
     });
     text(lines.collect::<Vec<_>>().join(LINE_BREAK))
 }
+
+/// Where Google starts counting days: this many before 1970.
+pub const FIRST_DAY: i64 = 25_569;
 
 /// Columns that only friends' apps read. They are in the sheet, but hidden.
 pub const FOR_THE_APP: [&str; 5] = ["Icon", "Picture", PLACE, SHEET_VERSION, CHECK];
@@ -232,7 +244,7 @@ fn deeds(a: &crate::model::Milestone, state: &str) -> String {
 
 /// A bank is often much older than the bags. Friends' apps use these to keep the
 /// newest copy of each part.
-pub const PART_TIMES: [(&str, &str); 12] = [
+pub const PART_TIMES: [(&str, &str); 13] = [
     ("gear", "Gear recorded"),
     ("bags", "Bags recorded"),
     ("bank", "Bank recorded"),
@@ -245,6 +257,7 @@ pub const PART_TIMES: [(&str, &str); 12] = [
     ("legacy", "Legacy recorded"),
     ("challenges", "Challenges recorded"),
     ("gold", "Gold recorded"),
+    ("history", "Gold history recorded"),
 ];
 
 /// "2026-12-27 17:05 UTC", which people can read and friends' apps can too.
@@ -584,6 +597,15 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
         });
     }
 
+    if any("history") {
+        // The last row of each is the gold they have now.
+        let rows = having("history")
+            .filter(|c| c.recorded("history"))
+            .flat_map(|c| gold::points(c).into_iter().map(move |(day, copper)| vec![text(c.full_name()), Cell::Day(day), Cell::Number(copper as f64 / 10_000.0)]))
+            .collect();
+        tabs.push(Tab { id: TAB_IDS[12], title: "Gold history", header: vec!["Character", "Day", "Gold"], rows });
+    }
+
     if having("gold").count() > 1 {
         let gold = |copper: i64| Cell::Number(copper as f64 / 10_000.0);
         let mut accounts: BTreeMap<&str, i64> = BTreeMap::new();
@@ -612,7 +634,7 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
     tabs.push(Tab {
         id: TAB_IDS[6],
         title: "What's shared",
-        header: ["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold", "Last recorded", SHEET_VERSION]
+        header: ["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold history", "Gold", "Last recorded", SHEET_VERSION]
             .into_iter()
             .chain(PART_TIMES.map(|(_, title)| title))
             .collect(),
