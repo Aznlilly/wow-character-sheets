@@ -476,6 +476,8 @@ function talentSets(c) {
   }).sort((a, b) => b.active - a.active || a.set - b.set);
 }
 const standing = r => r.most > 0 ? `${r.value.toLocaleString()} / ${r.most.toLocaleString()}` : "";
+/** Addons before 0.27 only recorded the names. Without any list there is nothing to wait for. */
+const detailedChallenges = () => { const all = Object.values(sources[0]?.data.challenges || {}); return !all.length || all.some(d => d.group || d.needs.length); };
 /** What is finished and what is left, in the groups of the game: { name, rows, subs, mine, others, total }. */
 function challengeGroups(c) {
   const all = Object.values(sources[0]?.data.challenges || {}), key = d => `${d.category}\n${d.name}`, known = new Map(all.map(d => [key(d), d]));

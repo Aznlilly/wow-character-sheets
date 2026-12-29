@@ -7,11 +7,16 @@ The app, the addon and the sheets each have their own version. Write what change
 ### App
 
 
+
 ### Addon
 
 
 ### Sheet
 
+
+## App 0.27.1 (2026-12-28)
+
+- Fix: with several accounts, Legacy challenges are in the groups of the game as soon as one of them has recorded those, also for accounts that weren't played since. Until then, the page says how to get them.
 
 ## Sheet 19 (2026-12-28)
 

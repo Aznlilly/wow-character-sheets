@@ -654,6 +654,7 @@ impl Data {
 
     /// Adds another account's data. The most recent copy of each part of a character wins.
     pub fn merge(&mut self, other: Data) {
+        let better_list = other.challenge_list() > self.challenge_list();
         for (id, item) in other.items {
             let known = self.items.entry(id).or_default();
             if known.name.is_none() {
@@ -674,7 +675,9 @@ impl Data {
                 _ => drop(self.talents.insert(class, trees)),
             }
         }
-        if self.challenges.len() < other.challenges.len() {
+        // Addons before 0.27 didn't record the groups and what each one asks for. Accounts that
+        // weren't played since still have such a list, so length alone says nothing.
+        if better_list {
             self.challenges = other.challenges;
         }
         for (link, lines) in other.tooltips {
@@ -686,7 +689,19 @@ impl Data {
                 None => self.characters.push(c),
             }
         }
+        for done in self.characters.iter_mut().flat_map(|c| &mut c.challenges.done) {
+            if let Some(known) = self.challenges.get(&done.id).filter(|known| known.name == done.name && done.needs.is_empty()) {
+                (done.category, done.group, done.needs, done.order) = (known.category.clone(), known.group.clone(), known.needs.clone(), known.order);
+            }
+        }
         self.sort();
+    }
+
+    /// How good the list of challenges is: with the groups of the game, then the newest one.
+    fn challenge_list(&self) -> (bool, bool, i64) {
+        let detailed = self.challenges.values().any(|one| one.group.is_some() || !one.needs.is_empty());
+        let newest = self.characters.iter().filter_map(|c| c.scanned.get("challenges")).max();
+        (!self.challenges.is_empty(), detailed, newest.copied().unwrap_or(0))
     }
 
     fn sort(&mut self) {

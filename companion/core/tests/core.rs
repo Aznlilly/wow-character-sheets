@@ -1549,6 +1549,23 @@ fn legacy_goes_through_a_sheet() {
 }
 
 #[test]
+fn an_account_that_was_not_played_since_does_not_hide_the_groups() {
+    let new = Data::from_lua(LEGACY.as_bytes()).unwrap();
+    // The same list from an addon before 0.27, on another account and seen later.
+    let old = LEGACY.replace(r#"["group"] = "Classes", "#, "").replace(r#", ["needs"] = { { ["name"] = "Freeze a boar", ["most"] = 40 } }"#, "")
+        .replace("Player-1", "Player-2").replace(r#"["challenges"] = 1798300000"#, r#"["challenges"] = 1798390000"#);
+    let old = Data::from_lua(old.as_bytes()).unwrap();
+    assert!(old.challenges.len() == new.challenges.len() && old.challenges.values().all(|one| one.group.is_none() && one.needs.is_empty()));
+    for (first, second) in [(&new, &old), (&old, &new)] {
+        let mut both = first.clone();
+        both.merge(second.clone());
+        assert_eq!(both.challenges, new.challenges);
+        let groups: Vec<_> = both.characters.iter().flat_map(|c| &c.challenges.done).filter(|d| d.id == 101).map(|d| (d.group.as_deref(), d.needs.len())).collect();
+        assert_eq!(groups, [(Some("Classes"), 1); 2]);
+    }
+}
+
+#[test]
 fn talents_alone_say_nothing_about_the_whole_account() {
     let data = Data::from_lua(LEGACY.as_bytes()).unwrap();
     let share = Share { challenges: false, ..everything() };

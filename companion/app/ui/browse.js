@@ -269,6 +269,7 @@ function challenges(src, c, who) {
     () => h("div", { class: "inside" }, g.subs.map(sub => group(sub, `${key}/${sub.name}`)), g.rows.map(d => one(d, `${key}//${d.name}`))));
   return h("section", { class: "stack" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "Challenges"), h("span", { class: "gold" }, `${all.points}${all.most ? ` of ${all.most}` : ""} points earned`)),
     h("p", { class: "faint small" }, `Points are earned by all characters of ${src.mine ? "your" : "a"} Battle.net account together.`),
+    !detailedChallenges() && h("p", { class: "dim small" }, "The groups of the game and what each challenge asks for aren't recorded yet. In WoW, type /reload, wait about ten seconds, then type /reload again."),
     h("div", { class: "hits" }, challengeGroups(c).map(g => group(g, `${who}/challenges/${g.name}`))));
 }
 /** Where the points are, and below that the challenges. Each can be shared without the other. */
