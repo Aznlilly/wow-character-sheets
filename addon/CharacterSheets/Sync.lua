@@ -839,14 +839,28 @@ local function Digest(sums)
 end
 
 local dense = true -- until this game refuses such a message
-local function CheckLater(friend)
+local function CheckLater(friend, sent)
 	local peer = Peer(friend)
-	if not peer.rows or peer.partly or peer.checking then
+	if not peer.rows or peer.partly then
 		return
 	end
+	if sent then
+		peer.checkAt = GetTime() + 90
+		peer.checkBy = peer.checkBy or GetTime() + 300
+	end
+	if peer.checking or not peer.checkAt then
+		return
+	end
+	-- Every change says what it builds on, so while they keep coming most losses show by
+	-- themselves. This one is for when it gets quiet, and otherwise now and then.
 	peer.checking = true
-	C_Timer.After(20, function()
+	C_Timer.After(math.max(1, math.min(peer.checkAt, peer.checkBy) - GetTime()), function()
 		peer.checking = false
+		if peers[friend] == peer and peer.checkAt and GetTime() < math.min(peer.checkAt, peer.checkBy) - 1 then
+			CheckLater(friend)
+			return
+		end
+		peer.checkAt, peer.checkBy = nil, nil
 		if peers[friend] ~= peer or not peer.online or not peer.have or #peer.queue > 0 or peer.dirty then
 			return
 		end
@@ -977,6 +991,9 @@ function Pump()
 		return
 	end
 	local result = Send(name, text)
+	if friend then
+		Peer(friend).said = GetTime()
+	end
 	if result == R.AddonMessageThrottle or result == R.ChannelThrottle then
 		Wake(3)
 		return
@@ -1010,7 +1027,7 @@ function Pump()
 		elseif Peer(friend).leaving then
 			GoneOffline(friend)
 		else
-			CheckLater(friend)
+			CheckLater(friend, not text:find("^[EN]:"))
 		end
 	end
 	-- Dungeons and battlegrounds allow one message a second.
@@ -1152,22 +1169,93 @@ function ns.Push(friend)
 		ns.PassOnFriends(friend)
 	end
 	Changed()
+	return #peer.queue > 0
 end
 
--- Changes often come in bursts, such as looting, so they are sent together.
-local pushing = false
-function ns.QueuePush()
-	if pushing or not ns.db then
+-- Playing changes something every few seconds, and every message counts towards what the
+-- game lets addons send. So changes are gathered and go out together. The first one after
+-- a quiet while goes soon, and then there is a pause: a short one for what friends would
+-- notice, a longer one for what goes on all the time, like gold, bags and experience.
+-- Whatever waits goes along with the next message, always as it is by then.
+local SETTLE, SHORT, LONG = 5, 15, 60
+local NOTICED = { level = true, gear = true, talents = true, legacy = true, challenges = true }
+local lastPush, dueAt, hurry = -LONG * 10, nil, 0
+
+local function Pause(section)
+	if not section or GetTime() < hurry then
+		return 0 -- chosen by the player, or about to log out
+	elseif NOTICED[section] then
+		return SHORT
+	end
+	local online = 0
+	for _, friend in ipairs(ns.db.friends) do
+		online = online + (Peer(friend).online and 1 or 0)
+	end
+	-- Logging out takes no time in an inn or a city, so less waits there.
+	return math.max(IsResting() and LONG / 2 or LONG, online * 6)
+end
+
+local function PushAll()
+	packed = {}
+	local sent = false
+	for _, friend in ipairs(ns.db.friends) do
+		sent = ns.Push(friend) or sent
+	end
+	packed = nil
+	return sent
+end
+
+-- section: what was recorded, or nil for what the player chose.
+function ns.QueuePush(section)
+	if not ns.db then
 		return
 	end
-	pushing = true
-	C_Timer.After(5, function()
-		pushing, packed = false, {}
-		for _, friend in ipairs(ns.db.friends) do
-			ns.Push(friend)
+	local at = math.max(GetTime() + SETTLE, lastPush + Pause(section))
+	if dueAt and dueAt <= at then
+		return
+	end
+	dueAt = at
+	local function Due()
+		if dueAt ~= at then
+			return -- something else was more urgent
+		elseif not CanSend() then
+			-- After the fight, with everything that changed until then.
+			C_Timer.After(3, Due)
+			return
 		end
-		packed = nil
-	end)
+		dueAt = nil
+		if PushAll() then
+			lastPush = GetTime()
+		end
+	end
+	C_Timer.After(at - GetTime(), Due)
+end
+
+-- Outside inns and cities, logging out takes 20 seconds. That's enough to send the rest.
+local function Leaving()
+	hurry = GetTime() + 25
+	if dueAt then
+		ns.QueuePush()
+	end
+end
+
+-- Logging out at once. The rest goes in a few messages or not at all: friends get
+-- whatever is missing when both are online again.
+local function LastWords()
+	if not dueAt or not CanSend() then
+		return
+	end
+	PushAll()
+	local left = 6
+	for _, friend in ipairs(ns.db.friends) do
+		local peer = Peer(friend)
+		if peer.online and peer.name and MayTalk(friend) and #peer.queue <= left then
+			left = left - #peer.queue
+			for _, text in ipairs(peer.queue) do
+				Send(peer.name, text)
+			end
+		end
+	end
 end
 
 local function SendHave(friend)
@@ -1269,7 +1357,7 @@ local function LookAgain()
 			if peer.here and GetTime() - peer.heard > SILENT then
 				GoneOffline(friend)
 				ns.Greet(friend)
-			elseif peer.here and #peer.queue == 0 and MayTalk(friend) then
+			elseif peer.here and #peer.queue == 0 and MayTalk(friend) and GetTime() - (peer.said or 0) > LOOK - 10 then
 				peer.queue[1] = "N:here"
 				Wake(0.1)
 			end
@@ -2312,8 +2400,15 @@ frame:SetScript("OnEvent", function(_, event, ...)
 		Heard((...))
 	elseif event == "BN_INFO_CHANGED" or event == "BN_CONNECTED" or event == "BN_DISCONNECTED" then
 		CheckPresence()
+	elseif event == "PLAYER_CAMPING" or event == "PLAYER_QUITING" then
+		Leaving()
 	elseif event == "PLAYER_LOGOUT" then
 		CheckPresence()
+		-- Saying goodbye matters more.
+		local ok, problem = pcall(LastWords)
+		if not ok then
+			ns.errors.sync = tostring(problem)
+		end
 		for _, name in ipairs(goodbyes) do
 			Send(name, "B:1")
 		end
@@ -2352,7 +2447,7 @@ if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix and C_EncodingUtil then
 	frame:RegisterEvent("PLAYER_LOGOUT")
 	frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 	frame:RegisterEvent("CHAT_MSG_SYSTEM")
-	for _, event in ipairs({ "BN_INFO_CHANGED", "BN_CONNECTED", "BN_DISCONNECTED" }) do
+	for _, event in ipairs({ "BN_INFO_CHANGED", "BN_CONNECTED", "BN_DISCONNECTED", "PLAYER_CAMPING", "PLAYER_QUITING" }) do
 		pcall(frame.RegisterEvent, frame, event)
 	end
 	C_Timer.NewTicker(LOOK, LookAgain)

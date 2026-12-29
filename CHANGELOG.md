@@ -13,8 +13,13 @@ The app, the addon and the sheets each have their own version. Write what change
 
 
 
+
 ### Sheet
 
+
+## Addon 0.25.0 (2026-12-28)
+
+- New: changes reach friends together, about once a minute, instead of every few seconds. New gear, talents and levels still arrive within seconds.
 
 ## Addon 0.24.1 (2026-12-28)
 

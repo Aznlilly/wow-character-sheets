@@ -1,7 +1,7 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.24.1"
+ns.version = "0.25.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
@@ -135,6 +135,7 @@ function ns.Run(section)
 	if not char then
 		return
 	end
+	local level = char.level
 	local ok, result = pcall(ns.scans[section], char)
 	if not ok then
 		ns.errors[section] = tostring(result)
@@ -143,7 +144,7 @@ function ns.Run(section)
 		if result then
 			char.scanned[section] = GetServerTime()
 			current[section] = char.guid
-			ns.QueuePush()
+			ns.QueuePush(char.level ~= level and "level" or section)
 		end
 	end
 	if ns.RefreshWindow then
