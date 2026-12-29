@@ -986,22 +986,40 @@ fn legacy(chosen: &[&Character], shows: &dyn Fn(&Character, &str) -> bool) -> Ca
             page.row(8);
             let row = page.row(26);
             page.text(row, 1, 7, "Challenges finished", 11, TEXT).bold = true;
-            let mut kinds: Vec<(&str, Vec<&Challenge>)> = Vec::new();
+            // In the groups of the game, with this character's own ones by name.
+            let mut groups: Vec<(&str, Vec<&Challenge>)> = Vec::new();
             for one in &c.challenges.done {
-                match kinds.iter_mut().find(|(kind, _)| *kind == one.category) {
+                let name = one.group.as_ref().unwrap_or(&one.category);
+                match groups.iter_mut().find(|(group, _)| group == name) {
                     Some((_, list)) => list.push(one),
-                    None => kinds.push((&one.category, vec![one])),
+                    None => groups.push((name, vec![one])),
                 }
             }
-            for line in kinds.chunks(TREES) {
-                let row = page.row(24);
-                for (i, (kind, list)) in line.iter().enumerate() {
-                    page.text(row, 1 + i * 4, 2, *kind, 10, DIM);
-                    let spot = page.text(row, 3 + i * 4, 1, list.len().to_string(), 10, TEXT);
+            for (group, list) in groups {
+                let (own, others): (Vec<&Challenge>, Vec<&Challenge>) = list.into_iter().partition(|one| one.mine);
+                page.row(6);
+                let row = page.row(26);
+                page.text(row, 1, 2, group, 10, DIM).bold = true;
+                if !others.is_empty() {
+                    let spot = page.text(row, 5, 7, format!("{} finished by another character", others.len()), 9, DIM);
                     spot.across = 2;
-                    let names = list.iter().take(25).map(|one| if one.mine { one.name.clone() } else { format!("{} (another character)", one.name) });
-                    let more = (list.len() > 25).then(|| format!("and {} more", list.len() - 25));
-                    spot.note = Some(names.chain(more).collect::<Vec<_>>().join("\n"));
+                    let more = (others.len() > 25).then(|| format!("and {} more", others.len() - 25));
+                    spot.note = Some(others.iter().take(25).map(|one| one.name.clone()).chain(more).collect::<Vec<_>>().join("\n"));
+                }
+                for line in own.chunks(TREES) {
+                    let row = page.row(34);
+                    page.row(4);
+                    for (i, one) in line.iter().enumerate() {
+                        let picture = one.icon.map_or(Content::Text(String::new()), |icon| Content::Picture(format!("https://render.worldofwarcraft.com/forever-us/icons/56/{icon}.jpg")));
+                        let spot = page.put(row, 1 + i * 4, 1, 1, picture);
+                        (spot.fill, spot.across) = (Some(TILE), 1);
+                        let kind = one.group.is_some().then_some(&one.category);
+                        spot.note = Some([Some(&one.name), kind, one.about.as_ref()].into_iter().flatten().cloned().collect::<Vec<_>>().join("\n"));
+                        page.text(row, 2 + i * 4, 1, format!("  {}", one.name), 10, TEXT).bold = true;
+                        // The day alone, without a time.
+                        let day: String = one.day.map(|day| time(day * 86_400).chars().take(10).collect()).unwrap_or_default();
+                        page.text(row, 3 + i * 4, 1, day, 9, DIM).across = 2;
+                    }
                 }
             }
         }

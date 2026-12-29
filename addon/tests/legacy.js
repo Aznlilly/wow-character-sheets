@@ -13,8 +13,14 @@ module.exports = world => {
         [1189] = { { 7, "Gourmand", 600, 600, 0, 3 } },
       }
     end
+    Game.above = { [1001] = "Classes" }
+    Game.criteria = {
+      [101] = { { "Freeze a boar", true } },
+      [103] = { { "Reach the ice", true }, { "Hold it", false, 40, 150 } },
+      [202] = { { nil, false, 0, 1, 201 } },
+    }
     Game.challenges = {
-      { "Mage", { { 101, "First Frost", true, true }, { 102, "Cold Hands", true, false }, { 103, "Deep Winter", false, false } } },
+      { "Mage", { { 101, "First Frost", true, true }, { 102, "Cold Hands", true, false }, { 103, "Deep Winter", false, false } }, 1001 },
       { "World", { { 202, "Second Wind", false, false, 201 } } },
     }
     Game.steps[201] = { 201, "First Wind", true, true }
@@ -35,6 +41,7 @@ module.exports = world => {
   settle();
 
   A(`local char = NS.Character()
+    check("scanned without a problem: " .. tostring(NS.errors.challenges), NS.errors.challenges == nil)
     check("the talents with points", talents(char) == "Working Overtime 3/5, Well Rested 5/5, Thrill of Adventure 1/5")
     check("points in each tree", char.legacy[1].spent == 3 and char.legacy[2].spent == 6 and char.legacy[3].spent == 0 and char.legacy[3].name == "Resourcefulness")
     check("what it does at its rank", char.legacy[2].talents[1].about == "Gives 25% more.")
@@ -62,7 +69,26 @@ module.exports = world => {
       if line.tree then trees = trees + 1; for _, t in ipairs(line.tree) do if t.text == "Master Chef" then found = t end end end
     end
     check("every tree, also without points", trees == 3 and found.rank == 0 and found.row == 2 and found.column == 2)
-    check("own challenges are there", lines(list):find("7741 of 7765 points earned", 1, true) and lines(list):find("Mage/1 finished by another character/1 of 3", 1, true))
+    check("own challenges are there", lines(list):find("7741 of 7765 points earned", 1, true) and lines(list):find("Classes/1 finished by another character/1 of 3", 1, true) and not lines(list):find("First Frost", 1, true))
+    -- Groups, what is in them, and what each one asks for, all by clicking.
+    local function press(text)
+      for _, line in ipairs(list.lines) do if (line.text or line.heading) == text then line.click() return end end
+      error("no line called " .. text)
+    end
+    press("Classes"); check("its groups", lines(list):find("Mage/1 finished by another character/1 of 3", 1, true))
+    press("Mage"); check("finished ones say when", lines(list):find("First Frost/Do First Frost./2 Jan", 1, true) and lines(list):find("Cold Hands/Do Cold Hands./By another character", 1, true))
+    check("how far the others are", lines(list):find("Deep Winter/Do Deep Winter./1 of 2", 1, true))
+    press("Deep Winter")
+    local steps = {}
+    for _, line in ipairs(list.lines) do if line.step then steps[line.step] = line end end
+    check("what it asks for", steps["Reach the ice"].state == "done" and steps["Hold it"].state == nil and steps["Hold it"].right == "40 of 150")
+    press("Deep Winter"); press("Classes"); check("closed again", not lines(list):find("Mage/", 1, true))
+    press("World"); press("Second Wind")
+    local named; for _, line in ipairs(list.lines) do if line.step == "First Wind" then named = true end end
+    check("a challenge that asks for another one", named)
+    -- Another character's day isn't kept, and neither is a step of a finished one.
+    check("only its own day", char.challenges.done[1].day == 20455 and char.challenges.done[2].day == nil)
+    check("steps are kept apart", char.challengeSteps[103][2] == 40 and char.challengeSteps[101] == nil and not anywhere(char.challenges, "40"))
     NS.OpenWindow("characters"); NS.SearchFor("well rested")
     check("found by name", lines(CharacterSheetsWindow.pages.search.list):find("Well Rested/.*5/5.*/Adventure talent"))
     NS.SearchFor("")`);
@@ -104,7 +130,9 @@ module.exports = world => {
   B(`local got = theirs("Player-9-000A").challenges
     check("challenges arrive", got.points == 7741 and got.most == 7765 and #got.done == 3 and got.done[1].mine and got.done[2].mine == nil)
     local groups = NS.Challenges(got)
-    check("with their names", groups[1].name == "Mage" and groups[1].done[1].about.name == "First Frost" and groups[1].left[1].name == "Deep Winter" and groups[2].done[1].about.name == "First Wind")
+    check("with their names", groups[1].name == "Classes" and groups[1].subs[1].name == "Mage" and groups[1].subs[1].rows[1].about.name == "First Frost" and groups[1].subs[1].rows[1].day == 20455 and groups[1].subs[1].rows[2].day == nil and groups[1].subs[1].rows[3].about.name == "Deep Winter" and groups[2].rows[1].about.name == "First Wind")
+    local who = theirs("Player-9-000A")
+    check("how far they are is theirs alone", who.challengeSteps == nil and NS.ChallengeSteps(groups[1].subs[1].rows[3])[2].have == nil and NS.ChallengeSteps(groups[1].subs[1].rows[1])[1].done)
     NS.OpenWindow("characters")
     for _, line in ipairs(CharacterSheetsWindow.roster.lines) do if line.text == "Mira Vale" then line.click() end end
     CharacterSheetsWindow.pages.character.tabs.legacy:Click()
@@ -112,6 +140,10 @@ module.exports = world => {
 
   const before = sent.a;
   A(`Fire("TRAIT_CONFIG_UPDATED"); Fire("ACHIEVEMENT_EARNED")`);
+  settle();
+  A(`local at = NS.Character().scanned.challenges
+    Game.criteria[103][2][3] = 90; Fire("CRITERIA_UPDATE"); RunTimers()
+    check("steps move on", NS.Character().challengeSteps[103][2] == 90 and NS.Character().scanned.challenges == at)`);
   settle();
   if (sent.a !== before) throw new Error("Legacy that stayed the same was sent again");
   A(`Game.challenges[1][2][3][3], Game.challenges[1][2][3][4], Game.renown = true, true, 7742

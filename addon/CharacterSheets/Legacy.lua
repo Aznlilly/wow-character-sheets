@@ -161,38 +161,97 @@ local function Earned(id)
 	return C_Traits and C_Traits.GetTraitCurrencyForAchievement and ns.Clean(C_Traits.GetTraitCurrencyForAchievement(POINTS, id)) or 0
 end
 
+-- What a challenge asks for, as in the game when it's opened, and how much of that this
+-- character has. `most` is only there for what is counted, like a skill of 150.
+local COUNTED = EVALUATION_TREE_FLAG_PROGRESS_BAR or 1
+local function Needs(id, name)
+	local needs, have = {}, nil
+	for index = 1, GetAchievementNumCriteria and ns.Clean(GetAchievementNumCriteria(id)) or 0 do
+		-- The game would also say which character did it. That name isn't kept.
+		local text, kind, completed, quantity, most, _, flags, asset = GetAchievementCriteriaInfo(id, index)
+		text, quantity, most = ns.Filled(text), ns.Clean(quantity) or 0, ns.Clean(most) or 0
+		if not text and ns.Clean(kind) == (CRITERIA_TYPE_ACHIEVEMENT or 8) and asset then
+			text = ns.Filled((select(2, GetAchievementInfo(asset))))
+		end
+		local counted = most > 0 and bit.band(ns.Clean(flags) or 0, COUNTED) == COUNTED
+		needs[index] = { name = text or name, most = counted and most or nil }
+		local part = ns.Clean(completed) and (counted and most or 1) or counted and math.min(quantity, most) or 0
+		if part > 0 then
+			have = have or {}
+			have[index] = part
+		end
+	end
+	return needs[1] and needs or nil, have
+end
+
+-- Days since 1970, like the gold history has them, from the parts the game gives.
+local function DayDone(month, day, year)
+	month, day, year = ns.Clean(month), ns.Clean(day), ns.Clean(year)
+	if not (month and day and year) or month < 1 or day < 1 then
+		return nil
+	end
+	year = year < 100 and year + 2000 or year
+	-- Counted from March, so a leap day is the last of its year.
+	if month < 3 then
+		year, month = year - 1, month + 12
+	end
+	return 365 * year + math.floor(year / 4) - math.floor(year / 100) + math.floor(year / 400) + math.floor((153 * (month - 3) + 2) / 5) + day - 719469
+end
+
+-- The heading a group of challenges is under in the game, or nil when it is one itself.
+local function Above(category)
+	local name, parent = GetCategoryInfo(category)
+	local above
+	for _ = 1, 5 do
+		if not parent or parent <= 0 then
+			break
+		end
+		local next, further = GetCategoryInfo(parent)
+		above, parent = ns.Filled(next) or above, further
+	end
+	return ns.Filled(name), above
+end
+
 function ns.scans.challenges(char)
 	if not (GetCategoryList and GetAchievementInfo and C_MajorFactions) then
 		return nil
 	end
-	local known, done, order = {}, {}, 0
-	local function add(category, ...)
+	local known, done, steps, order = {}, {}, {}, 0
+	local function add(category, group, ...)
 		-- The game would also say which character finished it. That name isn't kept.
-		local id, name, _, completed, _, _, _, about, _, icon, _, guild, mine = ...
+		local id, name, _, completed, month, day, year, about, _, icon, _, guild, mine = ...
 		if not id or known[id] or guild or not ns.Filled(name) then
 			return
 		end
 		order = order + 1
-		known[id] = { name = name, category = category, order = order, points = Earned(id), icon = ns.Clean(icon), about = ns.Filled(about) }
+		local needs, have = Needs(id, name)
+		known[id] = { name = name, category = category, group = group, order = order, points = Earned(id), icon = ns.Clean(icon), about = ns.Filled(about), needs = needs }
+		local own = ns.Clean(completed) and ns.Clean(mine) and true or nil
 		if ns.Clean(completed) then
-			done[#done + 1] = { id = id, mine = ns.Clean(mine) and true or nil }
+			-- When another character finished it is nobody's business either.
+			done[#done + 1] = { id = id, mine = own, day = own and DayDone(month, day, year) }
+		end
+		if have and not own then
+			steps[id] = have
 		end
 		-- Of several steps, the list only has the one that is next.
 		local before = GetPreviousAchievement and GetPreviousAchievement(id)
 		if before then
-			add(category, GetAchievementInfo(before))
+			add(category, group, GetAchievementInfo(before))
 		end
 	end
 	for _, category in ipairs(GetCategoryList() or {}) do
-		local name = ns.Filled((GetCategoryInfo(category)))
+		local name, above = Above(category)
 		for index = 1, name and GetCategoryNumAchievements(category) or 0 do
-			add(name, GetAchievementInfo(category, index))
+			add(name, above, GetAchievementInfo(category, index))
 		end
 	end
 	if order == 0 or not ns.Believe("challenges", char.challenges and #char.challenges.done or 0, #done) then
 		return nil
 	end
-	ns.db.challenges = known
+	-- How far the unfinished ones are is only for the owner. It isn't part of what is
+	-- shared, so it's kept apart from that.
+	ns.db.challenges, char.challengeSteps = known, next(steps) and steps or nil
 	local all = C_Traits and C_Traits.GetMaxAvailableTraitCurrency and ns.Clean(C_Traits.GetMaxAvailableTraitCurrency(POINTS, false))
 	return ns.Store(char, "challenges", { points = ns.Clean(C_MajorFactions.GetCurrentRenownLevel(LEVELS)) or 0, most = all, done = done })
 end
@@ -251,41 +310,85 @@ function ns.Challenge(row)
 	return row.name and row or ns.db.challenges and ns.db.challenges[row.id] or nil
 end
 
--- By category: { name, done = { { about, mine } }, left = { about } }.
-function ns.Challenges(data)
-	local groups, byName, finished = {}, {}, {}
-	local function group(name)
-		name = name or "Challenges"
-		if not byName[name] then
-			byName[name] = { name = name, done = {}, left = {}, order = math.huge }
-			groups[#groups + 1] = byName[name]
-		end
-		return byName[name]
+-- For the steps alone. Nothing friends get is new then, so this doesn't count as an update.
+function ns.scans.challengeSteps(char)
+	ns.scans.challenges(char)
+end
+
+-- What a challenge asks for, and how much of that is there: { name, most, have, done }. For
+-- others `have` is nil until all of it is finished.
+function ns.ChallengeSteps(row, own)
+	local steps, all = {}, row.mine and row.done
+	for index, need in ipairs(row.about.needs or {}) do
+		local most = need.most or 1
+		local have = all and most or own and (own[row.id] and own[row.id][index] or 0) or nil
+		steps[index] = { name = need.name, most = need.most, have = have, done = have ~= nil and have >= most }
 	end
-	for index, row in ipairs(data.done) do
-		local about = ns.Challenge(row)
+	return steps
+end
+
+-- In the groups of the game: { name, rows, subs = { { name, rows } }, mine, others, total }.
+-- A row is { id, about, done, mine, day }, with the finished ones first.
+function ns.Challenges(data)
+	local groups, byName, finished, above, here, last = {}, {}, {}, {}, {}, math.huge
+	for _, about in pairs(ns.db.challenges or {}) do
+		above[about.category] = about.group
+		here[about.name .. "\n" .. about.category] = about
+	end
+	local function new(list, names, name)
+		if not names[name] then
+			names[name] = { name = name, rows = {}, subs = {}, names = {}, mine = 0, others = 0, total = 0, order = last }
+			list[#list + 1] = names[name]
+		end
+		return names[name]
+	end
+	local function add(row, order)
+		local category = row.about.category or "Challenges"
+		-- Sheets from before 19 don't say what is above a group, but this game may know.
+		local top = row.about.group or above[category]
+		local into = new(groups, byName, top or category)
+		local both = { into, top and top ~= category and new(into.subs, into.names, category) or nil }
+		for _, group in ipairs(both) do
+			group.order, group.total = math.min(group.order, order), group.total + 1
+			group.mine, group.others = group.mine + (row.mine and 1 or 0), group.others + (row.done and not row.mine and 1 or 0)
+		end
+		row.order = order
+		table.insert(both[#both].rows, row)
+	end
+	for index, done in ipairs(data.done) do
+		local about = ns.Challenge(done)
+		-- One from a sheet has no number of the game's, but this game may know the name.
+		about = about and here[about.name .. "\n" .. (about.category or "")] or about
 		if about then
-			local into = group(about.category)
-			finished[row.id or 0], finished[about.name .. "\n" .. (about.category or "")] = true, true
-			into.done[#into.done + 1] = { about = about, mine = row.mine }
-			into.order = math.min(into.order, about.order or index)
+			finished[done.id or 0], finished[about.name .. "\n" .. (about.category or "")] = true, true
+			add({ id = done.id, about = about, done = true, mine = done.mine, day = done.day }, about.order or index)
 		end
 	end
 	for id, about in pairs(ns.db.challenges or {}) do
 		if not finished[id] and not finished[about.name .. "\n" .. about.category] then
-			local into = group(about.category)
-			into.left[#into.left + 1] = about
-			into.order = math.min(into.order, about.order)
+			add({ id = id, about = about }, about.order)
 		end
 	end
-	for _, each in ipairs(groups) do
-		table.sort(each.left, function(a, b) return a.order < b.order end)
-	end
-	table.sort(groups, function(a, b)
-		if a.order ~= b.order then
-			return a.order < b.order
+	local function sort(list)
+		table.sort(list, function(a, b)
+			if a.order ~= b.order then
+				return a.order < b.order
+			end
+			return a.name < b.name
+		end)
+		for _, group in ipairs(list) do
+			table.sort(group.rows, function(a, b)
+				local one, other = a.mine and 1 or a.done and 2 or 3, b.mine and 1 or b.done and 2 or 3
+				if one ~= other then
+					return one < other
+				elseif a.order ~= b.order then
+					return a.order < b.order
+				end
+				return a.about.name < b.about.name
+			end)
+			sort(group.subs)
 		end
-		return a.name < b.name
-	end)
+	end
+	sort(groups)
 	return groups
 end

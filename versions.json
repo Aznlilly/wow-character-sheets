@@ -1,15 +1,15 @@
 {
   "addon": {
-    "version": "0.26.0",
-    "content": "0d97c36537109ede4cce936e",
+    "version": "0.27.0",
+    "content": "ba9dcca4644cf2881c527dc7",
     "at_start": "460444e9f3059562bd905546"
   },
   "app": {
-    "version": "0.26.0",
-    "content": "7d9c13fa99204a85bd973186"
+    "version": "0.27.0",
+    "content": "2c7103a8de804dcf7570bcfa"
   },
   "sheet": {
-    "version": "18",
-    "content": "7d5eb2a29fe93fe02af8ae44"
+    "version": "19",
+    "content": "90889b9429248248a27f89cb"
   }
 }

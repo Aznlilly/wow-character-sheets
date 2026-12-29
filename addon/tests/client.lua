@@ -384,7 +384,15 @@ C_MajorFactions = { GetCurrentRenownLevel = function() return Game.renown end }
 -- Challenges: { category, { { id, name, finished, by this character, the step before } } }.
 Game.challenges = {}
 function GetCategoryList() local out = {}; for at in ipairs(Game.challenges) do out[at] = at end return out end
-function GetCategoryInfo(at) return Game.challenges[at][1], -1 end
+function GetCategoryInfo(at) if at > 1000 then return Game.above[at], -1 end return Game.challenges[at][1], Game.challenges[at][3] or -1 end
+Game.above, Game.criteria = {}, {}
+bit = bit or { band = function(a, b) local out, at = 0, 1 while a > 0 and b > 0 do if a % 2 == 1 and b % 2 == 1 then out = out + at end a, b, at = math.floor(a / 2), math.floor(b / 2), at * 2 end return out end }
+function GetAchievementNumCriteria(id) return #(Game.criteria[id] or {}) end
+-- { text, finished, how many, out of how many }
+function GetAchievementCriteriaInfo(id, index)
+	local c = Game.criteria[id][index]
+	return c[1], c[5] and 8 or 0, c[2], c[3] or 0, c[4] or 1, c[2] and "Hidden Alt" or "", c[4] and 1 or 0, c[5] or 0, ""
+end
 function GetCategoryNumAchievements(at) return #Game.challenges[at][2], 0, 0 end
 function GetPreviousAchievement(id)
 	for _, c in ipairs(Game.challenges) do for _, a in ipairs(c[2]) do if a[1] == id then return a[5] end end end

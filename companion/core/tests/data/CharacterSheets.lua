@@ -3,6 +3,7 @@ CharacterSheetsDB = {
 ["schema"] = 1,
 ["addonVersion"] = "0.1.0",
 ["talentTrees"] = { ["WARRIOR"] = { { ["id"] = 11, ["name"] = "Arms", ["icon"] = 5, ["spent"] = 0, ["talents"] = { { ["id"] = 1, ["name"] = "Deflection", ["icon"] = 501, ["rank"] = 0, ["max"] = 5, ["x"] = 600, ["y"] = 600, ["to"] = { 2 } }, { ["id"] = 2, ["name"] = "Impale", ["icon"] = 502, ["rank"] = 0, ["max"] = 2, ["x"] = 600, ["y"] = 1800 }, { ["id"] = 3, ["name"] = "Tactical Mastery", ["icon"] = 503, ["rank"] = 0, ["max"] = 5, ["x"] = 1200, ["y"] = 600 }, } } } },
+["challenges"] = { [201] = { ["name"] = "First of Many", ["category"] = "Tailoring", ["group"] = "Tradeskills", ["order"] = 1, ["points"] = 1, ["icon"] = 600, ["about"] = "Made up for tests." }, [202] = { ["name"] = "Master of One", ["category"] = "Tailoring", ["group"] = "Tradeskills", ["order"] = 2, ["points"] = 2, ["icon"] = 601, ["about"] = "Made up for tests." }, [203] = { ["name"] = "Down in the Mines", ["category"] = "Dungeons", ["order"] = 3, ["points"] = 1, ["icon"] = 602, ["about"] = "Made up for tests." }, [204] = { ["name"] = "The Long Descent", ["category"] = "Dungeons", ["order"] = 4, ["points"] = 2, ["icon"] = 603, ["about"] = "Made up for tests." }, [205] = { ["name"] = "Every Road Walked", ["category"] = "Explorer", ["group"] = "Adventure", ["order"] = 5, ["points"] = 1, ["icon"] = 604, ["about"] = "Made up for tests." } },
 ["characters"] = {
 ["Player-1-0000"] = {
 ["guid"] = "Player-1-0000",
@@ -444,6 +445,7 @@ CharacterSheetsDB = {
 ["surname"] = "Oakhollow",
 ["class"] = "Warrior",
 ["classFile"] = "WARRIOR",
+["challenges"] = { ["points"] = 5, ["most"] = 65, ["done"] = { { ["id"] = 201, ["mine"] = true, ["day"] = 20790 }, { ["id"] = 203, ["mine"] = true, ["day"] = 20795 }, { ["id"] = 204 }, { ["id"] = 205, ["mine"] = true } } },
 ["talents"] = { { ["id"] = 11, ["name"] = "Arms", ["icon"] = 5, ["spent"] = 6, ["set"] = 1, ["active"] = true, ["talents"] = { { ["id"] = 1, ["name"] = "Deflection", ["icon"] = 501, ["rank"] = 5, ["max"] = 5, ["x"] = 600, ["y"] = 600 }, { ["id"] = 2, ["name"] = "Impale", ["icon"] = 502, ["rank"] = 1, ["max"] = 2, ["x"] = 600, ["y"] = 1800 }, } }, { ["id"] = 11, ["name"] = "Arms", ["icon"] = 5, ["spent"] = 0, ["set"] = 2, ["talents"] = { } } },
 ["race"] = "Dwarf",
 ["faction"] = "Alliance",
@@ -674,6 +676,7 @@ CharacterSheetsDB = {
 },
 ["scanned"] = {
 ["talents"] = 1798300000,
+["challenges"] = 1798300000,
 ["character"] = 1798290000,
 ["gear"] = 1798290000,
 ["bags"] = 1798290000,

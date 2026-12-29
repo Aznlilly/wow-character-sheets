@@ -644,7 +644,8 @@ fn nothing_hints_at_an_account_that_is_not_shared() {
         let drawn_one = canvases(&share::data_for(&alone, &main, &share), &Share { account_names: false, ..share.clone() }, &one_name);
         assert_eq!(drawn_both, drawn_one);
         assert_eq!(share::checksum(&from_both, &drawn_both), share::checksum(&from_one, &drawn_one));
-        assert!(!format!("{from_both:?}{drawn_both:?}").to_lowercase().contains("account"));
+        // Legacy points always say whose they are. That is there with one account as well.
+        assert!(!format!("{from_both:?}{drawn_both:?}").to_lowercase().replace("earned by the whole account", "").contains("account"));
     }
 }
 
@@ -752,7 +753,7 @@ fn drawn_tabs_follow_the_same_choices() {
     }
     data.characters[0].name = "=IMPORTXML(1)".into();
     let titles = |share: &Share| drawn(&data, share).iter().map(|c| c.title).collect::<Vec<_>>();
-    assert_eq!(titles(&everything()), ["Overview", "Armory", "Storage", "Crafting", "Talents"]);
+    assert_eq!(titles(&everything()), ["Overview", "Armory", "Storage", "Crafting", "Talents", "Legacy"]);
     let none = Share { scope: Scope::All, ..Default::default() };
     assert_eq!(titles(&none), ["Overview"]);
     assert_eq!(titles(&Share { recipes: true, ..none.clone() }), ["Overview", "Crafting"]);
@@ -1510,11 +1511,12 @@ fn progress_goes_through_a_sheet() {
 
 const LEGACY: &str = r#"CharacterSheetsDB = { ["schema"] = 1,
 ["legacyTrees"] = { { ["id"] = 1188, ["name"] = "Adventure", ["spent"] = 0, ["talents"] = { { ["id"] = 4, ["name"] = "Well Rested", ["rank"] = 0, ["max"] = 5 }, { ["id"] = 5, ["name"] = "High Alert", ["rank"] = 0, ["max"] = 2 } } } },
-["challenges"] = { [101] = { ["name"] = "First Frost", ["category"] = "Mage", ["order"] = 2, ["points"] = 1, ["about"] = "Freeze it." }, [102] = { ["name"] = "Cold Hands", ["category"] = "Mage", ["order"] = 1, ["points"] = 2 }, [103] = { ["name"] = "Deep Winter", ["category"] = "Mage", ["order"] = 3 } },
+["challenges"] = { [101] = { ["name"] = "First Frost", ["category"] = "Mage", ["group"] = "Classes", ["order"] = 2, ["points"] = 1, ["about"] = "Freeze it.", ["needs"] = { { ["name"] = "Freeze a boar", ["most"] = 40 } } }, [102] = { ["name"] = "Cold Hands", ["category"] = "Mage", ["order"] = 1, ["points"] = 2 }, [103] = { ["name"] = "Deep Winter", ["category"] = "Mage", ["order"] = 3 } },
 ["characters"] = {
 ["Player-1-0A"] = { ["name"] = "Mira", ["surname"] = "Vale", ["level"] = 60, ["scanned"] = { ["legacy"] = 1798300000, ["challenges"] = 1798300000 },
   ["legacy"] = { { ["id"] = 1188, ["name"] = "Adventure", ["spent"] = 3, ["talents"] = { { ["id"] = 4, ["entry"] = 9, ["name"] = "Well Rested", ["icon"] = 77, ["rank"] = 3, ["max"] = 5, ["x"] = 600, ["y"] = 1200, ["about"] = "Rests |cffffffffwell|r." } } } },
-  ["challenges"] = { ["points"] = 7741, ["most"] = 7765, ["done"] = { { ["id"] = 101, ["mine"] = true }, { ["id"] = 102 }, { ["id"] = 999 } } } },
+  ["challenges"] = { ["points"] = 7741, ["most"] = 7765, ["done"] = { { ["id"] = 101, ["mine"] = true, ["day"] = 20455 }, { ["id"] = 102, ["day"] = 20456 }, { ["id"] = 999 } } },
+  ["challengeSteps"] = { [103] = { [2] = 4321 } } },
 ["Player-1-0B"] = { ["name"] = "Pip", ["surname"] = "Lark", ["level"] = 9 } } }"#;
 
 #[test]
@@ -1531,14 +1533,19 @@ fn legacy_goes_through_a_sheet() {
     assert_eq!(read.legacy, own.legacy);
     assert_eq!((read.challenges.points, read.challenges.most, read.challenges.done.len()), (7741, Some(7765), 2));
     assert_eq!((read.challenges.done[1].name.as_str(), read.challenges.done[1].mine, read.challenges.done[1].points, read.challenges.done[1].about.as_deref()), ("First Frost", true, 1, Some("Freeze it.")));
+    assert_eq!((read.challenges.done[1].group.as_deref(), read.challenges.done[1].day, read.challenges.done[0].group.as_deref()), (Some("Classes"), Some(20455), None));
+    // What it asks for is known from the game, and how far the owner is stays with the owner.
+    assert_eq!((own.challenges.done[1].needs[0].name.as_str(), own.challenges.done[1].needs[0].most, own.challenge_steps[&103][&2]), ("Freeze a boar", Some(40), 4321));
+    assert_eq!((own.challenges.done[0].day, read.challenges.done[0].day, read.challenge_steps.len()), (None, None, 0));
+    assert!(!serde_json::to_string(&as_sheet(&data, &everything()).tabs).unwrap().contains("4321"));
     let pip = shared.data.characters.iter().find(|c| c.name == "Pip").unwrap();
     assert!(!pip.recorded("legacy") && !pip.recorded("challenges"));
     let source = handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(&shared.sections), live: false, figures: &Default::default() };
     let lua = handoff::lua(&[source], &[], &data, 1);
     assert!(lua.contains(r#"legacy={{id=1188,name="Adventure",spent=3,talents={{id=4,name="Well Rested",icon=77,rank=3,max=5,x=600,y=1200,about="Rests well.",},},},}"#), "{lua}");
-    assert!(lua.contains(r#"challenges={points=7741,most=7765,done={"#), "{lua}");
+    assert!(lua.contains(r#"challenges={points=7741,most=7765,done={"#) && lua.contains(r#"group="Classes""#) && lua.contains("mine=true,day=20455") && !lua.contains("4321"), "{lua}");
     let page = format!("{:?}", drawn(&data, &everything()));
-    assert!(page.contains("3 points spent") && page.contains("7741 of 7765 earned by the whole account") && page.contains("Cold Hands (another character)"));
+    assert!(page.contains("3 points spent") && page.contains("7741 of 7765 earned by the whole account") && page.contains("1 finished by another character") && page.contains("2026-01-02"));
 }
 
 #[test]

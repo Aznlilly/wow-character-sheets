@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 /// The version of the sheets this app makes: which tabs and columns they have, and
 /// how they look. `versions check` raises it when any of that changes, and existing
 /// sheets are then laid out again.
-pub const LAYOUT: u32 = 18;
+pub const LAYOUT: u32 = 19;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -597,14 +597,16 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
             .flat_map(|c| {
                 let all = &c.challenges;
                 let most = all.most.map(|most| format!("Out of {most}"));
-                let earned = vec![text(c.full_name()), text(""), text(ALL_POINTS), number(all.points), text(""), optional(&most), text("")];
+                let earned = vec![text(c.full_name()), text(""), text(""), text(ALL_POINTS), number(all.points), text(""), text(""), optional(&most), text("")];
                 std::iter::once(earned).chain(all.done.iter().map(move |one| {
                     vec![
                         text(c.full_name()),
+                        text(one.group.as_ref().unwrap_or(&one.category)),
                         text(&one.category),
                         text(&one.name),
                         number(one.points),
                         text(if one.mine { BY_THIS_ONE } else { BY_ANOTHER }),
+                        one.day.filter(|_| one.mine).map_or(text(""), Cell::Day),
                         optional(&one.about),
                         one.icon.map_or(text(""), number),
                     ]
@@ -614,7 +616,7 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
         tabs.push(Tab {
             id: TAB_IDS[9],
             title: "Legacy challenges",
-            header: vec!["Character", "Kind", "Challenge", "Points", "Finished by", "Details", "Icon"],
+            header: vec!["Character", "Group", "Kind", "Challenge", "Points", "Finished by", "Finished on", "Details", "Icon"],
             rows,
         });
     }

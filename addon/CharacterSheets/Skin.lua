@@ -331,7 +331,7 @@ end
 -- ---- Lists. Every page is a list of lines. What a line has decides what it is:
 --   heading, right, sub          the start of a group
 --   note                         text that can take several lines
---   text, sub, right, icon ...   one item, person or fact
+--   text, sub, right, icon ...   one item, person or fact. inset moves it to the right
 --   switches                     a choice, with a switch for each column
 --   columns                      the names above those switches
 --   picks                        people to choose by clicking
@@ -440,7 +440,7 @@ kinds.caption = {
 	draw = function(f, line) f.text:SetText(line.caption) end,
 }
 kinds.note = {
-	height = function(line) return 14 + 16 * skin.CountLines("small", line.note, line.width - 14) end,
+	height = function(line) return 14 + 16 * skin.CountLines("small", line.note, line.width - 14 - (line.inset or 0)) end,
 	create = function(f)
 		f.text = skin.Text(f, "small", "dim")
 		f.text:SetWordWrap(true)
@@ -453,8 +453,11 @@ kinds.note = {
 		-- its width from the row may then be cut off with "..." until the game has laid it
 		-- out, so that is set here. So is the height, with room for lines to spare: a text
 		-- that is a hair too high for its height is cut off as well.
-		f.text:SetSize(line.width - 8, 20 * (skin.CountLines("small", line.note, line.width - 14) + 2))
-		skin.SetProse(f.text, "small", line.note, line.width - 14)
+		local inset = line.inset or 0
+		local room = line.width - 14 - inset
+		f.text:SetPoint("TOPLEFT", 2 + inset, -6)
+		f.text:SetSize(room + 6, 20 * (skin.CountLines("small", line.note, room) + 2))
+		skin.SetProse(f.text, "small", line.note, room)
 		skin.Paint(f.text, COLORS[line.tone or "dim"])
 	end,
 }
@@ -478,6 +481,9 @@ local function CreateItem(f, size)
 end
 
 local function DrawItem(f, line, size)
+	f.button:SetPoint("TOPLEFT", line.inset or 0, -1)
+	f.tile.icon:SetDesaturated(line.gray == true)
+	f.tile.icon:SetAlpha(line.gray and 0.5 or 1)
 	f.button.click, f.button.tip = line.click, line.tip
 	f.button:EnableMouse((line.click or line.tip) and true or false)
 	f.active:SetShown(line.active == true)
@@ -550,6 +556,7 @@ kinds.step = {
 	end,
 	draw = function(f, line)
 		local done = line.state == "done"
+		f.button:SetPoint("TOPLEFT", line.inset or 0, 0)
 		f.button.tip = line.tip
 		f.button:EnableMouse(line.tip ~= nil)
 		f.check:SetShown(done)

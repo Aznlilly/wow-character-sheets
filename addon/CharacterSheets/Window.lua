@@ -778,30 +778,65 @@ local function ChallengeLines(lines, entry, part, place)
 	local whose = entry.mine and "Points are earned by all characters of your Battle.net account together."
 		or "Points are earned by all characters of a Battle.net account together."
 	lines[#lines + 1] = { note = whose }
-	local function row(about, state, right, color)
-		return { step = about.name, state = state, right = right, rightColor = color,
-			tip = TalentTip(about.name, (about.points or 0) > 0 and Plural(about.points, "point") or about.category or "", about.about) }
-	end
-	for _, group in ipairs(ns.Challenges(data)) do
-		local mine, key = 0, place .. "/challenge/" .. group.name
-		for _, done in ipairs(group.done) do
-			mine = mine + (done.mine and 1 or 0)
+	-- As in the game: groups, what is in them, and what each challenge asks for.
+	local own = entry.mine and entry.char.challengeSteps or nil
+	local function Challenge(row, key, inset)
+		local about, open = row.about, opened[key] or false
+		local steps = ns.ChallengeSteps(row, entry.mine and (own or {}) or nil)
+		local right, color = "Not finished", C.faint
+		if row.mine then
+			right, color = row.day and ns.DayText(row.day) or "Finished", C.good
+		elseif row.done then
+			right, color = "By another character", C.dim
+		elseif #steps == 1 and steps[1].most and (steps[1].have or 0) > 0 then
+			right = ("%s of %s"):format(BreakUpLargeNumbers(steps[1].have), BreakUpLargeNumbers(steps[1].most))
+		elseif #steps > 1 then
+			local ready = 0
+			for _, step in ipairs(steps) do
+				ready = ready + (step.done and 1 or 0)
+			end
+			right = ready > 0 and ("%d of %d"):format(ready, #steps) or right
 		end
-		local others, open = #group.done - mine, opened[key] or false
 		lines[#lines + 1] = {
-			text = group.name, open = open, room = true, click = Toggle(key), color = #group.done == 0 and C.dim or nil,
-			sub = others > 0 and (others .. " finished by another character") or nil,
-			right = #group.left > 0 and ("%d of %d"):format(mine, #group.done + #group.left) or mine .. " finished", rightColor = mine > 0 and C.text or C.faint,
+			icon = about.icon or QUESTION_MARK, gray = not row.mine, text = about.name, color = not row.mine and C.dim or nil, sub = about.about,
+			right = right, rightColor = color, open = open, room = true, click = Toggle(key), inset = inset,
 		}
-		if open then
-			for _, done in ipairs(group.done) do
-				lines[#lines + 1] = row(done.about, "done", done.mine and "Finished" or "By another character", done.mine and C.good or C.dim)
-			end
-			for _, about in ipairs(group.left) do
-				lines[#lines + 1] = row(about, nil, "Not finished", C.faint)
-			end
+		if not open then
+			return
+		end
+		-- The row only has room for one line of it.
+		if about.about and skin.CountLines("small", about.about, 420) > 1 then
+			lines[#lines + 1] = { note = about.about, inset = inset + 42 }
+		end
+		for _, step in ipairs(steps) do
+			local count = step.most and (step.have and ("%s of %s"):format(BreakUpLargeNumbers(step.have), BreakUpLargeNumbers(step.most)) or BreakUpLargeNumbers(step.most))
+			lines[#lines + 1] = { step = step.name, state = step.done and "done" or nil, right = count or step.done and "Done" or "", rightColor = step.done and C.good or C.faint, inset = inset + 26 }
+		end
+		if (about.points or 0) > 0 then
+			lines[#lines + 1] = { step = "Worth " .. Plural(about.points, "Legacy point"), state = row.mine and "done" or nil, inset = inset + 26 }
+		end
+		if lines[#lines].step then
 			lines[#lines].last = true
 		end
+	end
+	local function Group(group, key, inset)
+		local open = opened[key] or false
+		lines[#lines + 1] = {
+			text = group.name, open = open, room = true, click = Toggle(key), color = group.mine + group.others == 0 and C.dim or nil, inset = inset,
+			sub = group.others > 0 and (group.others .. " finished by another character") or nil,
+			right = ("%d of %d"):format(group.mine, group.total), rightColor = group.mine > 0 and C.text or C.faint,
+		}
+		if open then
+			for _, sub in ipairs(group.subs) do
+				Group(sub, key .. "/" .. sub.name, inset + 22)
+			end
+			for _, row in ipairs(group.rows) do
+				Challenge(row, key .. "//" .. row.about.name, inset + 22)
+			end
+		end
+	end
+	for _, group in ipairs(ns.Challenges(data)) do
+		Group(group, place .. "/challenge/" .. group.name, 0)
 	end
 end
 

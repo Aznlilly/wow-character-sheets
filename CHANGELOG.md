@@ -13,6 +13,18 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+## Sheet 19 (2026-12-28)
+
+- New: finished Legacy challenges are in the groups of the game, by name and with the day they were finished.
+
+## Addon 0.27.0 (2026-12-28)
+
+- New: Legacy challenges are in the same groups as in the game. Groups and challenges open with a click and show what each one asks for, how far you are, and the day it was finished. How far you are with unfinished ones is only for you, friends don't see it.
+
+## App 0.27.0 (2026-12-28)
+
+- New: Legacy challenges are in the same groups as in the game. Groups and challenges open with a click and show what each one asks for, how far you are, and the day it was finished.
+
 ## Sheet 18 (2026-12-28)
 
 - New: the Talents page shows real trees with every talent in its place, and both sets if there are two.

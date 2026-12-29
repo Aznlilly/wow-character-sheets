@@ -118,6 +118,10 @@ pub struct Character {
     pub reputation: Vec<Reputation>,
     pub legacy: Vec<TalentTree>,
     pub challenges: Challenges,
+    /// How far the unfinished ones are: what they ask for by its place, and how much is
+    /// there. Only for the owner's own eyes, so it never goes to a sheet or a friend.
+    #[serde(rename = "challengeSteps")]
+    pub challenge_steps: BTreeMap<i64, BTreeMap<i64, i64>>,
     /// What there was at the end of a day: days since 1970 and silver, oldest first.
     /// A day that is missing was like the one before.
     pub history: Vec<(i64, i64)>,
@@ -220,13 +224,26 @@ pub struct Challenge {
     pub id: i64,
     pub name: String,
     pub category: String,
+    /// The group its category is in, or nothing when the category is itself a group.
+    pub group: Option<String>,
     pub points: i64,
     pub icon: Option<i64>,
     pub about: Option<String>,
+    /// What it asks for. Only known from this computer's own game.
+    pub needs: Vec<Need>,
     /// The place in the game's list.
     pub order: i64,
     /// Finished by the character itself, and not by another one.
     pub mine: bool,
+    /// When that was, in days since 1970. Never kept for what another character finished.
+    pub day: Option<i64>,
+}
+
+/// One thing a `Challenge` asks for, and how many times if it's counted.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Need {
+    pub name: String,
+    pub most: Option<i64>,
 }
 
 /// A quest or a boss that a `Milestone` consists of.
@@ -499,6 +516,7 @@ impl Character {
         }
         if has("challenges") {
             self.challenges = other.challenges;
+            self.challenge_steps = other.challenge_steps;
         }
         if has("history") {
             self.history = other.history;
@@ -747,18 +765,24 @@ fn challenge(id: i64, v: &Value) -> Option<Challenge> {
         id,
         name: plain(&v.get("name").str()?),
         category: v.get("category").str().unwrap_or_default(),
+        group: v.get("group").str(),
         points: v.get("points").int().unwrap_or(0),
         icon: v.get("icon").int(),
         about: v.get("about").str().map(|text| plain(&text)).filter(|text| !text.is_empty()),
+        needs: v
+            .get("needs")
+            .numbered()
+            .filter_map(|(_, need)| Some(Need { name: plain(&need.get("name").str()?), most: need.get("most").int().filter(|most| *most > 0) }))
+            .collect(),
         order: v.get("order").int().unwrap_or(0),
-        mine: false,
+        ..Default::default()
     })
 }
 
 /// Characters only have the numbers of what they finished.
 fn name_challenges(characters: &mut [Character], known: &BTreeMap<i64, Challenge>) {
     for done in characters.iter_mut().map(|c| &mut c.challenges.done) {
-        *done = done.iter().filter_map(|one| Some(Challenge { mine: one.mine, ..known.get(&one.id)?.clone() })).collect();
+        *done = done.iter().filter_map(|one| Some(Challenge { mine: one.mine, day: one.day, ..known.get(&one.id)?.clone() })).collect();
         done.sort_by_key(|one| one.order);
     }
 }
@@ -980,9 +1004,14 @@ fn character(guid: &str, name: String, v: &Value) -> Character {
                 .get("challenges")
                 .get("done")
                 .numbered()
-                .filter_map(|(_, d)| Some(Challenge { id: d.get("id").int()?, mine: d.get("mine").truthy(), ..Default::default() }))
+                .filter_map(|(_, d)| Some(Challenge { id: d.get("id").int()?, mine: d.get("mine").truthy(), day: d.get("day").int().filter(|_| d.get("mine").truthy()), ..Default::default() }))
                 .collect(),
         },
+        challenge_steps: v
+            .get("challengeSteps")
+            .numbered()
+            .map(|(id, steps)| (id, steps.numbered().filter_map(|(at, have)| Some((at, have.int()?))).collect()))
+            .collect(),
         unrecorded: Vec::new(),
         private: Vec::new(),
         scanned: v

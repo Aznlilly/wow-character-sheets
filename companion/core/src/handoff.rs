@@ -211,10 +211,10 @@ fn character(c: &Character, source: &Source) -> String {
     if has("challenges") {
         let done = list(c.challenges.done.iter().map(|one| {
             let mut t = Table::default();
-            t.number("id", Some(one.id)).text("name", Some(&one.name)).text("category", Some(&one.category)).number("points", Some(one.points));
+            t.number("id", Some(one.id)).text("name", Some(&one.name)).text("category", Some(&one.category)).text("group", one.group.as_deref()).number("points", Some(one.points));
             t.number("icon", one.icon).text("about", one.about.as_deref());
             if one.mine {
-                t.raw("mine", "true");
+                t.raw("mine", "true").number("day", one.day);
             }
             t.end()
         }));

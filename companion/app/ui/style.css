@@ -143,6 +143,7 @@ main > * { max-width: 1120px; margin-inline: auto; }
 .talent { display: grid; justify-items: center; align-content: start; gap: 9px; text-align: center; font-size: 13px; line-height: 1.25; } .talent .tile { --q: var(--gold); } .talent .n { right: -10px; bottom: -5px; color: var(--gold); }
 .talent.off { color: var(--faint); } .talent.off .tile { --q: var(--line-strong); } .talent.off img { filter: grayscale(1); opacity: .4; } .talent.off .n { color: var(--dim); }
 .part-note { padding: 0 0 13px 34px; } .matrix ~ .part-note { padding-bottom: 0; } .part-note.warn { color: var(--warn); }
+.inside { margin: 0 0 8px 12px; padding-left: 14px; border-left: 1px solid var(--line); } .hits .inside .line > :nth-child(2) { flex: 1 1 40%; } .gray .tile img { filter: grayscale(1); opacity: .5; } .gray .tile .icon { opacity: .5; }
 .deed.done .grow, .deed.skipped .grow { color: var(--dim); } .deed .chips { align-items: center; } .deed .chips .chips { flex: none; } .gold { color: var(--gold); }
 
 /* Finding things */

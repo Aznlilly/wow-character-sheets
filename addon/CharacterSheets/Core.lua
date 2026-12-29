@@ -1,7 +1,7 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.26.0"
+ns.version = "0.27.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
@@ -242,6 +242,8 @@ handlers.PLAYER_TALENT_UPDATE = TalentsChanged
 handlers.ACTIVE_TALENT_GROUP_CHANGED = TalentsChanged
 handlers.ACTIVE_COMBAT_CONFIG_CHANGED = TalentsChanged
 function handlers.ACHIEVEMENT_EARNED() ns.Queue("challenges", 2) end
+-- This comes with every kill, and only the steps of a challenge can be new.
+function handlers.CRITERIA_UPDATE() ns.Queue("challengeSteps", 60) end
 function handlers.MAJOR_FACTION_RENOWN_LEVEL_CHANGED() ns.Queue("challenges", 2) end
 function handlers.SKILL_LINES_CHANGED()
 	ns.Queue("professions", 1)

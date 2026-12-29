@@ -476,19 +476,32 @@ function talentSets(c) {
   }).sort((a, b) => b.active - a.active || a.set - b.set);
 }
 const standing = r => r.most > 0 ? `${r.value.toLocaleString()} / ${r.most.toLocaleString()}` : "";
-/** What is finished and what is left, by category in the game's order. */
+/** What is finished and what is left, in the groups of the game: { name, rows, subs, mine, others, total }. */
 function challengeGroups(c) {
-  const all = Object.values(sources[0]?.data.challenges || {}), groups = new Map(), key = d => `${d.category}\n${d.name}`;
-  const order = new Map(all.map(d => [key(d), d.order])), done = new Set(c.challenges.done.map(key));
-  const into = d => groups.get(d.category) || groups.set(d.category, { name: d.category || "Challenges", done: [], left: [], order: Infinity }).get(d.category);
-  for (const [list, rows] of [["done", c.challenges.done], ["left", all.filter(d => !done.has(key(d)))]]) for (const d of rows) {
-    const group = into(d);
-    group[list].push(d);
-    group.order = Math.min(group.order, order.get(key(d)) ?? 1e6 + d.order);
-  }
-  for (const g of groups.values()) for (const list of [g.done, g.left]) list.sort((a, b) => a.order - b.order);
-  return [...groups.values()].sort((a, b) => a.order - b.order);
+  const all = Object.values(sources[0]?.data.challenges || {}), key = d => `${d.category}\n${d.name}`, known = new Map(all.map(d => [key(d), d]));
+  // Sheets from before 19 don't say what is above a group, but this game may know.
+  const above = new Map(all.map(d => [d.category, d.group])), done = new Set(c.challenges.done.map(key)), top = [];
+  const into = (list, name) => list.find(g => g.name === name) || list[list.push({ name, rows: [], subs: [], mine: 0, others: 0, total: 0, order: Infinity }) - 1];
+  const add = (d, state) => {
+    const here = known.get(key(d)), order = here?.order ?? 1e6 + d.order, name = d.category || "Challenges", group = d.group || above.get(d.category);
+    const first = into(top, group || name), last = group && group !== name ? into(first.subs, name) : first;
+    for (const g of new Set([first, last])) { g.order = Math.min(g.order, order); g.total++; g.mine += state === "mine"; g.others += state === "done"; }
+    last.rows.push({ ...here, ...d, icon: d.icon || here?.icon, about: d.about || here?.about, needs: here?.needs || [], id: here?.id ?? d.id, order, state });
+  };
+  for (const d of c.challenges.done) add(d, d.mine ? "mine" : "done");
+  for (const d of all) if (!done.has(key(d))) add(d, "left");
+  const place = ["mine", "done", "left"], sort = list => {
+    list.sort((a, b) => a.order - b.order);
+    for (const g of list) { g.rows.sort((a, b) => place.indexOf(a.state) - place.indexOf(b.state) || a.order - b.order); sort(g.subs); }
+  };
+  sort(top);
+  return top;
 }
+/** What a challenge asks for. For friends, how far they are isn't known until it's finished. */
+const challengeSteps = (d, own) => d.needs.map((need, i) => {
+  const most = need.most || 1, have = d.state === "mine" ? most : own ? own[d.id]?.[i + 1] || 0 : null;
+  return { ...need, have, done: have != null && have >= most };
+});
 /** Rows by name, with everyone who has them. */
 function namedRows(key, each, words) {
   const matches = matcher(), rows = new Map(), asked = new Set();

@@ -497,7 +497,10 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
             let mine = t.text(row, "Finished by").as_deref() == Some(BY_THIS_ONE);
             let icon = t.icon(row);
             // Below zero, so it's never taken for one of the game's own numbers.
-            all.done.push(Challenge { id: -1 - order as i64, name, category: t.text(row, "Kind").unwrap_or_default(), points, icon, about, order: order as i64, mine });
+            let category = t.text(row, "Kind").unwrap_or_default();
+            let group = t.text(row, "Group").filter(|group| *group != category);
+            let day = Some(t.int(row, "Finished on") - FIRST_DAY).filter(|day| mine && (10_000..100_000).contains(day));
+            all.done.push(Challenge { id: -1 - order as i64, name, category, group, points, icon, about, order: order as i64, mine, day, ..Default::default() });
         }
     }
 

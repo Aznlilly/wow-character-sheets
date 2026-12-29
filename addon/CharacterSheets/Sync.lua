@@ -553,7 +553,7 @@ function PACK.challenges(found)
 	local out = { { 0, found.data.points or 0, found.data.most or 0 } }
 	for _, done in ipairs(found.data.done) do
 		if done.id then
-			out[#out + 1] = { done.id, done.mine and 1 or 0 }
+			out[#out + 1] = { done.id, done.mine and 1 or 0, done.mine and done.day or nil }
 		end
 	end
 	return out
@@ -1763,7 +1763,8 @@ function READ.challenges(char, data)
 		if index == 1 then
 			char.challenges.points, most = Number(row[2], 100000), Number(row[3], 100000)
 		elseif Number(row[1]) > 0 then
-			table.insert(char.challenges.done, { id = Number(row[1]), mine = row[2] == 1 or nil })
+			local day = Number(row[3])
+			table.insert(char.challenges.done, { id = Number(row[1]), mine = row[2] == 1 or nil, day = row[2] == 1 and day > 10000 and day < 100000 and day or nil })
 		end
 	end
 	char.challenges.most = most > 0 and most or nil

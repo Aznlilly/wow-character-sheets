@@ -254,16 +254,22 @@ function reputation(src, c) {
       h("div", { class: "bar" }, h("i", { style: { width: `${r.most > 0 ? Math.min(r.value / r.most, 1) * 100 : r.standing === 8 ? 100 : 0}%` } })))))));
 }
 function challenges(src, c, who) {
-  const all = c.challenges, state = { done: "By another character", mine: "Finished", left: "Not finished" };
-  const line = (d, how) => explain(deed(how === "left" ? "missing" : "done", d.name, h("span", { class: how === "mine" ? "ok small" : how === "done" ? "dim small" : "faint small" }, state[how])), d.name, d.points ? plural(d.points, "point") : d.category, d.about);
+  const all = c.challenges, own = src.mine ? c.challengeSteps || {} : null;
+  const one = (d, key) => {
+    const steps = challengeSteps(d, own), ready = steps.filter(s => s.done).length, counted = steps.length === 1 && steps[0].most && steps[0].have > 0;
+    const right = d.state === "mine" ? h("span", { class: "ok small" }, d.day ? dayText(d.day) : "Finished") : d.state === "done" ? h("span", { class: "dim small" }, "By another character")
+      : h("span", { class: "faint small" }, counted ? `${steps[0].have.toLocaleString()} of ${steps[0].most.toLocaleString()}` : steps.length > 1 && ready ? `${ready} of ${steps.length}` : "Not finished");
+    const need = s => deed(s.done ? "done" : "missing", s.name, h("span", { class: s.done ? "ok small" : "faint small" }, s.most ? s.have == null ? s.most.toLocaleString() : `${s.have.toLocaleString()} of ${s.most.toLocaleString()}` : s.done ? "Done" : ""));
+    return openable(key, { class: d.state === "mine" ? "line" : "line off gray" }, [h("div", { class: "tile" }, d.icon ? image(gameIcon(d.icon)) : svg("challenges")),
+      h("div", { class: "grow" }, h("b", {}, d.name), d.about && h("div", { class: "faint small" }, d.about)), right],
+      (steps.length > 0 || d.points > 0) && (() => h("div", { class: "deeds" }, steps.map(need), d.points > 0 && deed(d.state === "mine" ? "done" : "missing", `Worth ${plural(d.points, "Legacy point")}`))));
+  };
+  const group = (g, key) => openable(key, { class: g.mine ? "line" : "line off" }, [h("div", { class: "grow" }, h("b", {}, g.name), g.others > 0 && h("div", { class: "faint small" }, `${g.others} finished by another character`)),
+    h("span", { class: g.mine ? "small" : "faint small", style: { flex: "none" } }, `${g.mine} of ${g.total}`)],
+    () => h("div", { class: "inside" }, g.subs.map(sub => group(sub, `${key}/${sub.name}`)), g.rows.map(d => one(d, `${key}//${d.name}`))));
   return h("section", { class: "stack" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "Challenges"), h("span", { class: "gold" }, `${all.points}${all.most ? ` of ${all.most}` : ""} points earned`)),
     h("p", { class: "faint small" }, `Points are earned by all characters of ${src.mine ? "your" : "a"} Battle.net account together.`),
-    h("div", { class: "hits" }, challengeGroups(c).map(g => {
-      const mine = g.done.filter(d => d.mine).length, others = g.done.length - mine, total = g.done.length + g.left.length;
-      return openable(`${who}/challenges/${g.name}`, { class: mine ? "line" : "line off" }, [h("div", { class: "grow" }, h("b", {}, g.name), others > 0 && h("div", { class: "faint small" }, `${others} finished by another character`)),
-        h("span", { class: "dim small", style: { flex: "none" } }, g.left.length ? `${mine} of ${total}` : `${mine} finished`)],
-        () => h("div", { class: "deeds" }, g.done.map(d => line(d, d.mine ? "mine" : "done")), g.left.map(d => line(d, "left"))));
-    })));
+    h("div", { class: "hits" }, challengeGroups(c).map(g => group(g, `${who}/challenges/${g.name}`))));
 }
 /** Where the points are, and below that the challenges. Each can be shared without the other. */
 function legacy(src, c, parts, unrecorded) {
