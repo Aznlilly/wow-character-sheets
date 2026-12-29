@@ -12,8 +12,13 @@ The app, the addon and the sheets each have their own version. Write what change
 
 
 
+
 ### Sheet
 
+
+## Addon 0.24.1 (2026-12-28)
+
+- Fix: the text under "What you see" no longer flickers between the whole list and "...", and names every part the way the switches do.
 
 ## Addon 0.24.0 (2026-12-28)
 

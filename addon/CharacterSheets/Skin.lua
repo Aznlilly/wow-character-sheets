@@ -71,32 +71,33 @@ end
 -- Chat commands are written `/reload` in this addon's texts. They get a small box
 -- behind them, like code, and stay in one piece at the end of a line. For that the lines
 -- are broken here instead of by the game, which also breaks them after the slash.
--- width: how wide a line may get, or nil when there is only one line.
+-- Nothing here depends on where a text ends up, which the game may not know yet.
 local rulers = {}
-function skin.SetProse(text, font, words, width)
-	local chips = text.chips or {}
-	text.chips = chips
-	for _, chip in ipairs(chips) do
-		chip.wide:Hide()
-		chip.tall:Hide()
-	end
-	if not words:find("`", 1, true) then
-		text:SetText(words)
-		return
-	end
+local function Ruler(font, spacing)
 	local ruler = rulers[font] or skin.Text(UIParent, font)
 	rulers[font] = ruler
 	ruler:Hide()
-	ruler:SetSpacing(text:GetSpacing())
+	ruler:SetSpacing(spacing)
+	return ruler
+end
+
+-- How high one line is, and how far the next one starts below it.
+local function LineHeight(font, spacing)
+	local ruler = Ruler(font, spacing)
+	ruler:SetText("X")
+	local height = ruler:GetStringHeight()
+	ruler:SetText("X\nX")
+	return height, ruler:GetStringHeight() - height
+end
+
+-- width: how wide a line may get, or nil when there is only one line.
+-- Returns the lines, and where the commands in them are.
+local function Wrap(font, words, width)
+	local ruler = Ruler(font, 0)
 	local function Width(part)
 		ruler:SetText(part)
 		return ruler:GetStringWidth()
 	end
-	ruler:SetText("X")
-	local height = ruler:GetStringHeight()
-	ruler:SetText("X\nX")
-	local pitch = ruler:GetStringHeight() - height
-
 	local lines, codes = { "" }, {}
 	for word in words:gmatch("%S+") do
 		-- A command has a space of its own on both sides, as room for the box.
@@ -114,6 +115,28 @@ function skin.SetProse(text, font, words, width)
 			codes[#codes + 1] = { line = #lines, size = size, left = Width(longer:sub(1, #longer - #word) .. word:match("^(.-" .. code:gsub("%p", "%%%0") .. ")")) - size }
 		end
 	end
+	return lines, codes
+end
+
+-- The height that SetProse needs for these words.
+function skin.ProseHeight(font, words, width, spacing)
+	local height, pitch = LineHeight(font, spacing)
+	return math.ceil(height + (#Wrap(font, words, width) - 1) * pitch)
+end
+
+function skin.SetProse(text, font, words, width)
+	local chips = text.chips or {}
+	text.chips = chips
+	for _, chip in ipairs(chips) do
+		chip.wide:Hide()
+		chip.tall:Hide()
+	end
+	if not width and not words:find("`", 1, true) then
+		text:SetText(words)
+		return
+	end
+	local height, pitch = LineHeight(font, text:GetSpacing())
+	local lines, codes = Wrap(font, words, width)
 	text:SetText((table.concat(lines, "\n"):gsub(" (/%a+) ", " |cfff1efe9%1|r ")))
 	for index, code in ipairs(codes) do
 		local chip = chips[index]
@@ -413,17 +436,20 @@ kinds.caption = {
 	draw = function(f, line) f.text:SetText(line.caption) end,
 }
 kinds.note = {
-	-- Room for the text at the width of the narrowest list it can be in.
-	height = function(line) return 14 + 16 * math.ceil(#line.note / (line.wide and 105 or 66)) end,
+	height = function(line) return 16 + skin.ProseHeight("small", line.note, line.width - 14, 2) end,
 	create = function(f)
 		f.text = skin.Text(f, "small", "dim")
 		f.text:SetWordWrap(true)
 		f.text:SetSpacing(2)
 		f.text:SetPoint("TOPLEFT", 2, -6)
-		f.text:SetPoint("TOPRIGHT", -6, -6)
+		f.text:SetJustifyV("TOP")
 	end,
 	draw = function(f, line)
-		skin.SetProse(f.text, "small", line.note, (line.width or 400) - 14)
+		-- A row is used again for other lines while the list is redrawn. A text that takes
+		-- its size from the row, or its height from its words, may then be cut off with
+		-- "..." until the game has laid it out, so both are set here.
+		f.text:SetSize(line.width - 8, skin.ProseHeight("small", line.note, line.width - 14, 2) + 4)
+		skin.SetProse(f.text, "small", line.note, line.width - 14)
 		skin.Paint(f.text, COLORS[line.tone or "dim"])
 	end,
 }
@@ -1197,7 +1223,7 @@ end
 -- Keeps the place in the list when the same content is only updated.
 function skin.Fill(list, lines, what)
 	for _, line in ipairs(lines) do
-		line.width, line.wide = list.lineWidth, list.lineWidth > 560
+		line.width = list.lineWidth
 	end
 	if lines[1] then
 		lines[1].first = true

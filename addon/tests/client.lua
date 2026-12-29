@@ -56,6 +56,7 @@ function Region:SetChecked(v) self.checked = v end
 function Region:GetChecked() return self.checked end
 function Region:SetPoint(...) self.points[(...)] = { ... } end
 function Region:ClearAllPoints() self.points = {} end
+function Region:SetWordWrap(on) self.wraps = on end
 function Region:SetWidth(w) self.width = w end
 function Region:SetHeight(h) self.height = h end
 function Region:SetSize(w, h) self.width, self.height = w, h end
@@ -78,6 +79,17 @@ function Region:GenerateMenu()
 		self.options[text] = { chosen = chosen(), choose = choose }
 	end })
 end
+-- The game cuts a text over several lines off with "..." for a moment, when its width
+-- comes from a row that is being used again. So such a text has a size of its own.
+local function CheckTexts(region, room)
+	for _, child in ipairs(region.children) do
+		if child.kind == "FontString" and child.wraps then
+			assert(child.width, "a text over several lines takes its width from its row: " .. tostring(child:GetText()))
+			assert(not child.height or child.height <= room, "a text is higher than its row: " .. tostring(child:GetText()))
+		end
+		CheckTexts(child, room)
+	end
+end
 function Region:SetDataProvider(lines)
 	self.rows = {}
 	for i, line in ipairs(lines) do
@@ -87,6 +99,7 @@ function Region:SetDataProvider(lines)
 		self.view.draw(self.row, line)
 		self.rows[i] = CreateFrame("Frame", nil, self)
 		self.view.draw(self.rows[i], line)
+		CheckTexts(self.rows[i], self.view.extent(i, line))
 	end
 end
 function Region:SetText(t)

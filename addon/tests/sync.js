@@ -244,6 +244,12 @@ module.exports = ({ a, b, settle, sent, names, online, mailbox, dropOne }) => {
     for _, e in ipairs(NS.Entries()) do if e.char.name == "Mira" then check("a newer sheet wins", e.gold == 1 and e.parts.gear.data[16] == nil and NS.State(e, "bags") == "shown") end end
     CharacterSheetsWindow.nav.friends:Click()
     check("and the page says so", lines(CharacterSheetsWindow.pages.friends.choices):find("also shares a sheet", 1, true))
+    local friend = NS.db.friends[1]
+    local parts = friend.parts
+    friend.parts = { "history", "challenges", "gold", "legacy", "gear" }
+    NS.RefreshWindow()
+    check("and names what they share", lines(CharacterSheetsWindow.pages.friends.choices):find(" shares gear, Legacy talents, Legacy challenges, gold and gold history.", 1, true))
+    friend.parts = parts
     table.remove(NS.shared.sources)`);
 
   // Rubbish and strangers.

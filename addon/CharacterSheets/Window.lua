@@ -642,7 +642,7 @@ local function ProgressLines(entry, part)
 		whole = whole or row.state == "none"
 	end
 	if not whole then
-		lines[#lines + 1] = { note = "Everything else isn't started.", wide = true }
+		lines[#lines + 1] = { note = "Everything else isn't started." }
 	end
 	return lines
 end
@@ -767,7 +767,7 @@ local function ChallengeLines(lines, entry, part, place)
 	lines[#lines + 1] = { heading = "Challenges", right = data.most and ("%d of %d points earned"):format(data.points, data.most) or Plural(data.points, "point") .. " earned" }
 	local whose = entry.mine and "Points are earned by all characters of your Battle.net account together."
 		or "Points are earned by all characters of a Battle.net account together."
-	lines[#lines + 1] = { note = whose, wide = true }
+	lines[#lines + 1] = { note = whose }
 	local function row(about, state, right, color)
 		return { step = about.name, state = state, right = right, rightColor = color,
 			tip = TalentTip(about.name, (about.points or 0) > 0 and Plural(about.points, "point") or about.category or "", about.about) }
@@ -803,7 +803,7 @@ local function LegacyLines(entry)
 	elseif not challenges then
 		return NotRecorded(entry, IsOpen(entry, "legacy") and "legacy" or "challenges")
 	elseif ns.State(entry, "legacy") == "private" then
-		lines[1] = { note = entry.person .. " doesn't share Legacy talents.", wide = true }
+		lines[1] = { note = entry.person .. " doesn't share Legacy talents." }
 	end
 	if challenges then
 		ChallengeLines(lines, entry, challenges, entry.key)
@@ -2230,7 +2230,16 @@ function pages.friends(parent)
 		end
 		lines[#lines + 1] = { heading = "What you see" }
 		if friend.linked and next(friend.characters) then
-			lines[#lines + 1] = { note = person .. " shares " .. (#friend.parts > 0 and List(friend.parts) or "names and levels only") .. "." }
+			local shared, names = {}, {}
+			for _, part in ipairs(friend.parts) do
+				shared[part] = true
+			end
+			for _, info in ipairs(PARTS) do
+				if shared[info.key] then
+					names[#names + 1] = Lower(info.label)
+				end
+			end
+			lines[#lines + 1] = { note = person .. " shares " .. (#names > 0 and List(names) or "names and levels only") .. "." }
 		else
 			lines[#lines + 1] = { note = "Nothing yet. It appears once you're both online." }
 		end
@@ -2595,7 +2604,7 @@ function pages.settings(parent)
 		if new then
 			lines = {
 				{ heading = new == "" and "A newer version is out" or "Version " .. new .. " is out" },
-				{ note = ns.HowToUpdate(), wide = true },
+				{ note = ns.HowToUpdate() },
 			}
 			if not ns.shared then
 				lines[#lines + 1] = { buttons = { { text = "Copy the address", click = function()
