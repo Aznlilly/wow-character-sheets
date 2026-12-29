@@ -2430,7 +2430,7 @@ function ns.ShowUpdate()
 		update.needs = skin.Text(update, "bold")
 		update.needs:SetPoint("TOPLEFT", 74, -66)
 		update.how:SetPoint("TOPLEFT", 74, -86)
-		update.how:SetSize(350, 36)
+		update.how:SetSize(350, 60) -- more than it needs, or the game may cut it off
 		update.how:SetSpacing(4)
 		update.how:SetWordWrap(true)
 		update.how:SetJustifyV("TOP")

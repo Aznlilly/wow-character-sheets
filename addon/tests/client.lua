@@ -60,7 +60,7 @@ function Region:SetWordWrap(on) self.wraps = on end
 function Region:SetWidth(w) self.width = w end
 function Region:SetHeight(h) self.height = h end
 function Region:SetSize(w, h) self.width, self.height = w, h end
-function Region:GetStringHeight() return 14 * (1 + select(2, tostring(self:GetText() or ""):gsub("\n", ""))) end
+function Region:GetLineHeight() return 14 end
 function Region:GetSpacing() return 0 end
 function Region:GetParent() return self.parent or UIParent end
 function Region:GetStringWidth() return #(self:GetText() or "") * 7 end
@@ -85,7 +85,10 @@ local function CheckTexts(region, room)
 	for _, child in ipairs(region.children) do
 		if child.kind == "FontString" and child.wraps then
 			assert(child.width, "a text over several lines takes its width from its row: " .. tostring(child:GetText()))
-			assert(not child.height or child.height <= room, "a text is higher than its row: " .. tostring(child:GetText()))
+			-- The words are broken by the addon. The game may still need a line more.
+			local lines = 1 + select(2, tostring(child:GetText() or ""):gsub("\n", ""))
+			assert(not child.height or child.height >= (lines + 1) * 16, "a text has no room to spare and may be cut off: " .. tostring(child:GetText()))
+			assert(room >= lines * 16, "a text is higher than its row: " .. tostring(child:GetText()))
 		end
 		CheckTexts(child, room)
 	end

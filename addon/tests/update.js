@@ -48,6 +48,16 @@ module.exports = world => {
       broken = broken + (#text.chips == 2 and text.chips[2].tall:IsShown() and 0 or 1)
     end
     check("at any width", broken == 0)
+    for _, wrong in ipairs({ 0, 5000 }) do
+      text = CreateFrame("Frame"):CreateFontString()
+      local real = Region.GetStringWidth
+      Region.GetStringWidth = function() return wrong end
+      local many = NS.skin.CountLines("small", ("word "):rep(60), 400)
+      NS.skin.SetProse(text, "small", "Then type \`/reload\` twice.", 400)
+      Region.GetStringWidth = real
+      check("without widths there is room enough, and every word", many >= 4 and many <= 8 and text:GetText() == "Then type |cfff1efe9/reload|r twice.")
+    end
+    NS.skin.SetProse(text, "small", "Then type \`/reload\` twice.", 400)
     NS.skin.SetProse(text, "small", "Nothing to type.")
     check("and none without a command", text:GetText() == "Nothing to type." and not text.chips[1].wide:IsShown())
     need("0.13.1")

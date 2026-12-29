@@ -73,31 +73,24 @@ end
 -- are broken here instead of by the game, which also breaks them after the slash.
 -- Nothing here depends on where a text ends up, which the game may not know yet.
 local rulers = {}
-local function Ruler(font, spacing)
+local function Width(font, words)
 	local ruler = rulers[font] or skin.Text(UIParent, font)
 	rulers[font] = ruler
+	ruler:SetPoint("TOPLEFT")
 	ruler:Hide()
-	ruler:SetSpacing(spacing)
-	return ruler
+	ruler:SetText(words)
+	return ruler:GetStringWidth()
 end
 
--- How high one line is, and how far the next one starts below it.
-local function LineHeight(font, spacing)
-	local ruler = Ruler(font, spacing)
-	ruler:SetText("X")
-	local height = ruler:GetStringHeight()
-	ruler:SetText("X\nX")
-	return height, ruler:GetStringHeight() - height
+-- Whether the game's answers about widths can be right.
+local function CanMeasure(font)
+	local size, letter = FONTS[font][2], Width(font, "nnnnnnnnnn") / 10
+	return letter > size * 0.35 and letter < size
 end
 
 -- width: how wide a line may get, or nil when there is only one line.
 -- Returns the lines, and where the commands in them are.
 local function Wrap(font, words, width)
-	local ruler = Ruler(font, 0)
-	local function Width(part)
-		ruler:SetText(part)
-		return ruler:GetStringWidth()
-	end
 	local lines, codes = { "" }, {}
 	for word in words:gmatch("%S+") do
 		-- A command has a space of its own on both sides, as room for the box.
@@ -105,23 +98,23 @@ local function Wrap(font, words, width)
 		word = word:gsub("`(.-)`", " %1 ")
 		local line = lines[#lines]
 		local longer = line == "" and word or line .. " " .. word
-		if width and line ~= "" and Width(longer) > width then
+		if width and line ~= "" and Width(font, longer) > width then
 			longer = word
 			lines[#lines + 1] = word
 		end
 		lines[#lines] = longer
 		if code then
-			local size = Width(code)
-			codes[#codes + 1] = { line = #lines, size = size, left = Width(longer:sub(1, #longer - #word) .. word:match("^(.-" .. code:gsub("%p", "%%%0") .. ")")) - size }
+			local size = Width(font, code)
+			codes[#codes + 1] = { line = #lines, size = size, left = Width(font, longer:sub(1, #longer - #word) .. word:match("^(.-" .. code:gsub("%p", "%%%0") .. ")")) - size }
 		end
 	end
 	return lines, codes
 end
 
--- The height that SetProse needs for these words.
-function skin.ProseHeight(font, words, width, spacing)
-	local height, pitch = LineHeight(font, spacing)
-	return math.ceil(height + (#Wrap(font, words, width) - 1) * pitch)
+-- How many lines these words take. Where widths can't be measured, the letters are
+-- counted instead: too much room is better than words that are missing.
+function skin.CountLines(font, words, width)
+	return CanMeasure(font) and #Wrap(font, words, width) or math.ceil(#words * FONTS[font][2] * 0.65 / width)
 end
 
 function skin.SetProse(text, font, words, width)
@@ -135,7 +128,17 @@ function skin.SetProse(text, font, words, width)
 		text:SetText(words)
 		return
 	end
-	local height, pitch = LineHeight(font, text:GetSpacing())
+	if not CanMeasure(font) then
+		-- The game breaks the lines, and the command is only colored.
+		text:SetText((words:gsub("`(/%a+)`", "|cfff1efe9%1|r")))
+		return
+	end
+	-- Only for placing the boxes. How the game counts the height of a text that isn't
+	-- laid out yet isn't certain, so nothing is made to fit it.
+	local size = FONTS[font][2]
+	local height = text:GetLineHeight()
+	height = height and height >= size * 0.8 and height <= size * 2 and height or size
+	local pitch = height + text:GetSpacing()
 	local lines, codes = Wrap(font, words, width)
 	text:SetText((table.concat(lines, "\n"):gsub(" (/%a+) ", " |cfff1efe9%1|r ")))
 	for index, code in ipairs(codes) do
@@ -436,7 +439,7 @@ kinds.caption = {
 	draw = function(f, line) f.text:SetText(line.caption) end,
 }
 kinds.note = {
-	height = function(line) return 16 + skin.ProseHeight("small", line.note, line.width - 14, 2) end,
+	height = function(line) return 14 + 16 * skin.CountLines("small", line.note, line.width - 14) end,
 	create = function(f)
 		f.text = skin.Text(f, "small", "dim")
 		f.text:SetWordWrap(true)
@@ -446,9 +449,10 @@ kinds.note = {
 	end,
 	draw = function(f, line)
 		-- A row is used again for other lines while the list is redrawn. A text that takes
-		-- its size from the row, or its height from its words, may then be cut off with
-		-- "..." until the game has laid it out, so both are set here.
-		f.text:SetSize(line.width - 8, skin.ProseHeight("small", line.note, line.width - 14, 2) + 4)
+		-- its width from the row may then be cut off with "..." until the game has laid it
+		-- out, so that is set here. So is the height, with room for lines to spare: a text
+		-- that is a hair too high for its height is cut off as well.
+		f.text:SetSize(line.width - 8, 20 * (skin.CountLines("small", line.note, line.width - 14) + 2))
 		skin.SetProse(f.text, "small", line.note, line.width - 14)
 		skin.Paint(f.text, COLORS[line.tone or "dim"])
 	end,

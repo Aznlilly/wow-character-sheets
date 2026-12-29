@@ -14,8 +14,13 @@ The app, the addon and the sheets each have their own version. Write what change
 
 
 
+
 ### Sheet
 
+
+## Addon 0.25.1 (2026-12-28)
+
+- Fix: texts over several lines are no longer cut off to "...". Everything a friend shares is always listed, on as many lines as it takes.
 
 ## Addon 0.25.0 (2026-12-28)
 
