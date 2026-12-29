@@ -6,6 +6,12 @@ use std::collections::BTreeMap;
 
 /// Every file of the addon, by its path in the addon's folder. See `build.rs`.
 const BUILT_IN: &[(&str, &[u8])] = &include!(concat!(env!("OUT_DIR"), "/addon.rs"));
+
+/// One of its files, as text.
+pub fn source(name: &str) -> &'static str {
+    BUILT_IN.iter().find(|(file, _)| *file == name).and_then(|(_, content)| std::str::from_utf8(content).ok()).unwrap_or_default()
+}
+
 pub const TOC: &str = "CharacterSheets.toc";
 
 /// "1.2.3" as numbers, so 0.10.0 is newer than 0.9.0. Nothing for other texts.

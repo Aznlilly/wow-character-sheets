@@ -74,17 +74,19 @@ const HOW = {
   reputation: "Log in on this character to record its reputation.",
   legacy: "Log in on this character to record its Legacy talents.",
   challenges: "Log in on this character to record its Legacy challenges.",
+  quests: "Log in on this character to record its quests.",
+  pastquests: "Log in on this character to record its finished quests.",
 };
 const WHEN = { bank: "The game only shows a bank while it's open.", mail: "The game only shows mail at a mailbox.", professions: "Recipes are recorded when the profession's window is open." };
 const NOTHING = { gear: "Nothing equipped", bags: "The bags are empty", bank: "The bank is empty", mail: "No mail", professions: "No professions learned", progress: "Nothing started yet", talents: "No talents yet", reputation: "No factions known yet", legacy: "No Legacy talents yet" };
 // Shown on the tab of another part.
-const WITH = { professions: "recipes", legacy: "challenges" };
+const WITH = { professions: "recipes", legacy: "challenges", quests: "pastquests" };
 function characterPage({ src, c }) {
   const known = Object.fromEntries(PARTS.map(([key]) => [key, part(src, c, key)]));
   const open = key => known[key].state !== "private";
   // Recipes are listed under their profession and challenges under the talents, so either one opens that tab.
-  const tabs = PARTS.filter(([key]) => !["recipes", "challenges", "gold", "history", "experience"].includes(key)).filter(([key]) => open(key) || (WITH[key] && open(WITH[key])))
-    .map(([key, label]) => [key, key === "legacy" ? "Legacy" : label]);
+  const tabs = PARTS.filter(([key]) => !["recipes", "challenges", "pastquests", "gold", "history", "experience"].includes(key)).filter(([key]) => open(key) || (WITH[key] && open(WITH[key])))
+    .map(([key, label]) => [key, key === "legacy" ? "Legacy" : key === "quests" ? "Quests" : label]);
   const hidden = PARTS.filter(([key]) => !open(key) && (!NEEDS[key] || open(NEEDS[key]))).map(([, label]) => lower(label));
   const shown = tabs.some(([key]) => key === tab) ? tab : tabs[0]?.[0];
   const level = experience(src, c);
@@ -96,6 +98,7 @@ function characterPage({ src, c }) {
   const body = () => {
     if (shown === "professions") return professions(src, known, unrecorded);
     if (shown === "legacy") return legacy(src, c, known, unrecorded);
+    if (shown === "quests") return quests(src, c, known, unrecorded);
     const { state, from } = known[shown];
     if (state === "unrecorded") return unrecorded(shown);
     if (state === "empty") return empty(shown, NOTHING[shown]);
@@ -281,6 +284,41 @@ function legacy(src, c, parts, unrecorded) {
   return h("section", { class: "panel stack" }, talents.state === "private" && h("p", { class: "dim small" }, `${src.name} doesn't share Legacy talents.`),
     trees.length > 0 && h("div", { class: "trees", style: widest(trees) }, trees.map(talentTree)), there(finished) && challenges(src, finished.from.c, ident(src, c)));
 }
+const LATELY = 10;
+/** The quest log, and below that what was finished. Each can be shared without the other. */
+function quests(src, c, parts, unrecorded) {
+  const log = parts.quests, past = parts.pastquests, there = p => p.state === "shown" || p.state === "empty";
+  if (!there(log) && !there(past)) return unrecorded(log.state === "unrecorded" ? "quests" : "pastquests");
+  return h("section", { class: "panel stack" }, there(log) && questLog(log.from.c, ident(src, c)), there(past) && questHistory(past.from.src, past.from.c, ident(src, c)));
+}
+function questLog(c, who) {
+  const places = new Map();
+  for (const q of c.quests) places.set(q.group || "Other", [...(places.get(q.group || "Other") || []), q]);
+  const line = q => {
+    const ready = q.steps.filter(s => s.done).length, [first] = q.steps, count = q.steps.length === 1 && first.most > 1 ? `${first.have} of ${first.most}` : q.steps.length > 1 ? `${ready} of ${q.steps.length}` : "";
+    const state = QUEST_STATES[q.state];
+    return openable(`${who}/quest/${q.id}`, { class: "line" }, [h("div", { class: "grow" }, questLink(q.id, q.name), q.level > 0 && h("div", { class: "faint small" }, `Level ${q.level}`)),
+      h("span", { class: `${state[1]} side` }, q.state === "active" && count || state[0])],
+      q.steps.length > 0 && (() => h("div", { class: "deeds" }, q.steps.map(s => deed(s.done ? "done" : "missing", s.text, h("span", { class: s.done ? "ok small" : "faint small" }, s.most > 1 ? `${s.have} of ${s.most}` : s.done ? "Done" : ""))))));
+  };
+  return h("section", { class: "stack" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "Quest log"), h("span", { class: "dim small" }, plural(c.quests.length, "quest"))),
+    !c.quests.length && h("p", { class: "dim small" }, "The quest log is empty."),
+    [...places].map(([place, rows]) => h("div", {}, h("h3", { class: "dim small" }, place), h("div", { class: "hits" }, rows.map(line)))));
+}
+function questHistory(src, c, who) {
+  // Those with a day are last, in the order they were handed in.
+  const all = c.pastquests.map(one => pastQuest(src, one)), lately = all.filter(q => q.day).reverse(), key = `${who}/lately`, places = new Map();
+  for (const q of all) places.set(q.place || "Other", [...(places.get(q.place || "Other") || []), q]);
+  const done = (q, right) => deed("done", questLink(q.id, q.name), h("span", { class: "faint small" }, right));
+  const group = ([place, rows]) => openable(`${who}/place/${place}`, { class: "line" }, [h("div", { class: "grow" }, h("b", {}, place)), h("span", { class: "faint small side" }, rows.length.toLocaleString())],
+    () => h("div", { class: "deeds" }, rows.sort((a, b) => a.level - b.level || a.name.localeCompare(b.name)).map(q => done(q, [q.level > 0 && `Level ${q.level}`, q.day && dayText(q.day)].filter(Boolean).join(", ")))));
+  return h("section", { class: "stack" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "Quest history"), h("span", { class: "dim small" }, `${all.length.toLocaleString()} finished`)),
+    !all.length ? h("p", { class: "dim small" }, "No quests finished yet.") : [
+      lately.length < all.length && h("p", { class: "faint small" }, "The game doesn't say when a quest was finished, so only quests handed in since the addon started recording them have a day."),
+      lately.length > 0 && h("div", {}, h("h3", { class: "dim small" }, "Finished lately"), h("div", { class: "deeds wide" }, lately.slice(0, opened.has(key) ? Infinity : LATELY).map(q => done(q, dayText(q.day)))),
+        lately.length > LATELY && button(opened.has(key) ? "Show fewer" : `Show all ${lately.length.toLocaleString()}`, turn(key), { kind: "quiet small", id: `open-${key}` })),
+      h("div", {}, h("h3", { class: "dim small" }, "By place"), h("div", { class: "hits" }, [...places].sort(([a], [b]) => (a === "Other") - (b === "Other") || a.localeCompare(b)).map(group)))]);
+}
 /** Everyone who knows each recipe, by profession and name. */
 function knownBy() {
   const known = new Map();
@@ -427,7 +465,7 @@ const SOME = 6;
 function searchPage() {
   const keep = { ...filters };
   Object.assign(filters, { where: "", quality: "", profession: "" });
-  const found = { characters: characterRows(), professions: professionRows(), items: itemRows(), recipes: recipeRows(), progress: progressRows(), talents: talentRows(), reputation: reputationRows(), legacy: legacyRows() };
+  const found = { characters: characterRows(), professions: professionRows(), items: itemRows(), recipes: recipeRows(), progress: progressRows(), talents: talentRows(), reputation: reputationRows(), legacy: legacyRows(), quests: questRows() };
   Object.assign(filters, keep);
   // Matches in the name come before matches in a tooltip or a list of materials.
   const matches = matcher();
@@ -450,6 +488,8 @@ function searchPage() {
         h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, `${r.group} talent`)), chips(r.who, w => chip(w, w.note), 4))),
       some("reputation", "Reputation", found.reputation, r => h("div", { class: "line" }, h("div", { class: "tile" }, svg("reputation")),
         h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, r.group)), chips(r.who, w => chip(w, w.note), 4))),
+      some("quests", "Quests", found.quests, r => h("div", { class: "line" }, h("div", { class: "tile" }, svg("quests")),
+        h("div", {}, questLink(r.id, r.name), h("div", { class: "faint small" }, r.group)), chips(r.who, w => chip(w, w.note), 4))),
       some("legacy", "Legacy", found.legacy, r => h("div", { class: "line" }, r.icon ? h("div", { class: "tile" }, image(gameIcon(r.icon))) : h("div", { class: "tile" }, svg(r.what === "talent" ? "legacy" : "challenges")),
         h("div", {}, h("b", {}, r.name), h("div", { class: "faint small" }, r.what === "talent" ? `${r.group} talent` : `Challenge. ${r.group}`)), chips(r.who, w => chip(w, w.note), 4))),
       some("professions", "Professions", found.professions, r => h("div", { class: "line" }, h("div", { class: "tile" }, svg("professions")), h("div", {}, h("b", {}, r.name)), chips(r.who, w => chip(w, w.rank || "")))),

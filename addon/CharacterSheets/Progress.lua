@@ -458,3 +458,201 @@ function ns.scans.progress(char)
 	seen, char.progress = char.guid, rows
 	return true
 end
+
+-- ---- Quests: the log, and what was finished
+
+local quests -- number -> { name, level, place }, read from the list once it's needed
+local function ReadList()
+	quests = {}
+	local place
+	for line in ns.QUEST_LIST:gmatch("[^\n]+") do
+		local id, level, name = line:match("^(%d+) (%d+) (.+)$")
+		if id then
+			quests[tonumber(id)] = { name, tonumber(level), place }
+		else
+			place = line:sub(2)
+		end
+	end
+	ns.QUEST_LIST = nil
+end
+
+-- What a quest is called here, its level, and where it belongs. Nil when nobody knows.
+function ns.Quest(id)
+	if not quests then
+		ReadList()
+	end
+	local about = quests[id]
+	local name = ns.db.questNames and ns.db.questNames[id] or about and about[1]
+	return name, about and about[2] > 0 and about[2] or nil, about and about[3] or nil
+end
+
+-- True when every version with the list knows this name.
+function ns.QuestIsListed(id)
+	local name = ns.Quest(id)
+	return quests[id] ~= nil and quests[id][1] == name
+end
+
+function ns.QuestLink(id)
+	return ("https://www.wowhead.com/forever/quest=%d"):format(id)
+end
+
+-- Another language, or a quest that is newer than the list.
+local function RememberQuest(id, name)
+	if ns.Quest(id) ~= name then
+		ns.db.questNames = ns.db.questNames or {}
+		ns.db.questNames[id] = name
+	end
+end
+
+-- "Wolves slain: 3/10" and "3/10 Wolves slain" without the numbers.
+local function Bare(text)
+	return (text:gsub("^%d+/%d+%s+", ""):gsub("%s*:?%s*%d+/%d+%s*$", ""))
+end
+
+function ns.scans.quests(char)
+	local rows, group = {}, nil
+	for index = 1, (ns.Clean(C_QuestLog.GetNumQuestLogEntries()) or 0) do
+		local info = C_QuestLog.GetInfo(index)
+		local id, name = info and ns.Clean(info.questID) or 0, info and ns.Filled(info.title)
+		if info and info.isHeader then
+			group = name
+		elseif name and id > 0 and not (info.isHidden or info.isTask or info.isBounty or info.isInternalOnly) then
+			RememberQuest(id, name)
+			local steps = {}
+			for _, step in ipairs(C_QuestLog.GetQuestObjectives(id) or {}) do
+				local text = ns.Filled(step.text)
+				text = text and ns.Filled(Bare(text))
+				if text then
+					local most = ns.Clean(step.numRequired) or 0
+					steps[#steps + 1] = { text = text, have = math.min(ns.Clean(step.numFulfilled) or 0, most), most = most, done = step.finished and true or nil }
+				end
+			end
+			local state = C_QuestLog.IsFailed(id) and "failed" or (C_QuestLog.ReadyForTurnIn(id) or C_QuestLog.IsComplete(id)) and "ready" or "active"
+			rows[#rows + 1] = { id = id, name = name, level = ns.Clean(info.level) or 0, group = group, state = state, steps = steps }
+		end
+	end
+	-- An empty log can mean that the game hasn't loaded it yet.
+	if not ns.Believe("quests", char.quests and #char.quests > 0 and 1 or 0, #rows > 0 and 1 or 0) then
+		return nil
+	end
+	return ns.Store(char, "quests", rows)
+end
+
+-- The game only says which quests are finished, not since when. So the day is known for
+-- those handed in while the addon was there. ids: the ones without a day by number, then
+-- the others in the order they were handed in.
+local handedIn = {}
+function ns.HandedIn(id)
+	local name = not ns.Quest(id) and ns.Filled(C_QuestLog.GetTitleForQuestID(id))
+	if name then
+		RememberQuest(id, name)
+	end
+	handedIn[#handedIn + 1] = { id, ns.Day() }
+	ns.Queue("pastquests", 0.1)
+end
+
+function ns.scans.pastquests(char)
+	local before = char.pastquests or { ids = {}, days = {} }
+	local known, old, dated, days = {}, {}, {}, {}
+	for id, day in pairs(before.days) do
+		days[id] = day
+	end
+	for _, id in ipairs(before.ids) do
+		known[id] = true
+	end
+	local again = {}
+	for _, one in ipairs(handedIn) do
+		-- One that comes back every day counts for the last time.
+		if ns.Quest(one[1]) then
+			again[one[1]], known[one[1]], days[one[1]] = true, true, one[2]
+		end
+	end
+	for _, id in ipairs(before.ids) do
+		if not again[id] then
+			table.insert(days[id] and dated or old, id)
+		end
+	end
+	for index, one in ipairs(handedIn) do
+		local last = again[one[1]]
+		for later = index + 1, #handedIn do
+			last = last and handedIn[later][1] ~= one[1]
+		end
+		if last then
+			dated[#dated + 1] = one[1]
+		end
+	end
+	local count = #old
+	for _, id in ipairs(C_QuestLog.GetAllCompletedQuestIDs() or {}) do
+		-- Without a name it's something the game keeps track of for itself. What counts for
+		-- a whole account would tell about characters that aren't shared.
+		if not known[id] and ns.Quest(id) and ns.Clean(C_QuestLog.IsQuestFlaggedCompleted(id))
+			and not (C_QuestLog.IsAccountQuest and ns.Clean(C_QuestLog.IsAccountQuest(id)) ~= false) then
+			known[id], old[#old + 1] = true, id
+		end
+	end
+	if #old > count then
+		table.sort(old)
+	end
+	for _, id in ipairs(dated) do
+		old[#old + 1] = id
+	end
+	handedIn = {}
+	if #old == 0 and not char.pastquests then
+		-- Someone new, or a game that hasn't loaded them yet.
+		return ns.Store(char, "pastquests", { ids = {}, days = {} })
+	end
+	return ns.Store(char, "pastquests", { ids = old, days = days })
+end
+
+-- The log by place, in the order of the game.
+function ns.QuestLog(data)
+	local groups, byName = {}, {}
+	for _, quest in ipairs(data) do
+		local name = quest.group or select(3, ns.Quest(quest.id)) or "Other"
+		local group = byName[name]
+		if not group then
+			group = { name = name, quests = {} }
+			byName[name], groups[#groups + 1] = group, group
+		end
+		group.quests[#group.quests + 1] = quest
+	end
+	return groups
+end
+
+-- What was finished: by day, the newest first, and everything by place.
+function ns.PastQuests(data)
+	local lately, places, byName, noDay = {}, {}, {}, 0
+	for index = #data.ids, 1, -1 do
+		local id = data.ids[index]
+		local name, level, place = ns.Quest(id)
+		local quest = { id = id, name = name or data.names and data.names[id] or "Quest " .. id, level = level, day = data.days[id] }
+		place = place or "Other"
+		if quest.day then
+			lately[#lately + 1] = quest
+		else
+			noDay = noDay + 1
+		end
+		if not byName[place] then
+			byName[place] = { name = place, quests = {} }
+			places[#places + 1] = byName[place]
+		end
+		table.insert(byName[place].quests, quest)
+	end
+	for _, group in ipairs(places) do
+		table.sort(group.quests, function(a, b)
+			if (a.level or 0) ~= (b.level or 0) then
+				return (a.level or 0) < (b.level or 0)
+			elseif a.name ~= b.name then
+				return a.name < b.name
+			end
+			return a.id < b.id
+		end)
+	end
+	table.sort(places, function(a, b)
+		if (a.name == "Other") ~= (b.name == "Other") then
+			return b.name == "Other"
+		end
+		return a.name < b.name
+	end)
+	return lately, places, noDay
+end

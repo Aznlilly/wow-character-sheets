@@ -905,8 +905,10 @@ impl App {
                     let mut seen = seen.iter();
                     row.retain(|_| *seen.next().unwrap());
                     for cell in row {
-                        if let Cell::Day(day) = cell {
-                            *cell = Cell::Text(day_text(*day));
+                        match cell {
+                            Cell::Day(day) => *cell = Cell::Text(day_text(*day)),
+                            Cell::Quest(name, _) => *cell = Cell::Text(std::mem::take(name)),
+                            _ => {}
                         }
                     }
                 }

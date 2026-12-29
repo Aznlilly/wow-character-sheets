@@ -8,6 +8,7 @@ pub mod handoff;
 pub mod locate;
 pub mod luadata;
 pub mod model;
+pub mod quests;
 pub mod share;
 pub mod updates;
 pub mod visual;

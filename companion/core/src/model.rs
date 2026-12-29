@@ -1,6 +1,7 @@
 //! The addon's data, typed and ready for the window and the sheets.
 use crate::addon::version_number;
 use crate::luadata::{self, Key, Value};
+use crate::quests;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,6 +21,8 @@ pub struct Data {
     pub talents: BTreeMap<String, Vec<TalentTree>>,
     /// Every Legacy challenge the game has, finished or not.
     pub challenges: BTreeMap<i64, Challenge>,
+    /// The quests someone in here finished. Characters only have their numbers.
+    pub quests: BTreeMap<i64, quests::About>,
     /// What the game's tooltip says, by the item link that stacks carry.
     pub tooltips: BTreeMap<String, Vec<Line>>,
     /// Friends who share with this account directly in the game.
@@ -129,6 +132,11 @@ pub struct Character {
     #[serde(rename = "goldDay")]
     pub gold_day: i64,
     pub experience: Experience,
+    /// The quest log, in the order of the game.
+    pub quests: Vec<Quest>,
+    /// The quests that were finished: number and day since 1970, or 0 when nobody saw it.
+    /// The game doesn't tell when. Those with a day come last, the newest at the end.
+    pub pastquests: Vec<(i64, i64)>,
     /// The parts of `PARTS` the addon hasn't seen yet. Without this, a bank nobody
     /// opened would look like an empty one.
     pub unrecorded: Vec<String>,
@@ -140,7 +148,7 @@ pub struct Character {
 }
 
 /// The parts of a character that are recorded, shared and shown on their own.
-pub const PARTS: [&str; 13] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience"];
+pub const PARTS: [&str; 15] = ["gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience", "quests", "pastquests"];
 
 /// How far a character is in its level, when that was recorded. All zero at the highest one.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
@@ -150,6 +158,35 @@ pub struct Experience {
     pub rested: i64,
     /// In an inn or a city, where rested XP grows four times as fast.
     pub resting: bool,
+}
+
+impl Quest {
+    pub fn state_name(&self) -> &'static str {
+        QUEST_STATES.iter().find(|(key, _)| *key == self.state).unwrap_or(&QUEST_STATES[0]).1
+    }
+}
+
+/// How far a quest in the log is: what the addon calls it, and what people read.
+pub const QUEST_STATES: [(&str, &str); 3] = [("active", "In progress"), ("ready", "Ready to hand in"), ("failed", "Failed")];
+
+/// A quest in the log.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Quest {
+    pub id: i64,
+    pub name: String,
+    pub level: i64,
+    /// The heading it has in the game's log.
+    pub group: Option<String>,
+    pub state: String,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct Step {
+    pub text: String,
+    pub have: i64,
+    pub most: i64,
+    pub done: bool,
 }
 
 impl Experience {
@@ -432,6 +469,8 @@ impl Character {
             "challenges" => self.challenges.done.is_empty() && self.challenges.points == 0,
             "history" => self.history.is_empty(),
             "experience" => self.experience.most == 0,
+            "quests" => self.quests.is_empty(),
+            "pastquests" => self.pastquests.is_empty(),
             _ => self.professions.iter().all(|p| p.recipes.is_empty()),
         }
     }
@@ -524,6 +563,12 @@ impl Character {
         if has("experience") {
             self.experience = other.experience;
         }
+        if has("quests") {
+            self.quests = other.quests;
+        }
+        if has("pastquests") {
+            self.pastquests = other.pastquests;
+        }
     }
 
     /// When the game last recorded anything. The gold history doesn't count: it is worked
@@ -588,6 +633,7 @@ impl Data {
             }
         }
         name_challenges(&mut data.characters, &data.challenges);
+        data.name_quests(&quest_names(db.get("questNames")));
         data.friends = db.get("friends").numbered().map(|(_, f)| live_friend(f, &data)).collect();
         data.saved_by = db.get("addonVersion").str().filter(|v| version_number(v).is_some());
         data.heard_of = db.get("update").get("version").str().filter(|v| version_number(v).is_some());
@@ -680,6 +726,9 @@ impl Data {
         if better_list {
             self.challenges = other.challenges;
         }
+        for (id, about) in other.quests {
+            self.quests.entry(id).or_insert(about);
+        }
         for (link, lines) in other.tooltips {
             self.tooltips.entry(link).or_insert(lines);
         }
@@ -704,6 +753,21 @@ impl Data {
         (!self.challenges.is_empty(), detailed, newest.copied().unwrap_or(0))
     }
 
+    /// `names` has those the list doesn't, or not in the language of that game.
+    fn name_quests(&mut self, names: &BTreeMap<i64, String>) {
+        for (id, _) in self.characters.iter().flat_map(|c| &c.pastquests) {
+            self.quests.entry(*id).or_insert_with(|| {
+                let mut about = quests::known(*id).cloned().unwrap_or_default();
+                if let Some(name) = names.get(id) {
+                    about.name = name.clone();
+                } else if about.name.is_empty() {
+                    about.name = format!("Quest {id}");
+                }
+                about
+            });
+        }
+    }
+
     fn sort(&mut self) {
         self.characters
             .sort_by(|a, b| b.level.cmp(&a.level).then_with(|| a.full_name().cmp(&b.full_name())));
@@ -712,8 +776,10 @@ impl Data {
 
 fn live_friend(v: &Value, known: &Data) -> LiveFriend {
     let mut data = Data::default();
+    let mut names = BTreeMap::new();
     for (key, c) in v.get("characters").entries() {
         if let (Key::Str(guid), Some(name)) = (key, c.get("name").str()) {
+            names.extend(quest_names(c.get("pastquests").get("names")));
             let mut one = character(guid, name, c);
             one.account = c.get("account").str().unwrap_or_default();
             one.unrecorded = PARTS.iter().filter(|p| c.get("unrecorded").get(p).truthy()).map(|p| p.to_string()).collect();
@@ -728,6 +794,7 @@ fn live_friend(v: &Value, known: &Data) -> LiveFriend {
         }
     }
     name_challenges(&mut data.characters, &known.challenges);
+    data.name_quests(&names);
     data.recipes = recipes(v.get("recipes"));
     // Only the details of the friend's own things.
     let made = data.recipes.values().flat_map(|r| r.reagents.iter().map(|s| s.id).chain(r.item_id));
@@ -800,6 +867,10 @@ fn name_challenges(characters: &mut [Character], known: &BTreeMap<i64, Challenge
         *done = done.iter().filter_map(|one| Some(Challenge { mine: one.mine, day: one.day, ..known.get(&one.id)?.clone() })).collect();
         done.sort_by_key(|one| one.order);
     }
+}
+
+fn quest_names(v: &Value) -> BTreeMap<i64, String> {
+    v.numbered().filter_map(|(id, name)| Some((id, name.str()?))).collect()
 }
 
 fn recipes(v: &Value) -> BTreeMap<i64, Recipe> {
@@ -995,6 +1066,32 @@ fn character(guid: &str, name: String, v: &Value) -> Character {
             let one = v.get("experience");
             let number = |key: &str| one.get(key).int().unwrap_or(0);
             Experience::new(number("now"), number("most"), number("rested"), one.get("resting").truthy())
+        },
+        quests: v
+            .get("quests")
+            .numbered()
+            .filter_map(|(_, q)| {
+                Some(Quest {
+                    id: q.get("id").int()?,
+                    name: q.get("name").str()?,
+                    level: q.get("level").int().unwrap_or(0),
+                    group: q.get("group").str().filter(|group| !group.is_empty()),
+                    state: QUEST_STATES.iter().find(|(key, _)| q.get("state").str().as_deref() == Some(key)).unwrap_or(&QUEST_STATES[0]).0.into(),
+                    steps: q
+                        .get("steps")
+                        .numbered()
+                        .filter_map(|(_, s)| {
+                            let number = |key: &str| s.get(key).int().unwrap_or(0);
+                            Some(Step { text: plain(&s.get("text").str()?), have: number("have"), most: number("most"), done: s.get("done").truthy() })
+                        })
+                        .collect(),
+                })
+            })
+            .collect(),
+        pastquests: {
+            let past = v.get("pastquests");
+            let days: HashMap<i64, i64> = past.get("days").numbered().filter_map(|(id, day)| Some((id, day.int()?))).collect();
+            past.get("ids").numbered().filter_map(|(_, id)| id.int()).map(|id| (id, days.get(&id).copied().unwrap_or(0))).collect()
         },
         reputation: v
             .get("reputation")

@@ -1,6 +1,6 @@
 # Character Sheets
 
-An addon and a Windows app for World of Warcraft: Forever. You and your friends see each other's characters next to your own: gear, bags, bank, mail, professions, recipes, progress, talents, reputation, Legacy talents, experience and gold. Add each other once in the game, choose what each friend gets, and search across everyone to find who has an item or can make it. Friends you never meet online can get a Google Sheet that keeps itself up to date.
+An addon and a Windows app for World of Warcraft: Forever. You and your friends see each other's characters next to your own: gear, bags, bank, mail, professions, recipes, progress, quests, talents, reputation, Legacy talents, experience and gold. Add each other once in the game, choose what each friend gets, and search across everyone to find who has an item or can make it. Friends you never meet online can get a Google Sheet that keeps itself up to date.
 
 **[Website and download](https://wow-character-sheets.pixelhumble.com)** · [What changed](CHANGELOG.md)
 

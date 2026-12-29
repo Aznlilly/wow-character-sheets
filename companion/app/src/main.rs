@@ -102,6 +102,12 @@ fn open_link(handle: AppHandle, link: String) -> Reply<()> {
     handle.opener().open_url(format!("https://docs.google.com/spreadsheets/d/{sheet}/edit"), None::<&str>).map_err(|e| e.to_string())
 }
 
+/// Shows a quest on Wowhead. Only its number comes from the page, so it can't lead anywhere else.
+#[tauri::command]
+fn open_quest(handle: AppHandle, id: u32) -> Reply<()> {
+    handle.opener().open_url(sheets_core::quests::link(id.into()), None::<&str>).map_err(|e| e.to_string())
+}
+
 /// Opens Google's file window. `link` narrows it to one sheet.
 #[tauri::command(async)]
 fn add_friend(handle: AppHandle, app: State<App>, link: String, name: String, in_game: Option<String>) -> Reply<()> {
@@ -310,7 +316,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             view, choose_game, save_account, install_addon, look_for_updates, set_update_hours, restart, sign_in, sign_out, save_share, remove_share, publish, preview, figure,
-            open_sheet, open_link, give_up, add_friend, refresh_friends, rename_friend, remove_friend, set_friend_minutes, autostart, set_autostart, set_quit_on_close, set_hide_in_game
+            open_sheet, open_link, open_quest, give_up, add_friend, refresh_friends, rename_friend, remove_friend, set_friend_minutes, autostart, set_autostart, set_quit_on_close, set_hide_in_game
         ])
         .run(context)
         .expect("the app could not start");

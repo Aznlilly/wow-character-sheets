@@ -38,7 +38,7 @@ fn sample() -> Data {
 fn everything() -> Share {
     Share {
         scope: Scope::All, gear: true, bags: true, bank: true, mail: true,
-        professions: true, recipes: true, progress: true, talents: true, reputation: true, legacy: true, challenges: true, gold: true, history: true, experience: true, ..Default::default()
+        professions: true, recipes: true, progress: true, talents: true, reputation: true, legacy: true, challenges: true, gold: true, history: true, experience: true, quests: true, pastquests: true, ..Default::default()
     }
 }
 
@@ -138,7 +138,7 @@ fn sheets_saved_by_the_first_version_keep_their_choice() {
 fn full_share_uses_special_names_and_totals_stacks() {
     let data = sample();
     let out = tabs(&data, &everything());
-    assert_eq!(out.len(), 13);
+    assert_eq!(out.len(), 15);
     assert!(format!("{:?}", out[1]).contains("Robe of the Owl"));
     for tab in &out {
         assert!(tab.rows.iter().all(|r| r.len() == tab.header.len()), "{}", tab.title);
@@ -325,7 +325,7 @@ fn explains_expired_sign_ins_and_deleted_sheets() {
 /// The cells Google would hand back for a published share.
 fn as_sheet(data: &Data, share: &Share) -> friends::Sheet {
     let cell = |c: &Cell| match c {
-        Cell::Text(s) | Cell::Item(s, _) => serde_json::json!(s),
+        Cell::Text(s) | Cell::Item(s, _) | Cell::Quest(s, _) => serde_json::json!(s),
         Cell::Number(n) => serde_json::json!(n),
         Cell::Day(day) => serde_json::json!(day + share::FIRST_DAY),
     };
@@ -348,7 +348,7 @@ fn a_friends_sheet_reads_back_as_published() {
     mine.tooltips.insert("enchanted".into(), vec![line("Main Hand", Some("Sword")), line("Enchanted: +3 Strength", None)]);
     mine.tooltips.insert(format!("item:{id}"), vec![line("Main Hand", Some("Sword"))]);
     let shared = friends::read("SHEET", &as_sheet(&mine, &everything())).unwrap();
-    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience"], "all but the account names");
+    assert_eq!(shared.sections, ["gold", "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience", "quests", "pastquests"], "all but the account names");
     assert_eq!(shared.data.characters.len(), 4);
     assert_eq!(shared.data.tooltip(&shared.data.characters[0].gear[&16]), mine.tooltip(&mine.characters[0].gear[&16]));
     // Publishing what was read gives the same sheet again, so nothing was lost.
@@ -557,7 +557,7 @@ fn times_survive_the_sheet() {
         let sheet = as_sheet(&data, &everything());
         assert_eq!(friends::read("S", &sheet).unwrap().data.characters[0].last_seen(), at);
         if at == 1_798_391_100 {
-            assert_eq!(sheet.tabs[&71007][1][15], "2026-12-27 17:05 UTC");
+            assert_eq!(sheet.tabs[&71007][1][17], "2026-12-27 17:05 UTC");
         }
     }
     for wrong in ["", "yesterday", "2026-13-01 00:00 UTC", "2026-12-27 17:05"] {
@@ -681,7 +681,7 @@ fn each_account_can_share_something_else() {
     assert!(!serde_json::to_string(&sheet.tabs).unwrap().contains("99.0"));
     let shared = friends::read("S", &sheet).unwrap();
     let find = |name: &str| shared.data.characters.iter().find(|c| c.full_name() == name).unwrap();
-    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience", "gold"]);
+    assert_eq!(find(&banker).private, ["gear", "bags", "bank", "mail", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience", "quests", "pastquests", "gold"]);
     assert!(find(&first).private.is_empty());
     let figures = BTreeSet::new();
     let source = |sections| handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(sections), live: false, figures: &figures };
@@ -1049,7 +1049,7 @@ fn all_parts() -> Data {
 fn no_two_tabs_share_a_name() {
     let data = all_parts();
     let (plain, pages) = (tabs(&data, &everything()), drawn(&data, &everything()));
-    assert_eq!((plain.len(), pages.len()), (13, 9), "every tab there is");
+    assert_eq!((plain.len(), pages.len()), (15, 9), "every tab there is");
     let mut names: Vec<String> = plain.iter().map(|t| t.title.to_lowercase()).chain(pages.iter().map(|c| c.title.to_lowercase())).collect();
     names.sort();
     assert!(names.windows(2).all(|two| two[0] != two[1]), "{names:?}");
@@ -1108,7 +1108,7 @@ fn a_new_sheet_starts_with_every_tab_once() {
         assert!(book.values().all(|leaf| leaf.name != title), "{title} twice");
         book.insert(tab["properties"]["sheetId"].as_i64().unwrap(), Leaf { name: title, rows: 1000, columns: 26, ..Default::default() });
     }
-    assert_eq!(book.len(), 22);
+    assert_eq!(book.len(), 24);
     update(&mut book, body("NEW:batchUpdate")["requests"].as_array().unwrap()).unwrap();
 }
 
@@ -1870,7 +1870,7 @@ fn nothing_done_by_hand_stops_an_update() {
 /// A sheet as the app writes it now, with its checksum.
 fn checked_sheet(id: &str, data: &Data, share: &Share) -> friends::Sheet {
     let cell = |c: &Cell| match c {
-        Cell::Text(s) | Cell::Item(s, _) => serde_json::json!(s),
+        Cell::Text(s) | Cell::Item(s, _) | Cell::Quest(s, _) => serde_json::json!(s),
         Cell::Number(n) => serde_json::json!(n),
         Cell::Day(day) => serde_json::json!(day + share::FIRST_DAY),
     };
@@ -1957,7 +1957,7 @@ fn a_checksum_tells_edits_from_sorting() {
     let read = friends::read("ONE", &empty).unwrap();
     assert!(read.checked && !read.edited && read.data.characters.is_empty());
 }
-const SHEET_VERSION_AT: usize = 16;
+const SHEET_VERSION_AT: usize = 18;
 
 #[test]
 fn nonsense_in_a_sheet_stays_out_of_the_app_and_the_game() {
@@ -2289,4 +2289,68 @@ fn the_app_knows_who_has_to_restart_the_game() {
     let with = |core: &str| Addon { files: [("Core.lua".to_string(), core.as_bytes().to_vec())].into(), ..Addon::built_in() }.restart_before().map(str::to_string);
     assert_eq!(with("local _, ns = ...\nns.closeBefore = \"0.19.0\"\n").as_deref(), Some("0.19.0"));
     assert_eq!([with("ns.version = \"0.9.0\""), with("ns.closeBefore = \"}} evil\"")], [None, None]);
+}
+
+#[test]
+fn quests_survive_the_sheet_and_the_game_file() {
+    let data = sample();
+    let find = |data: &Data, name: &str| data.characters.iter().find(|c| c.name == name).unwrap().clone();
+    let read = |share: &Share| friends::read("S", &as_sheet(&data, share)).unwrap();
+    let all = read(&everything());
+    let (own, bram) = (find(&data, "Bram"), find(&all.data, "Bram"));
+    assert_eq!((own.quests.len(), own.quests[0].steps.len(), bram.quests[0].clone()), (2, 2, own.quests[0].clone()));
+    // Without a heading in the log it goes by the list, which doesn't know this one.
+    assert_eq!((bram.quests[1].state.as_str(), bram.quests[1].group.clone(), bram.quests[1].steps.len()), ("ready", None, 0));
+    // The same ones, and those with a day in their order.
+    assert_eq!(bram.pastquests, [(15, 0), (7, 0), (990_002, 20_800), (33, 20_801)]);
+    let name = |data: &Data, id: i64| data.quests[&id].name.clone();
+    assert_eq!((name(&data, 7), name(&data, 990_002)), ("Kobold Camp Cleanup".into(), "Another Errand".into()));
+    assert_eq!((name(&all.data, 7), name(&all.data, 990_002), all.data.quests[&7].place.as_str()), ("Kobold Camp Cleanup".into(), "Another Errand".into(), "Northshire Valley"));
+
+    // Every name leads to its page, by its number.
+    let out = tabs(&data, &everything());
+    let book = google::requests(&BTreeMap::new(), &out, &[], ',').iter().map(|r| r.to_string()).collect::<String>();
+    assert!(book.contains(r#""link":{"uri":"https://www.wowhead.com/forever/quest=990002"}"#));
+
+    // Each one is a choice of its own, and off until it is chosen.
+    assert!(!Share::default().quests && !Share::default().pastquests);
+    let (log, past) = (Share { pastquests: false, ..everything() }, Share { quests: false, ..everything() });
+    assert!(find(&read(&log).data, "Bram").pastquests.is_empty() && find(&read(&log).data, "Bram").quests.len() == 2);
+    assert!(find(&read(&past).data, "Bram").quests.is_empty() && find(&read(&past).data, "Bram").pastquests.len() == 4);
+    let words = |share: &Share| format!("{:?}{:?}", tabs(&data, share), drawn(&data, share));
+    assert!(!words(&log).contains("Another Errand") && !words(&past).contains("A Threat Within"));
+
+    // Into the game: only names its own list doesn't have.
+    let figures = BTreeSet::new();
+    let write = |sections| handoff::lua(&[handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &all.data, sections, live: false, figures: &figures }], &[], &data, 1);
+    assert!(write(None).contains(r#"pastquests={ids={15,7,990002,33,},days={[990002]=20800,[33]=20801,},names={[990002]="Another Errand",}}"#));
+    assert!(write(None).contains(r#"{text="Wolves slain",have=3,most=10,}"#) && !write(Some(&["gear"][..])).contains("Errand"));
+
+    // What someone typed into the sheet.
+    let mut sheet = as_sheet(&data, &everything());
+    let rows = sheet.tabs.get_mut(&TAB_IDS[14]).unwrap();
+    for (name, day, id) in [("=HYPERLINK(1)", "x", "7"), ("Twice", "46300", "7"), ("None", "46300", "-4"), ("Far", "99999999", "1e300")] {
+        rows.push(vec!["Bram Oakhollow".into(), name.into(), "".into(), "".into(), day.into(), id.into()]);
+    }
+    let odd = friends::read("S", &sheet).unwrap().data;
+    let past = find(&odd, "Bram").pastquests;
+    assert!(past.iter().filter(|(id, _)| *id == 7).count() == 1 && past.iter().all(|(id, day)| *id > 0 && *day < 30_000), "{past:?}");
+}
+
+#[test]
+fn a_dozen_characters_with_every_quest_still_fit() {
+    let ids: Vec<i64> = (1..10_000).filter(|id| sheets_core::quests::known(*id).is_some()).collect();
+    assert!(ids.len() > 3500);
+    let mut data = sample();
+    let one = data.characters[0].clone();
+    for number in 0..10 {
+        let past = ids.iter().take(2000).map(|id| (*id, if number < 3 { 20_800 } else { 0 })).collect();
+        data.characters.push(Character { guid: format!("Player-9-{number}"), name: format!("Alt{number}"), pastquests: past, ..one.clone() });
+    }
+    for id in ids {
+        data.quests.insert(id, sheets_core::quests::known(id).unwrap().clone());
+    }
+    let size: usize = google::requests(&BTreeMap::new(), &tabs(&data, &Share { quests: true, pastquests: true, scope: Scope::All, ..Default::default() }), &[], ',').iter().map(|r| r.to_string().len()).sum();
+    assert!(size < 9_000_000, "{size}");
+    println!("{size}");
 }

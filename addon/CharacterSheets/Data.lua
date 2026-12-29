@@ -9,7 +9,7 @@ ns.SLOTS = {
 	{ 13, "Trinket 1" }, { 14, "Trinket 2" }, { 16, "Main hand" }, { 17, "Off hand" }, { 18, "Ranged" },
 }
 
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "history", "experience", "quests", "pastquests" }
 
 function ns.FullName(char)
 	return char.surname and (char.name .. " " .. char.surname) or char.name or "?"
@@ -203,7 +203,7 @@ end
 function ns.RecordedAt(entry, part)
 	local found = entry.parts[part]
 	local at = found and ns.PartTime(found.char, part)
-	local second = part == "professions" and "recipes" or part == "legacy" and "challenges"
+	local second = part == "professions" and "recipes" or part == "legacy" and "challenges" or part == "quests" and "pastquests"
 	local other = second and entry.parts[second]
 	if other then
 		at = math.min(at or math.huge, ns.PartTime(other.char, second))
@@ -437,8 +437,8 @@ local PLACES = { gear = "Wearing", bags = "Bags", bank = "Bank", mail = "Mail" }
 -- Friends' items have no real item ids, so results are grouped by name.
 function ns.Search(text, filter)
 	local words, kind = Words(text), filter.kind
-	local characters, items, recipes, progress, legacy, talents, reputation = {}, {}, {}, {}, {}, {}, {}
-	local itemsByName, recipesByName, legacyByName, talentsByName, reputationByName = {}, {}, {}, {}, {}
+	local characters, items, recipes, progress, legacy, talents, reputation, quests = {}, {}, {}, {}, {}, {}, {}, {}
+	local itemsByName, recipesByName, legacyByName, talentsByName, reputationByName, questsById = {}, {}, {}, {}, {}, {}
 
 	local function add(list, byName, name, entry, source, stack, recipe)
 		local row = byName[name]
@@ -518,6 +518,25 @@ function ns.Search(text, filter)
 					end
 				end
 			end
+			if kind == nil or kind == "quests" then
+				local log, past = entry.parts.quests, entry.parts.pastquests
+				local function find(id, name, place, state)
+					if Matches(words, name .. " " .. (place or "")) then
+						local row, owner = add(quests, questsById, id, entry, entry)
+						row.id, row.name, row.group, owner.state = id, name, place, state
+					end
+				end
+				for _, quest in ipairs(log and log.data or {}) do
+					find(quest.id, quest.name, quest.group, quest.state)
+				end
+				for _, id in ipairs(past and past.data.ids or {}) do
+					local name, _, place = ns.Quest(id)
+					name = name or past.data.names and past.data.names[id]
+					if name then
+						find(id, name, place, "done")
+					end
+				end
+			end
 			if kind == nil or kind == "legacy" then
 				local function find(what, about, group, rank)
 					if Matches(words, about.name .. " " .. group .. " " .. (about.about or "")) then
@@ -556,6 +575,12 @@ function ns.Search(text, filter)
 	table.sort(legacy, byName)
 	table.sort(talents, byName)
 	table.sort(reputation, byName)
+	table.sort(quests, function(a, b)
+		if a.name ~= b.name then
+			return a.name < b.name
+		end
+		return a.id < b.id
+	end)
 	for _, row in ipairs(reputation) do
 		table.sort(row.owners, function(a, b)
 			if a.standing.standing ~= b.standing.standing then
@@ -564,7 +589,7 @@ function ns.Search(text, filter)
 			return a.standing.value > b.standing.value
 		end)
 	end
-	return { characters = characters, items = items, recipes = recipes, progress = progress, legacy = legacy, talents = talents, reputation = reputation }
+	return { characters = characters, items = items, recipes = recipes, progress = progress, legacy = legacy, talents = talents, reputation = reputation, quests = quests }
 end
 
 local GROUP_ORDER = {}

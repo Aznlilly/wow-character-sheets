@@ -23,6 +23,8 @@ const PARTS = [
   ["professions", "Professions", "Which ones, and how high"],
   ["recipes", "Recipes", "What they can make, with materials"],
   ["progress", "Progress", "Raids, keys, class and dungeon quests, riding"],
+  ["quests", "Quest log", "The quests they are on, and how far along"],
+  ["pastquests", "Quest history", "Every quest they finished"],
   ["talents", "Talents", "Where the points of their class are"],
   ["reputation", "Reputation", "What each faction thinks of them"],
   ["legacy", "Legacy talents", "Their three trees, and where the points are"],
@@ -33,8 +35,9 @@ const PARTS = [
 /** Makes no sense, and isn't shared, without the other one. */
 const NEEDS = { history: "gold" };
 const withNeeds = parts => new Set([...parts].filter(key => !NEEDS[key] || new Set(parts).has(NEEDS[key])));
-/** What two of them say about more than the characters that are shared, shown as soon as they are turned on. */
+/** What some of them say about more than the characters that are shared, shown as soon as they are turned on. */
 const PART_NOTES = {
+  pastquests: "It also shows on which days quests were finished, and so when a character was played.",
   legacy: "All your characters earn points together, so many points on a low level can hint at others.",
   challenges: "Challenges and points count for your whole Battle.net account. Whoever sees them could work out that you have characters or accounts you haven't shared.",
   history: "It also shows on which days a character's gold changed, and so when it was played.",
@@ -122,6 +125,7 @@ function isEmpty(c, name) {
   if (name === "experience") return !c.experience.most;
   if (name === "reputation") return !c.reputation.length;
   if (name === "legacy") return c.legacy.every(t => !t.talents.length);
+  if (name === "quests" || name === "pastquests") return !c[name].length;
   if (name === "challenges") return !c.challenges.done.length && !c.challenges.points;
   return false;
 }
@@ -552,6 +556,28 @@ function legacyRows() {
     if (challenges.state === "shown") for (const one of challenges.from.c.challenges.done) if (one.mine) add("challenge", one.category, one, { src, c });
   }
   return [...rows.values()].filter(r => matches(r.name, r.group, r.about, ...r.who.map(w => fullName(w.c))));
+}
+/** The name of a quest, which opens its page on Wowhead. */
+const questLink = (id, name) => h("button", { class: "weblink", title: "Open on Wowhead", onclick: e => { e.stopPropagation(); invoke("open_quest", { id }).catch(e => toast(String(e), true)); } }, name, svg("open", true));
+const QUEST_STATES = { active: ["In progress", "faint small"], ready: ["Ready to hand in", "ok small"], failed: ["Failed", "bad small"], done: ["Finished", "ok small"] };
+const pastQuest = (src, [id, day]) => ({ ...(src.data.quests[id] || { name: `Quest ${id}`, level: 0, place: "" }), id, day });
+/** Quests in someone's log or history, with who has them. */
+function questRows() {
+  const matches = matcher(), rows = new Map(), asked = new Set();
+  for (const { src, c } of everyone()) {
+    if (!inScope(src, c) || asked.has(ident(src, c))) continue;
+    asked.add(ident(src, c));
+    const [log, past] = ["quests", "pastquests"].map(name => part(src, c, name));
+    const add = (id, name, group, state) => {
+      const row = rows.get(id) || { id, name, group, quality: 1, who: [] };
+      row.who.push({ src, c, note: QUEST_STATES[state][0].toLowerCase() });
+      rows.set(id, row);
+    };
+    const now = new Set();
+    if (log.state === "shown") for (const q of log.from.c.quests) { now.add(q.id); add(q.id, q.name, q.group || "", q.state); }
+    if (past.state === "shown") for (const one of past.from.c.pastquests) if (!now.has(one[0])) { const q = pastQuest(past.from.src, one); add(q.id, q.name, q.place, "done"); }
+  }
+  return [...rows.values()].filter(r => matches(r.name, r.group, ...r.who.map(w => fullName(w.c))));
 }
 
 function characterRows() {

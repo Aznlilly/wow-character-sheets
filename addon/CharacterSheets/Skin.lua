@@ -558,7 +558,8 @@ kinds.step = {
 		local done = line.state == "done"
 		f.button:SetPoint("TOPLEFT", line.inset or 0, 0)
 		f.button.tip = line.tip
-		f.button:EnableMouse(line.tip ~= nil)
+		f.button:SetScript("OnClick", line.click)
+		f.button:EnableMouse((line.click or line.tip) and true or false)
 		f.check:SetShown(done)
 		f.dot:SetShown(not done)
 		skin.Paint(f.dot, line.state == "active" and COLORS.gold or COLORS.faint)

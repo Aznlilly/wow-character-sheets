@@ -104,6 +104,7 @@ require("./legacy.js")(world);
 require("./talents.js")(world);
 require("./history.js")(world);
 require("./experience.js")(world);
+require("./quests.js")(world);
 require("./offline.js")(world);
 require("./hidden.js")(world);
 require("./pace.js")(world);

@@ -2,8 +2,9 @@
 //!
 //! The only permission asked for is `drive.file`: files this app creates. It
 //! can't see anything else in the person's Drive.
+use crate::quests;
 use crate::friends::{fingerprint, plain, valid_id, with_check, Sheet};
-use crate::share::{Cell, Tab, CHECK, EMPTY, FOR_THE_APP, NOT_RECORDED, NOT_SHARED, FIRST_DAY, TAB_IDS};
+use crate::share::{Cell, Tab, QUEST_NUMBER, CHECK, EMPTY, FOR_THE_APP, NOT_RECORDED, NOT_SHARED, FIRST_DAY, TAB_IDS};
 use crate::visual::{Canvas, Content, Graph, BACK, BAR, BAR_REST, REST, CANVAS_IDS, FIGURE, GRAPH_IDS};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::blocking::{Client, Response};
@@ -592,6 +593,8 @@ fn cell(c: &Cell, column: &str) -> Value {
             };
             json!({"userEnteredValue": {"stringValue": s}, "userEnteredFormat": {"textFormat": {"foregroundColorStyle": rgb(color)}}})
         }
+        // The bare number is the same, and there can be thousands.
+        Cell::Number(n) if ["Level", QUEST_NUMBER].contains(&column) => json!({"userEnteredValue": {"numberValue": n}}),
         Cell::Number(n) => {
             let pattern = if column == "Gold" { "#,##0.00\"g\"" } else { "#,##0" };
             json!({
@@ -603,6 +606,10 @@ fn cell(c: &Cell, column: &str) -> Value {
             "userEnteredValue": {"numberValue": day + FIRST_DAY},
             "userEnteredFormat": {"numberFormat": {"type": "DATE", "pattern": "d mmm yyyy"}, "horizontalAlignment": "LEFT"},
         }),
+        Cell::Quest(s, id) => json!({
+            "userEnteredValue": {"stringValue": s},
+            "userEnteredFormat": {"textFormat": {"link": {"uri": quests::link(*id)}}},
+        }),
         Cell::Item(s, quality) => json!({
             "userEnteredValue": {"stringValue": s},
             "userEnteredFormat": {"textFormat": {"bold": true, "foregroundColorStyle": rgb(quality_color(*quality))}},
@@ -613,7 +620,7 @@ fn cell(c: &Cell, column: &str) -> Value {
 /// Columns that hold more text than fits, by how wide they are instead.
 fn fixed_width(column: &str) -> Option<i64> {
     match column {
-        "Details" => Some(420),
+        "Details" | "Objectives" => Some(420),
         "Materials" => Some(320),
         "Who can make it" => Some(260),
         _ => None,

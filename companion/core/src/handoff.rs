@@ -3,6 +3,7 @@
 //! string is escaped and nothing from them can become code.
 use crate::figure;
 use crate::model::{Character, Container, Data, Stack, PARTS};
+use crate::quests;
 use crate::share::{Scope, Share};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -204,6 +205,29 @@ fn character(c: &Character, source: &Source) -> String {
             all.raw("resting", "true");
         }
         t.raw("experience", &all.end());
+    }
+    if has("quests") {
+        t.raw("quests", &list(c.quests.iter().map(|q| {
+            let mut t = Table::default();
+            t.number("id", Some(q.id)).text("name", Some(&q.name)).number("level", Some(q.level)).text("group", q.group.as_deref()).text("state", Some(&q.state));
+            t.raw("steps", &list(q.steps.iter().map(|s| {
+                let mut t = Table::default();
+                t.raw("text", &quoted(&s.text)).number("have", Some(s.have)).number("most", Some(s.most));
+                if s.done {
+                    t.raw("done", "true");
+                }
+                t.end()
+            })));
+            t.end()
+        })));
+    }
+    if has("pastquests") {
+        let past = &c.pastquests;
+        // The addon has the same list of names.
+        let new = past.iter().filter_map(|(id, _)| Some((id, source.data.quests.get(id)?))).filter(|(id, about)| quests::known(**id).is_none_or(|known| known.name != about.name));
+        let ids = list(past.iter().map(|(id, _)| id.to_string()));
+        let days = list(past.iter().filter(|(_, day)| *day > 0).map(|(id, day)| format!("[{id}]={day}")));
+        t.raw("pastquests", &format!("{{ids={ids},days={days},names={}}}", numbered(new, |about| quoted(&about.name))));
     }
     if has("history") {
         t.raw("history", &list(c.history.iter().map(|(day, silver)| format!("{{{day},{silver}}}"))));

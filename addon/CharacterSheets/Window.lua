@@ -17,6 +17,8 @@ local ROWS = {
 	{ key = "reputation", label = "Reputation", later = true },
 	{ key = "legacy", label = "Legacy talents", later = true },
 	{ key = "challenges", label = "Legacy challenges", later = true },
+	{ key = "quests", label = "Quest log", later = true },
+	{ key = "pastquests", label = "Quest history", later = true },
 }
 
 local function CountItems(containers)
@@ -71,6 +73,10 @@ local function Describe(char, key)
 			spent = spent + tree.spent
 		end
 		return Plural(spent, "point") .. " spent"
+	elseif key == "quests" then
+		return Plural(#(char.quests or {}), "quest")
+	elseif key == "pastquests" then
+		return #(char.pastquests and char.pastquests.ids or {}) .. " finished"
 	elseif key == "challenges" then
 		return #(char.challenges and char.challenges.done or {}) .. " finished"
 	end
@@ -146,6 +152,9 @@ local PARTS = {
 	{ key = "professions", label = "Professions", help = "Which ones, and how high", tab = true },
 	{ key = "recipes", label = "Recipes", help = "What they can make, with materials" },
 	{ key = "progress", label = "Progress", help = "Raids, keys, class and dungeon quests, riding", tab = true },
+	{ key = "quests", label = "Quest log", icon = "recipes", help = "The quests they are on, and how far along", tab = "Quests" },
+	{ key = "pastquests", label = "Quest history", icon = "recipes", help = "Every quest they finished",
+		note = "It also shows on which days quests were finished, and so when a character was played." },
 	{ key = "talents", label = "Talents", help = "Where the points of their class are", tab = true },
 	{ key = "reputation", label = "Reputation", help = "What each faction thinks of them", tab = true },
 	{ key = "legacy", label = "Legacy talents", help = "Their three trees, and where the points are", tab = "Legacy",
@@ -159,7 +168,7 @@ local function Lower(label)
 	return (label:lower():gsub("^legacy", "Legacy"))
 end
 -- Shown on the tab of another part.
-local WITH = { professions = "recipes", legacy = "challenges" }
+local WITH = { professions = "recipes", legacy = "challenges", quests = "pastquests" }
 local MANY = 8 -- from here on, lists get a search field or are folded
 
 local WIDTH, HEIGHT, SIDE = 1010, 690, 216
@@ -294,6 +303,8 @@ local HOW = {
 	reputation = "Log in on this character to record its reputation.",
 	legacy = "Log in on this character to record its Legacy talents.",
 	challenges = "Log in on this character to record its Legacy challenges.",
+	quests = "Log in on this character to record its quests.",
+	pastquests = "Log in on this character to record its finished quests.",
 }
 local NOTHING = {
 	gear = "Nothing equipped",
@@ -305,10 +316,11 @@ local NOTHING = {
 	talents = "No talents yet",
 	reputation = "No factions known yet",
 	legacy = "No Legacy talents yet",
+	quests = "No quests yet",
 }
 
 local function NotRecorded(entry, part)
-	return { { empty = part, text = "Not recorded yet", sub = entry.mine and HOW[part]
+	return { { empty = HOW[part] and (part == "quests" or part == "pastquests") and "recipes" or part, text = "Not recorded yet", sub = entry.mine and HOW[part]
 		or (entry.person .. " shares this, but hasn't recorded it on this character yet.") } }
 end
 
@@ -840,6 +852,119 @@ local function ChallengeLines(lines, entry, part, place)
 	end
 end
 
+local QUEST_STATES = { ready = { "Ready to hand in", C.good }, failed = { "Failed", C.bad }, done = { "Finished", C.good }, active = { "In the log", C.dim } }
+
+local function CopyQuest(id, name)
+	ns.ShowCopy(name, "Press Ctrl+C, then paste the link in your browser with Ctrl+V.", ns.QuestLink(id))
+end
+
+local function QuestTip(name, sub, click)
+	return function(frame)
+		GameTooltip:SetOwner(frame, "ANCHOR_RIGHT")
+		GameTooltip:SetText(name)
+		if sub then
+			GameTooltip:AddLine(sub, unpack(C.gold))
+		end
+		GameTooltip:AddLine(click, 1, 1, 1, true)
+		GameTooltip:Show()
+	end
+end
+
+local function QuestLogLines(lines, part, place)
+	lines[#lines + 1] = { heading = "Quest log", right = Plural(#part.data, "quest") }
+	if #part.data == 0 then
+		lines[#lines + 1] = { note = "The quest log is empty." }
+	end
+	for _, group in ipairs(ns.QuestLog(part.data)) do
+		lines[#lines + 1] = { note = group.name }
+		for _, quest in ipairs(group.quests) do
+			local key, ready = place .. "/quest/" .. quest.id, 0
+			local open = opened[key] or false
+			for _, step in ipairs(quest.steps) do
+				ready = ready + (step.done and 1 or 0)
+			end
+			local one, state = #quest.steps == 1 and quest.steps[1], QUEST_STATES[quest.state] or QUEST_STATES.active
+			lines[#lines + 1] = {
+				text = quest.name, sub = quest.level > 0 and "Level " .. quest.level or nil, short = true, open = open, room = true, click = Toggle(key),
+				right = quest.state ~= "active" and state[1] or one and one.most > 1 and ("%d of %d"):format(one.have, one.most) or #quest.steps > 1 and ("%d of %d"):format(ready, #quest.steps) or "",
+				rightColor = quest.state ~= "active" and state[2] or C.faint,
+			}
+			if open then
+				for _, step in ipairs(quest.steps) do
+					lines[#lines + 1] = {
+						step = step.text, state = step.done and "done" or nil, right = step.most > 1 and ("%d of %d"):format(step.have, step.most) or step.done and "Done" or "",
+						rightColor = step.done and C.good or C.faint,
+					}
+				end
+				lines[#lines + 1] = { step = "Copy the Wowhead link", last = true, click = function() CopyQuest(quest.id, quest.name) end }
+			end
+		end
+	end
+end
+
+local LATELY = 10
+local function PastQuestLines(lines, part, place)
+	local lately, places, noDay = ns.PastQuests(part.data)
+	local function Quest(quest, right, inset)
+		lines[#lines + 1] = {
+			step = quest.name, state = "done", right = right, rightColor = C.faint, inset = inset,
+			click = function() CopyQuest(quest.id, quest.name) end,
+			tip = QuestTip(quest.name, quest.level and "Level " .. quest.level or nil, "Click to copy the Wowhead link."),
+		}
+	end
+	lines[#lines + 1] = { heading = "Quest history", right = #part.data.ids .. " finished" }
+	if #part.data.ids == 0 then
+		lines[#lines + 1] = { note = "No quests finished yet." }
+		return
+	end
+	if noDay > 0 then
+		lines[#lines + 1] = { note = "The game doesn't say when a quest was finished, so only quests handed in since this addon started recording them have a day." }
+	end
+	local function Fold(key, text, count)
+		local open = opened[key] or false
+		lines[#lines + 1] = { text = text, right = tostring(count), rightColor = C.faint, open = open, room = true, click = Toggle(key) }
+		return open
+	end
+	if #lately > 0 then
+		local key = place .. "/lately"
+		lines[#lines + 1] = { note = "Finished lately" }
+		for index, quest in ipairs(lately) do
+			if index > LATELY and not opened[key] then
+				break
+			end
+			Quest(quest, ns.DayText(quest.day), 0)
+		end
+		if #lately > LATELY then
+			lines[#lines + 1] = { step = opened[key] and "Show fewer" or "Show all " .. #lately, click = Toggle(key) }
+		end
+		lines[#lines].last = true
+	end
+	lines[#lines + 1] = { note = "By place" }
+	for _, group in ipairs(places) do
+		if Fold(place .. "/place/" .. group.name, group.name, #group.quests) then
+			for _, quest in ipairs(group.quests) do
+				Quest(quest, (quest.level and "Level " .. quest.level or "") .. (quest.day and ".  " .. ns.DayText(quest.day) or ""), 22)
+			end
+			lines[#lines].last = true
+		end
+	end
+end
+
+-- The log, and below that what was finished, if both are there to see.
+local function QuestLines(entry)
+	local lines, log, past = {}, entry.parts.quests, entry.parts.pastquests
+	if not log and not past then
+		return NotRecorded(entry, IsOpen(entry, "quests") and "quests" or "pastquests")
+	end
+	if log then
+		QuestLogLines(lines, log, entry.key)
+	end
+	if past then
+		PastQuestLines(lines, past, entry.key)
+	end
+	return lines
+end
+
 -- Where the points are, and below that the challenges, if both are there to see.
 local function LegacyLines(entry)
 	local lines, talents, challenges = {}, entry.parts.legacy, entry.parts.challenges
@@ -861,6 +986,8 @@ local function SectionLines(entry, which)
 		return ProfessionLines(entry)
 	elseif which == "legacy" then
 		return LegacyLines(entry)
+	elseif which == "quests" then
+		return QuestLines(entry)
 	end
 	local part = entry.parts[which]
 	if not part then
@@ -1036,7 +1163,7 @@ function pages.character(parent)
 		if info.tab then
 			local tab = CreateFrame("Button", nil, parent)
 			tab.back = skin.Box(tab, "raised")
-			tab.icon, tab.label = skin.Picture(tab, "icon-" .. info.key, 15), skin.Text(tab, "bold")
+			tab.icon, tab.label = skin.Picture(tab, "icon-" .. (info.icon or info.key), 15), skin.Text(tab, "bold")
 			tab.icon:SetPoint("LEFT", 12, 0)
 			tab.label:SetText(info.tab == true and info.label or info.tab)
 			tab:SetScript("OnClick", function()
@@ -1053,6 +1180,8 @@ function pages.character(parent)
 	lock:SetPoint("BOTTOMLEFT", 2, 2)
 	local hidden = skin.Text(parent, "small", "faint")
 	hidden:SetPoint("LEFT", lock, "RIGHT", 8, 0)
+	local second = skin.Text(parent, "small", "faint")
+	second:SetPoint("BOTTOMLEFT", 23, 2)
 	-- How old the open tab is, when it's not from today.
 	local age = skin.Text(parent, "small", "faint")
 	age:SetPoint("BOTTOMRIGHT", -22, 2)
@@ -1121,7 +1250,13 @@ function pages.character(parent)
 			skin.Paint(tab.label, on and C.text or C.dim)
 		end
 		local less = #private > 0 and not entry.mine and shown ~= nil
-		hidden:SetText(less and (entry.person .. " doesn't share " .. List(private, "or") .. ".") or "")
+		local text = less and (entry.person .. " doesn't share " .. List(private, "or") .. ".") or ""
+		-- Many parts take two lines, broken after a comma near the middle.
+		local cut = #text > 90 and text:find(", ", math.floor(#text / 2) - 5, true)
+		hidden:SetText(cut and text:sub(1, cut) or text)
+		second:SetText(cut and text:sub(cut + 2) or "")
+		lock:SetPoint("BOTTOMLEFT", 2, cut and 19 or 2)
+		detail:SetPoint("BOTTOMLEFT", 0, cut and 42 or 24)
 		lock:SetShown(less)
 		hidden:SetShown(less)
 		local at = shown and ns.RecordedAt(entry, shown)
@@ -1140,12 +1275,18 @@ function pages.character(parent)
 		seenBy:Label(#names == 0 and "Not shared" or #names == 1 and #names[1] < 16 and "Shared with " .. names[1] or "Shared with " .. #names)
 		-- With many tabs there is no room for their pictures next to that button.
 		local pictures = x <= MAIN - (seenBy:IsShown() and seenBy:GetWidth() + 30 or 0)
+		-- And with all of them, less room around the names.
+		local room, wide = MAIN - (seenBy:IsShown() and 122 or 0), 0
+		for _, tab in ipairs(row) do
+			wide = wide + math.ceil(tab.label:GetStringWidth()) + 21
+		end
+		local around = wide > room and 5 or 10
 		x = 0
 		for _, tab in ipairs(row) do
 			tab.icon:SetShown(pictures)
 			tab.label:ClearAllPoints()
-			tab.label:SetPoint("LEFT", pictures and 34 or 10, 0)
-			tab:SetSize(math.ceil(tab.label:GetStringWidth()) + (pictures and 48 or 20), 32)
+			tab.label:SetPoint("LEFT", pictures and 34 or around, 0)
+			tab:SetSize(math.ceil(tab.label:GetStringWidth()) + (pictures and 48 or around * 2), 32)
 			tab:ClearAllPoints()
 			tab:SetPoint("TOPLEFT", x, -100)
 			x = x + tab:GetWidth() + (pictures and 4 or 1)
@@ -1556,6 +1697,12 @@ local function FoundLines()
 				GameTooltip:Show()
 			end,
 			click = function() OpenCharacter(row.owners[1].entry, "reputation") end,
+		}
+	end)
+	Section("Quests", found.quests, nil, function(row)
+		return {
+			text = row.name, sub = Who(row, function(owner) return QUEST_STATES[owner.state][1]:lower() end), short = true, right = row.group,
+			tip = QuestTip(row.name, row.group, "Click to copy the Wowhead link."), click = function() CopyQuest(row.id, row.name) end,
 		}
 	end)
 	Section("Legacy", found.legacy, nil, function(row)

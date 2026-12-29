@@ -16,7 +16,7 @@ local PIECE = 225 -- the game allows 255 bytes, and each piece carries a header
 local DENSE = 240 -- the same without base64, which makes everything a third longer
 local BATCH = 6000
 local MOST_PIECES, MOST_CHARACTERS, MOST_REQUESTS = 600, 60, 20
-local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "gold", "history", "experience" }
+local PARTS = { "gear", "bags", "bank", "mail", "professions", "recipes", "progress", "talents", "reputation", "legacy", "challenges", "gold", "history", "experience", "quests", "pastquests" }
 local IS_PART = {}
 for _, part in ipairs(PARTS) do
 	IS_PART[part] = true
@@ -549,6 +549,58 @@ function PACK.history(found)
 	end
 	return out
 end
+local QUEST_STATES = { "active", "ready", "failed" }
+function PACK.quests(found)
+	local out = {}
+	for _, quest in ipairs(found.data) do
+		local state = 1
+		for index, name in ipairs(QUEST_STATES) do
+			state = quest.state == name and index or state
+		end
+		local row = { quest.id, quest.name, quest.level or 0, quest.group or "", state }
+		for _, step in ipairs(quest.steps or {}) do
+			row[#row + 1] = { step.text, step.have or 0, step.most or 0, step.done and 1 or 0 }
+		end
+		out[#out + 1] = row
+	end
+	return out
+end
+-- Someone can have finished thousands. So those without a day go by hundreds, { 0, which
+-- hundred, the last two digits... }, and the others by day, { day, numbers... }. One more
+-- then changes a single row. { 1, number, name } is for those that not everyone knows.
+function PACK.pastquests(found)
+	local out, names, last = {}, {}, nil
+	for _, id in ipairs(found.data.ids) do
+		local day = found.data.days[id]
+		local head, of = day or 0, day or math.floor(id / 100)
+		if not last or last.of ~= of or last[1] ~= head then
+			last = { head }
+			out[#out + 1] = last
+			if not day then
+				last[2] = of
+			end
+			last.of = of
+		end
+		last[#last + 1] = day and id or id % 100
+		-- A copy of a friend's goes by the names they sent.
+		local name = ns.Quest(id)
+		if found.data.names then
+			name = found.data.names[id]
+		elseif ns.QuestIsListed(id) then
+			name = nil
+		end
+		if name then
+			names[#names + 1] = { 1, id, name }
+		end
+	end
+	for _, row in ipairs(out) do
+		row.of = nil
+	end
+	for _, row in ipairs(names) do
+		out[#out + 1] = row
+	end
+	return out
+end
 function PACK.challenges(found)
 	local out = { { 0, found.data.points or 0, found.data.most or 0 } }
 	for _, done in ipairs(found.data.done) do
@@ -720,6 +772,7 @@ local function Shareable(friend)
 				if part == "progress" and not Peer(friend).takesProgress or (part == "legacy" or part == "challenges") and not Peer(friend).takesLegacy
 					or (part == "talents" or part == "reputation") and not Peer(friend).takesTalents
 					or part == "history" and not Peer(friend).takesHistory
+					or (part == "quests" or part == "pastquests") and not Peer(friend).takesQuests
 					or part == "experience" and not Peer(friend).takesExperience then
 					-- An addon from before there were any would only keep asking what it is.
 				elseif not Has(allowed, part) then
@@ -1292,6 +1345,7 @@ local function SendVersion(friend)
 	peer.queue[#peer.queue + 1] = "N:talents"
 	peer.queue[#peer.queue + 1] = "N:history"
 	peer.queue[#peer.queue + 1] = "N:experience"
+	peer.queue[#peer.queue + 1] = "N:quests"
 	peer.queue[#peer.queue + 1] = "N:here"
 	Wake(0.1)
 end
@@ -1745,6 +1799,48 @@ function READ.experience(char, data)
 	char.experience = { now = Number(row[1], most), most = most, rested = Number(row[3], most * 3), resting = row[4] == 1 or nil }
 end
 
+function READ.quests(char, data)
+	char.quests = {}
+	for _, row in ipairs(Rows(data, 100)) do
+		local id, name = Number(row[1]), Text(row[2])
+		if id > 0 and name then
+			local steps = {}
+			for _, step in ipairs(Rows({ select(6, unpack(row)) }, 20)) do
+				local text, most = Text(step[1], 200), Number(step[3], 1000000)
+				if text then
+					steps[#steps + 1] = { text = text, have = Number(step[2], most), most = most, done = step[4] == 1 or nil }
+				end
+			end
+			char.quests[#char.quests + 1] = { id = id, name = name, level = Number(row[3], 1000), group = Text(row[4]), state = QUEST_STATES[row[5]] or "active", steps = steps }
+		end
+	end
+end
+
+function READ.pastquests(char, data)
+	local ids, days, names, there, tomorrow = {}, {}, {}, {}, ns.Day() + 1
+	local function add(id, day)
+		if id > 0 and not there[id] and #ids < 10000 then
+			there[id], ids[#ids + 1], days[id] = true, id, day
+		end
+	end
+	for _, row in ipairs(Rows(data, 10000)) do
+		local head = Number(row[1])
+		if head == 0 then
+			for index = 3, #row do
+				add(Number(row[2], 100000000) * 100 + Number(row[index], 99))
+			end
+		elseif head == 1 then
+			local id = Number(row[2])
+			names[id] = there[id] and Text(row[3]) or nil
+		elseif head > 10000 and head <= tomorrow then
+			for index = 2, #row do
+				add(Number(row[index]), head)
+			end
+		end
+	end
+	char.pastquests = { ids = ids, days = days, names = names }
+end
+
 function READ.history(char, data)
 	local tomorrow = ns.Day() + 1
 	char.history = {}
@@ -2174,7 +2270,7 @@ local function Greeted(name, kind, secret, theirSecret)
 	peer.name, peer.online, peer.heard, peer.here = name, true, GetTime(), nil
 	peer.quiet = kind == "q" or kind == "a" or nil
 	peer.have, peer.outline, peer.incoming, peer.queue = nil, nil, nil, {}
-	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds, peer.takesLegacy, peer.takesTalents, peer.takesHistory, peer.takesExperience = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds, peer.takesLegacy, peer.takesTalents, peer.takesHistory, peer.takesExperience, peer.takesQuests = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	friend.theirSecret, friend.linked, friend.last = theirSecret, true, name
 	for _, list in ipairs({ hellos, guesses }) do
 		for index = #list, 1, -1 do
@@ -2261,6 +2357,8 @@ local function Received(prefix, text, channel, sender)
 				peer.takesHistory = true
 			elseif text == "N:experience" then
 				peer.takesExperience = true
+			elseif text == "N:quests" then
+				peer.takesQuests = true
 			elseif text == "N:here" then
 				peer.here = true
 			elseif text == "P:1" then

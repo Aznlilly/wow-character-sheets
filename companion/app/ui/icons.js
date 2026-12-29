@@ -46,3 +46,4 @@ const ICONS = {
   arrowDown: [["path", { d: "M12 5v14" }], ["path", { d: "m19 12-7 7-7-7" }]],
   more: [["circle", { cx: "12", cy: "12", r: "1" }], ["circle", { cx: "19", cy: "12", r: "1" }], ["circle", { cx: "5", cy: "12", r: "1" }]],
 };
+ICONS.quests = ICONS.pastquests = ICONS.recipes;

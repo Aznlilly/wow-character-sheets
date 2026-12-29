@@ -1,8 +1,9 @@
 //! Reads a sheet this app published on a friend's computer back into characters.
 //! People can edit their sheets, so columns are found by name and anything
 //! unexpected is skipped.
-use crate::model::{is_secondary, picture_from_link, Challenge, Character, Deed, Experience, TalentTree, Milestone, Reputation, Talent, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
-use crate::share::{read_time, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, IN_USE, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, RESTING, SLOTS, TAB_IDS, CHECK, FIRST_DAY, Cell, Tab, XP};
+use crate::model::{is_secondary, picture_from_link, Challenge, Character, Deed, Experience, Quest, Step, QUEST_STATES, TalentTree, Milestone, Reputation, Talent, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
+use crate::quests::About;
+use crate::share::{read_time, QUEST_NUMBER, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, IN_USE, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, RESTING, SLOTS, TAB_IDS, CHECK, FIRST_DAY, Cell, Tab, XP};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -40,6 +41,7 @@ const MOST_CHARACTERS: usize = 500;
 const MOST_TEXT: usize = 5_000;
 const MOST_NAME: usize = 60;
 const MOST_DAYS: usize = 1_000;
+const MOST_LOGGED: usize = 100;
 const MOST_NUMBER: f64 = 2_000_000_000.0;
 /// Clocks can be a little off. A time later than this would win over every newer copy.
 const AHEAD: i64 = 600;
@@ -83,7 +85,7 @@ pub fn fingerprint(sheet_id: &str, sheet: &Sheet) -> String {
 pub fn with_check(sheet_id: &str, tabs: &[Tab]) -> Vec<Tab> {
     let values = |t: &Tab| {
         let row = |r: &Vec<Cell>| r.iter().map(|c| match c {
-            Cell::Text(s) | Cell::Item(s, _) => json!(s),
+            Cell::Text(s) | Cell::Item(s, _) | Cell::Quest(s, _) => json!(s),
             Cell::Number(n) => json!(n),
             Cell::Day(day) => json!(day + FIRST_DAY),
         }).collect();
@@ -146,6 +148,10 @@ fn numbers(text: Option<String>) -> Vec<i64> {
 fn past(text: Option<String>) -> Option<i64> {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(i64::MAX - AHEAD, |t| t.as_secs() as i64);
     read_time(&text?).filter(|at| *at <= now + AHEAD)
+}
+
+fn tomorrow() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(i64::MAX, |at| at.as_secs() as i64 / 86_400 + 1)
 }
 
 /// Google file ids. Anything else must not end up in a path or an address.
@@ -302,7 +308,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     }
     let states = table(6);
     for (part, tab, column) in
-        PARTS.iter().zip([1, 2, 2, 2, 3, 4, 7, 10, 11, 8, 9, 12, 0]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold history", "Experience"]).map(|((p, t), c)| (*p, t, c))
+        PARTS.iter().zip([1, 2, 2, 2, 3, 4, 7, 10, 11, 8, 9, 12, 0, 13, 14]).zip(["Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold history", "Experience", "Quest log", "Quest history"]).map(|((p, t), c)| (*p, t, c))
     {
         let Some(contents) = table(tab) else { continue };
         let shared = match &states {
@@ -505,7 +511,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     }
 
     if let Some(t) = table(12) {
-        let tomorrow = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(i64::MAX, |at| at.as_secs() as i64 / 86_400 + 1);
+        let tomorrow = tomorrow();
         for row in t.rows {
             let (Some(who), Some(gold)) = (t.text(row, "Character").and_then(|who| index.get(&who).copied()), t.number(row, "Gold")) else { continue };
             let day = t.int(row, "Day") - FIRST_DAY;
@@ -520,6 +526,50 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
             // The last one is the gold there is now.
             c.gold_day = c.history.pop().map_or(0, |(day, _)| day);
             c.history.truncate(MOST_DAYS);
+        }
+    }
+
+    if let Some(t) = table(13) {
+        for row in t.rows {
+            let (Some(who), Some(name), id) = (t.text(row, "Character").and_then(|who| index.get(&who).copied()), t.text(row, "Quest"), t.int(row, QUEST_NUMBER)) else { continue };
+            let status = t.text(row, "Status");
+            let steps = t.text(row, "Objectives").unwrap_or_default();
+            let steps = steps.split(BETWEEN).filter_map(|step| {
+                let (text, count) = step.rsplit_once(' ')?;
+                let (have, most) = count.split_once('/')?;
+                let (have, most) = (whole(have.parse().ok()?).max(0), whole(most.parse().ok()?).max(0));
+                Some(Step { text: text.into(), have, most, done: have >= most })
+            });
+            if id > 0 && characters[who].quests.len() < MOST_LOGGED {
+                characters[who].quests.push(Quest {
+                    id,
+                    name,
+                    level: t.int(row, "Level"),
+                    group: t.text(row, "Where"),
+                    state: QUEST_STATES.iter().find(|(_, name)| status.as_deref() == Some(name)).unwrap_or(&QUEST_STATES[0]).0.into(),
+                    steps: steps.collect(),
+                });
+            }
+        }
+    }
+
+    let mut quests = BTreeMap::new();
+    if let Some(t) = table(14) {
+        let tomorrow = tomorrow();
+        for row in t.rows {
+            let (Some(who), Some(name), id) = (t.text(row, "Character").and_then(|who| index.get(&who).copied()), t.text(row, "Quest"), t.int(row, QUEST_NUMBER)) else { continue };
+            let day = Some(t.int(row, "Finished on") - FIRST_DAY).filter(|day| (10_000..=tomorrow).contains(day)).unwrap_or(0);
+            if id > 0 {
+                characters[who].pastquests.push((id, day));
+                quests.entry(id).or_insert_with(|| About { name, level: t.int(row, "Level"), place: t.text(row, "Where").unwrap_or_default() });
+            }
+        }
+        for c in &mut characters {
+            // In the sheet the newest is on top.
+            c.pastquests.reverse();
+            c.pastquests.sort_by_key(|(_, day)| *day);
+            let mut there = std::collections::HashSet::new();
+            c.pastquests.retain(|(id, _)| there.insert(*id));
         }
     }
 
@@ -549,5 +599,5 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     // may be in another language.
     characters.iter_mut().for_each(|c| c.professions.sort_by_key(|p| is_secondary(p.id, &p.name)));
     let (checked, edited) = check(sheet_id, sheet);
-    Ok(Shared { checked, edited, title: sheet.title.clone(), data: Data { characters, items: items.known, recipes, tooltips: items.tooltips, ..Default::default() }, sections, newer })
+    Ok(Shared { checked, edited, title: sheet.title.clone(), data: Data { characters, items: items.known, recipes, quests, tooltips: items.tooltips, ..Default::default() }, sections, newer })
 }

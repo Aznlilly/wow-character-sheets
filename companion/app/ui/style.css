@@ -94,7 +94,7 @@ main > * { max-width: 1120px; margin-inline: auto; }
 
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; } .tabs ~ * { flex-shrink: 0; } .tabs button { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 10px; border: 0; border-radius: 9px; background: none; color: var(--dim); font-weight: 600; } .tabs button:hover { color: var(--text); } .tabs button[aria-selected=true] { background: var(--raised); color: var(--text); }
 @media (max-width: 1400px) { .tabs svg { display: none; } }
-@media (max-width: 1130px) { .tabrow { flex-wrap: wrap; } .tabrow .tabs { flex: 1 0 100%; } }
+@media (max-width: 1400px) { .tabrow { flex-wrap: wrap; } .tabrow .tabs { flex: 1 0 100%; } }
 /* Rested XP is always the same violet, which no class has. */
 .meter { display: flex; gap: 2px; height: 7px; border-radius: 4px; background: #ffffff1a; } .meter i { min-width: 3px; border-radius: 4px 2px 2px 4px; background: var(--class); } .meter i:last-child { border-radius: 4px; }
 .meter .rest, .meter .rest:last-child { position: relative; border-radius: 2px 4px 4px 2px; background: linear-gradient(#ffffff40, #fff0 45%), linear-gradient(90deg, #6d28d9, #c78fff); box-shadow: 0 0 10px #8b5cf66b; }
@@ -145,6 +145,7 @@ main > * { max-width: 1120px; margin-inline: auto; }
 .part-note { padding: 0 0 13px 34px; } .matrix ~ .part-note { padding-bottom: 0; } .part-note.warn { color: var(--warn); }
 .inside { margin: 0 0 8px 12px; padding-left: 14px; border-left: 1px solid var(--line); } .hits .inside .line > :nth-child(2) { flex: 1 1 40%; } .gray .tile img { filter: grayscale(1); opacity: .5; } .gray .tile .icon { opacity: .5; }
 .deed.done .grow, .deed.skipped .grow { color: var(--dim); } .deed .chips { align-items: center; } .deed .chips .chips { flex: none; } .gold { color: var(--gold); }
+.weblink { display: inline-flex; align-items: center; gap: 6px; padding: 0; border: 0; background: none; color: inherit; font: inherit; font-weight: 600; text-align: left; cursor: pointer; } .weblink .icon { flex: none; width: 13px; height: 13px; color: var(--faint); opacity: 0; } .weblink:hover, .weblink:focus-visible { text-decoration: underline; text-underline-offset: 3px; } .weblink:hover .icon, .weblink:focus-visible .icon { opacity: 1; } .deed .weblink { font-weight: 400; } .deeds.wide { padding-left: 0; } .side { flex: none; } .bad { color: var(--bad); }
 
 /* Finding things */
 .tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }

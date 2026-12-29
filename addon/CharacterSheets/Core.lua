@@ -1,7 +1,7 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.27.0"
+ns.version = "0.28.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
@@ -195,6 +195,8 @@ function handlers.PLAYER_ENTERING_WORLD()
 	ns.Queue("legacy", 4)
 	ns.Queue("reputation", 5)
 	ns.Queue("challenges", 6)
+	ns.Queue("quests", 5)
+	ns.Queue("pastquests", 7)
 	AskRaids()
 	if not ns.learning then
 		ns.learning = true
@@ -223,8 +225,26 @@ handlers.PLAYER_XP_UPDATE, handlers.UPDATE_EXHAUSTION, handlers.PLAYER_UPDATE_RE
 function handlers.PLAYER_MONEY() ns.Queue("character", 0.1) end
 function handlers.PLAYER_GUILD_UPDATE() ns.Queue("character", 1) end
 function handlers.PLAYER_EQUIPMENT_CHANGED() ns.Queue("gear") end
-function handlers.QUEST_ACCEPTED() ns.Queue("progress", 1) end
-function handlers.QUEST_TURNED_IN() ns.Queue("progress", 1) end
+function handlers.QUEST_ACCEPTED()
+	ns.Queue("progress", 1)
+	ns.Queue("quests", 1)
+end
+function handlers.QUEST_TURNED_IN(id)
+	ns.Queue("progress", 1)
+	ns.Queue("quests", 1)
+	id = ns.Clean(id)
+	if id then
+		ns.HandedIn(id)
+	end
+end
+-- Handed in or abandoned. An abandoned one simply leaves the log, and what it would
+-- have skipped counts again.
+function handlers.QUEST_REMOVED()
+	ns.Queue("progress", 1)
+	ns.Queue("quests", 1)
+end
+-- This comes with most kills, and often for no reason.
+function handlers.QUEST_LOG_UPDATE() ns.Queue("quests", 3) end
 function handlers.UPDATE_INSTANCE_INFO() ns.Queue("progress", 1) end
 function handlers.BOSS_KILL() C_Timer.After(5, AskRaids) end
 function handlers.UPDATE_FACTION()
@@ -309,7 +329,7 @@ end
 function handlers.PLAYER_LOGOUT()
 	leaving = true
 	local char = ns.Character()
-	for _, section in ipairs({ "character", "gear", "bags", "progress", "talents", "reputation", "legacy", "challenges", "experience" }) do
+	for _, section in ipairs({ "character", "gear", "bags", "progress", "talents", "reputation", "legacy", "challenges", "experience", "quests", "pastquests" }) do
 		-- What still waits to be read could have changed.
 		if char and current[section] == char.guid and not pending[section] then
 			if section == "character" then

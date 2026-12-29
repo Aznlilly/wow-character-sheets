@@ -249,9 +249,36 @@ C_Item = {
 	GetItemInfoInstant = function(id) return id, "Trade Goods", "Metal", "", 5000 + id, 7, 7 end,
 }
 Game.quests, Game.active, Game.standing = {}, {}, {}
+-- The quest log: { header = "Elwynn Forest" } or { id, name, level, state, steps = { { text, have, most } } },
+-- where the text is the way the game says it. Finished ones are in Game.quests.
+Game.log = {}
+local function Logged(id)
+	for _, quest in ipairs(Game.log) do if quest.id == id then return quest end end
+	return {}
+end
 C_QuestLog = {
 	IsQuestFlaggedCompleted = function(id) return Game.quests[id] == true end,
 	IsOnQuest = function(id) return Game.active[id] == true end,
+	GetNumQuestLogEntries = function() return #Game.log, #Game.log end,
+	GetInfo = function(index)
+		local one = Game.log[index]
+		return one and { title = one.header or one.name, isHeader = one.header ~= nil, questID = one.id or 0, level = one.level or 0, isHidden = one.hidden or false, isTask = false, isBounty = false, isInternalOnly = false }
+	end,
+	GetQuestObjectives = function(id)
+		local out = {}
+		for index, step in ipairs(Logged(id).steps or {}) do out[index] = { text = step[1], numFulfilled = step[2], numRequired = step[3], finished = step[2] >= step[3] } end
+		return out
+	end,
+	IsFailed = function(id) return Logged(id).state == "failed" end,
+	IsComplete = function(id) return Logged(id).state == "ready" end,
+	ReadyForTurnIn = function(id) return Logged(id).state == "ready" end,
+	GetTitleForQuestID = function(id) return Logged(id).name end,
+	IsAccountQuest = function(id) return Game.accountQuests ~= nil and Game.accountQuests[id] == true end,
+	GetAllCompletedQuestIDs = function()
+		local out = {}
+		for id, done in pairs(Game.quests) do if done then out[#out + 1] = id end end
+		return out
+	end,
 	IsQuestFlaggedCompletedOnAccount = function() error("this tells about other characters") end,
 }
 -- Factions: { id, name, kind = "group" | "subgroup" | "child", folded, own = whether a group has its own

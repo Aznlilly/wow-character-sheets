@@ -7,12 +7,29 @@ The app, the addon and the sheets each have their own version. Write what change
 ### App
 
 
-
 ### Addon
 
 
 ### Sheet
 
+
+## Sheet 20 (2026-12-28)
+
+- New: "Quest log" and "Quest history" tabs, for sheets that include them. Each quest links to its page on Wowhead.
+
+## Addon 0.28.0 (2026-12-28)
+
+- New: records the quest log and the quest history, with a Quests page on each character. Click a quest to copy its Wowhead link. An abandoned quest just leaves the log.
+- New: the quest log and the quest history can be shared, each on its own. Both are off until you turn them on.
+- New: the search finds quests.
+- Fix: a dungeon quest that was skipped counts again when the later quest is abandoned.
+- Fix: the line about what a friend doesn't share no longer runs out of the window.
+
+## App 0.28.0 (2026-12-28)
+
+- New: a Quests page on each character, with the quest log (how far along each quest is) and the quest history (every quest they finished, by place). Each quest opens its page on Wowhead.
+- New: the quest log and the quest history can be shared, each on its own. Both are off until you turn them on.
+- New: the search finds quests, and shows who is on them and who finished them.
 
 ## App 0.27.1 (2026-12-28)
 

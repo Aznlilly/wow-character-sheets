@@ -1,6 +1,7 @@
 //! What a person chose to share, and the sheet tabs that come out of it.
 use crate::gold;
 use crate::model::{is_secondary, Character, Data, Stack, FULL_PICTURE, PARTS};
+use crate::quests;
 use crate::visual::Canvas;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -8,7 +9,7 @@ use std::collections::BTreeMap;
 /// The version of the sheets this app makes: which tabs and columns they have, and
 /// how they look. `versions check` raises it when any of that changes, and existing
 /// sheets are then laid out again.
-pub const LAYOUT: u32 = 19;
+pub const LAYOUT: u32 = 20;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -54,6 +55,10 @@ pub struct Share {
     pub history: bool,
     /// How far each character is in its level, and its rested XP.
     pub experience: bool,
+    /// The quests each character is on.
+    pub quests: bool,
+    /// The quests each character finished.
+    pub pastquests: bool,
     /// WoW accounts that share something else than the choices above: their
     /// parts, "gold" included.
     pub own: BTreeMap<String, Vec<String>>,
@@ -134,6 +139,8 @@ impl Share {
             "gold" => self.gold,
             "history" => self.history && self.gold,
             "experience" => self.experience,
+            "quests" => self.quests,
+            "pastquests" => self.pastquests,
             _ => false,
         }
     }
@@ -159,6 +166,8 @@ pub enum Cell {
     Item(String, Option<i64>),
     /// Days since 1970.
     Day(i64),
+    /// The name of a quest, which leads to the page with its number.
+    Quest(String, i64),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -172,7 +181,7 @@ pub struct Tab {
 }
 
 /// Every tab id this app may create. A tab that is no longer wanted is removed.
-pub const TAB_IDS: [i64; 13] = [71001, 71002, 71003, 71004, 71005, 71006, 71007, 71008, 71009, 71010, 71011, 71012, 71013];
+pub const TAB_IDS: [i64; 15] = [71001, 71002, 71003, 71004, 71005, 71006, 71007, 71008, 71009, 71010, 71011, 71012, 71013, 71014, 71015];
 
 pub const SLOTS: [(i64, &str); 19] = [
     (1, "Head"), (2, "Neck"), (3, "Shoulder"), (15, "Back"), (5, "Chest"), (4, "Shirt"), (19, "Tabard"),
@@ -250,9 +259,20 @@ fn deeds(a: &crate::model::Milestone, state: &str) -> String {
     a.parts.iter().filter(|p| p.state == state).map(|p| p.name.as_str()).collect::<Vec<_>>().join(BETWEEN)
 }
 
+/// The game's own number of a quest, which friends' apps go by.
+pub const QUEST_NUMBER: &str = "Quest number";
+/// Google takes only so much at once. This is a dozen characters who did nearly everything.
+const MOST_PAST: usize = 20_000;
+
+/// "Wolves slain 3/10; Speak with Marshal 1/1"
+fn objectives(q: &crate::model::Quest) -> String {
+    let count = |s: &crate::model::Step| if s.most > 0 { (s.have, s.most) } else { (i64::from(s.done), 1) };
+    q.steps.iter().map(|s| (s, count(s))).map(|(s, (have, most))| format!("{} {have}/{most}", s.text)).collect::<Vec<_>>().join(BETWEEN)
+}
+
 /// A bank is often much older than the bags. Friends' apps use these to keep the
 /// newest copy of each part.
-pub const PART_TIMES: [(&str, &str); 14] = [
+pub const PART_TIMES: [(&str, &str); 16] = [
     ("gear", "Gear recorded"),
     ("bags", "Bags recorded"),
     ("bank", "Bank recorded"),
@@ -267,6 +287,8 @@ pub const PART_TIMES: [(&str, &str); 14] = [
     ("gold", "Gold recorded"),
     ("history", "Gold history recorded"),
     ("experience", "Experience recorded"),
+    ("quests", "Quest log recorded"),
+    ("pastquests", "Quest history recorded"),
 ];
 
 /// "2026-12-27 17:05 UTC", which people can read and friends' apps can too.
@@ -630,6 +652,37 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
         tabs.push(Tab { id: TAB_IDS[12], title: "Gold history", header: vec!["Character", "Day", "Gold"], rows });
     }
 
+    if any("quests") {
+        let rows = having("quests")
+            .flat_map(|c| c.quests.iter().map(move |q| (c, q)))
+            .map(|(c, q)| {
+                let place = q.group.clone().or_else(|| quests::known(q.id).map(|about| about.place.clone()));
+                let level = if q.level > 0 { number(q.level) } else { text("") };
+                vec![text(c.full_name()), Cell::Quest(q.name.clone(), q.id), level, optional(&place), text(q.state_name()), text(objectives(q)), number(q.id)]
+            })
+            .collect();
+        tabs.push(Tab { id: TAB_IDS[13], title: "Quest log", header: vec!["Character", "Quest", "Level", "Where", "Status", "Objectives", QUEST_NUMBER], rows });
+    }
+
+    if any("pastquests") {
+        let mut rows = Vec::new();
+        for c in having("pastquests") {
+            let mut past: Vec<_> = c.pastquests.iter().enumerate().map(|(order, (id, day))| (order, *id, *day, data.quests.get(id).cloned().unwrap_or_default())).collect();
+            // The newest first, then those without a day by place.
+            past.sort_by(|a, b| {
+                let undated = |one: &(usize, i64, i64, quests::About)| (one.2 == 0, if one.2 == 0 { 0 } else { usize::MAX - one.0 });
+                undated(a).cmp(&undated(b)).then_with(|| (&a.3.place, a.3.level, &a.3.name, a.1).cmp(&(&b.3.place, b.3.level, &b.3.name, b.1)))
+            });
+            for (_, id, day, about) in past {
+                let level = if about.level > 0 { number(about.level) } else { text("") };
+                let day = if day > 0 { Cell::Day(day) } else { text("") };
+                rows.push(vec![text(c.full_name()), Cell::Quest(about.name, id), level, text(about.place), day, number(id)]);
+            }
+        }
+        rows.truncate(MOST_PAST);
+        tabs.push(Tab { id: TAB_IDS[14], title: "Quest history", header: vec!["Character", "Quest", "Level", "Where", "Finished on", QUEST_NUMBER], rows });
+    }
+
     if having("gold").count() > 1 {
         let gold = |copper: i64| Cell::Number(copper as f64 / 10_000.0);
         let mut accounts: BTreeMap<&str, i64> = BTreeMap::new();
@@ -658,7 +711,7 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
     tabs.push(Tab {
         id: TAB_IDS[6],
         title: "What's shared",
-        header: ["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold history", "Experience", "Gold", "Last recorded", SHEET_VERSION]
+        header: ["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold history", "Experience", "Quest log", "Quest history", "Gold", "Last recorded", SHEET_VERSION]
             .into_iter()
             .chain(PART_TIMES.map(|(_, title)| title))
             .collect(),
