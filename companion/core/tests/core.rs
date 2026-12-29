@@ -2157,7 +2157,7 @@ fn experience_survives_the_sheet_and_the_game_file() {
     assert_eq!(find(&read(&apart).data, "Mira").experience.rested, 15_000);
     let words = |share: &Share| format!("{:?}", drawn(&data, share)[0].spots.iter().map(|s| &s.content).collect::<Vec<_>>());
     assert!(!format!("{:?}{:?}", tabs(&data, &apart), drawn(&data, &apart)).contains("16500") && !words(&apart).contains("165%"));
-    assert!(words(&everything()).contains("62% to level 42, \", 10723996), (\"rested 165%") && words(&apart).contains("fully rested"));
+    assert!(words(&everything()).contains("62% to level 42, \", 10723996), (\"rested 165% when saved") && words(&apart).contains("fully rested 150% when saved"));
     assert!(drawn(&data, &everything())[0].spots.iter().any(|s| s.content == Content::Level(13, 7, 127)));
 
     // Off until it is chosen.

@@ -298,7 +298,7 @@ pub fn canvases(data: &Data, share: &Share, names: &BTreeMap<String, String>) ->
 }
 
 fn overview(data: &Data, share: &Share, names: &BTreeMap<String, String>, chosen: &[&Character]) -> Canvas {
-    let mut page = Canvas::new(0, "Overview", &[24, 5, 76, 16, 290, 300, 110, 150, 16, 24]);
+    let mut page = Canvas::new(0, "Overview", &[24, 5, 76, 16, 290, 300, 110, 170, 16, 24]);
     let title = page.heading("Characters", 4);
     let golden: Vec<&Character> = chosen.iter().copied().filter(|c| share.shares(c, "gold")).collect();
     let sum = |some: &[&Character]| money(some.iter().map(|c| c.money).sum());
@@ -348,7 +348,8 @@ fn overview(data: &Data, share: &Share, names: &BTreeMap<String, String>, chosen
             let guild = c.guild.as_ref().map(|g| format!("  <{g}>")).unwrap_or_default();
             page.text(below, 4, 1, about(c) + &guild, 9, DIM).down = 0;
             page.text(last, 4, 1, saved(c), 8, DIM).down = 0;
-            // What it was then: a sheet can't work out how rested someone is by now.
+            // What it was then, and the text says so: a sheet can't work out how rested
+            // someone is by now. That holds for someone who is still playing too.
             let open = share.shares(c, "legacy");
             let one = if open { c.experience.clone() } else { c.experience.usual() };
             let ranks = c.legacy.iter().filter(|_| open).flat_map(|t| &t.talents).find(|t| t.name == "Well Rested").map_or(0, |t| t.rank.clamp(0, 5));
@@ -360,7 +361,7 @@ fn overview(data: &Data, share: &Share, names: &BTreeMap<String, String>, chosen
                 let over = if c.level < 59 { percent(one.now + one.rested - one.most).max(0) } else { 0 };
                 let spot = page.put(last, 5, 1, 1, Content::Level(done, part(one.rested).min(BAR - done), over));
                 (spot.color, spot.size, spot.down) = (color, 9, 0);
-                let rest = if one.rested >= one.most * (150 + 6 * ranks) / 100 { format!("fully rested, {}%", percent(one.rested)) } else { format!("rested {}%", percent(one.rested)) };
+                let rest = if one.rested >= one.most * (150 + 6 * ranks) / 100 { format!("fully rested {}% when saved", percent(one.rested)) } else { format!("rested {}% when saved", percent(one.rested)) };
                 let next = if c.level > 0 { format!(" to level {}", c.level + 1) } else { String::new() };
                 let spot = page.put(last, 6, 1, 2, Content::Colored(vec![(format!("{}%{next}, ", percent(one.now)), DIM), (rest, if one.rested * 200 >= one.most { REST_TEXT } else { DIM })]));
                 spot.size = 9;

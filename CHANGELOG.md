@@ -13,6 +13,14 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Sheet
 
 
+## Sheet 21 (2026-12-29)
+
+- Fix: rested XP on the Overview says that it's from when the character was saved. A sheet can't count on from there, the app and the addon do.
+
+## App 0.28.1 (2026-12-29)
+
+- Fix: sheets say that rested XP is from when the character was saved.
+
 ## Sheet 20 (2026-12-28)
 
 - New: "Quest log" and "Quest history" tabs, for sheets that include them. Each quest links to its page on Wowhead.
