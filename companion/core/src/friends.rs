@@ -453,7 +453,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
                 trees.len() - 1
             });
             let icon = t.icon(row);
-            trees[at].talents.push(Talent { id: talent, name, icon, rank: t.int(row, "Points"), max: t.int(row, "Maximum"), x, y, about: t.text(row, "Details") });
+            trees[at].talents.push(Talent { id: talent, name, icon, rank: t.int(row, "Points"), max: t.int(row, "Maximum"), x, y, about: t.text(row, "Details"), to: vec![] });
         }
     }
 
@@ -480,7 +480,7 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
                 trees.len() - 1
             });
             let icon = t.icon(row);
-            trees[at].talents.push(Talent { id: talent, name, icon, rank: t.int(row, "Points"), max: t.int(row, "Maximum"), x, y, about: t.text(row, "Details") });
+            trees[at].talents.push(Talent { id: talent, name, icon, rank: t.int(row, "Points"), max: t.int(row, "Maximum"), x, y, about: t.text(row, "Details"), to: vec![] });
         }
     }
 

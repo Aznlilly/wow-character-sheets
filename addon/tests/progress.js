@@ -11,7 +11,7 @@ module.exports = world => {
     end
     function mine(group, name) return rows(NS.Character().progress, group, name) end
     function count(list, group) local n = 0; for _, row in ipairs(list) do if row.group == group then n = n + 1 end end return n end`;
-  for (const run of [A, B]) run(rows);
+  for (const run of [A, B, C]) run(rows);
   A(`Fire("ADDON_LOADED", "CharacterSheets")
     Game.containers = { [0] = { size = 16 }, [-1] = { size = 4, [2] = stack(7146, 1) } }
     Game.quests[4182], Game.quests[4183], Game.active[4184] = true, true, true
@@ -85,6 +85,28 @@ module.exports = world => {
     Game.active[1681], Game.quests[1680] = true, true
     check("the way that was begun", names(as("Human", "Alliance", "WARRIOR"), "First warrior weapon") == "Tormus Deepforge=done, Ironband's Compound=active, Grey Iron Weapons=missing")
     Game.active[1681], Game.quests[1680] = nil, nil
+    -- A quest that only leads to a later one is skipped with that one, and doesn't count.
+    local function web(done, active)
+      Game.quests[7488], Game.active[7488] = done, active
+      for _, row in ipairs(as("Human", "Alliance", "WARRIOR")) do if row.name == "Dire Maul" then return row, states(row) end end
+    end
+    local open, text = web()
+    check("it can still be done", text:find("Feathermoon Stronghold=missing", 1, true) and open.steps == #open.parts)
+    local all = open.steps
+    for _, how in ipairs({ { true }, { nil, true } }) do
+      local row, text = web(how[1], how[2])
+      check("skipped", text:find("Feathermoon Stronghold=skipped$") and row.steps == all - 1 and #row.parts == all and row.step == (how[1] and 1 or 0))
+    end
+    Game.quests[7494] = true
+    local row, text = web(true)
+    check("done still counts", text:find("Feathermoon Stronghold=done", 1, true) and row.steps == all and row.step == 2)
+    Game.quests[7494] = nil
+    for _, dungeon in ipairs(NS.DUNGEONS) do for _, id in ipairs(dungeon.Alliance or {}) do for _, one in ipairs(type(id) == "table" and id or { id }) do
+      Game.quests[one] = dungeon[1] == "Gnomeregan" and not NS.BREADCRUMBS[one] or nil end end for _, id in ipairs(dungeon.all or {}) do if dungeon[1] == "Gnomeregan" then Game.quests[id] = true end end end
+    for _, row in ipairs(as("Human", "Alliance", "WARRIOR")) do if row.name == "Gnomeregan" then check("all done without them", row.state == "ready" and row.step == 10 and row.steps == 10 and #row.parts == 14) end end
+    for _, dungeon in ipairs(NS.DUNGEONS) do if dungeon[1] == "Gnomeregan" then for _, side in ipairs({ "all", "Alliance" }) do for _, id in ipairs(dungeon[side]) do Game.quests[id] = nil end end end end
+    for id, later in pairs(NS.BREADCRUMBS) do check("both are in the lists", NS.QUESTS[id] and NS.QUESTS[later] and not NS.BREADCRUMBS[later]) end
+    Game.quests[7488], Game.active[7488] = nil, nil
     UnitRace, UnitFactionGroup, UnitClass = unpack(kept)
     NS.scans.progress(char)`);
 
@@ -130,6 +152,20 @@ module.exports = world => {
   B(`check("a change arrives", rows(theirs("Player-9-000A").progress, "raid", "Onyxia's Lair").step == 3)`);
   if (log.slice(said).some(m => m.from === "b" && /^h/i.test(m.text))) throw new Error("A change could not be put together from its rows");
   if (sent.a - before > (c ? 6 : 3)) throw new Error("One quest took " + (sent.a - before) + " messages");
+
+  // A skipped quest reaches friends, and an older addon leaves it out.
+  A(`FACTION = UnitFactionGroup("player"); SKIP = FACTION == "Horde" and { 7492, 7489 } or { 7494, 7488 }; Game.quests[SKIP[2]] = true; Fire("QUEST_TURNED_IN")`);
+  const quests = `local row = rows(theirs("Player-9-000A").progress, "dungeon", "Dire Maul"); local skipped, named, done = 0, 0, 0
+    for _, part in ipairs(row and row.parts or {}) do skipped, named, done = skipped + (part.state == "skipped" and 1 or 0), named + (NS.QUESTS[part.id] and 1 or 0), done + (part.state == "done" and 1 or 0) end`;
+  for (let i = 0; i < 4; i++) settle();
+  B(`${quests} check("skipped at a friend's", row.steps == 7 and skipped == 1 and named == 8 and done == 1)
+    NS.SearchFor(""); NS.OpenWindow("progress")
+    local list = CharacterSheetsWindow.pages.progress.list
+    local function find(text) for _, line in ipairs(list.lines) do if (line.text or line.step) == text then return line end end end
+    find("Dire Maul").click()
+    local one = find(NS.QUESTS[7494]) or find(NS.QUESTS[7492]); check("and shown", one and (one.right == "Skipped" or one.right:find("Missing")))
+    find("Dire Maul").click()`);
+  if (c && require("fs").readFileSync(old + "/Sync.lua", "utf8").includes(`"N:deeds"`)) C(`${quests} check("the rest is right for an older addon", row.steps == 7 and skipped == 0 and named == 7 and done == 1)`);
 
   // An older addon gets what it knows, once: all but the quests behind a row before 0.15.
   if (c) {

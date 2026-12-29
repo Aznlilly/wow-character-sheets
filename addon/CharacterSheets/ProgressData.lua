@@ -211,6 +211,19 @@ ns.DUNGEONS = {
 	{ "The Shaper's Terrace", 58, Alliance = { 95790, 95924, 95925 }, Horde = { 95926, 95928, 97049 } },
 }
 
+-- Quests that only point to a later one, and that later one. Once a character has it, the
+-- game no longer offers the first.
+ns.BREADCRUMBS = {
+	[95737] = 95647, -- Excavation Site: Wetlands
+	[1198] = 1200, [6562] = 6563, -- Blackfathom Deeps
+	[2923] = 2922, [2925] = 2924, [2927] = 2926, [2931] = 2930, -- Gnomeregan
+	[2398] = 2240, -- Uldaman
+	[2861] = 2846, [2864] = 2865, -- Zul'Farrak
+	[4128] = 4126, [4133] = 4134, [4324] = 4136, -- Blackrock Depths
+	[4766] = 4764, [4769] = 4768, [4907] = 4734, -- Blackrock Spire
+	[7492] = 7489, [7494] = 7488, -- Dire Maul
+}
+
 -- The groups in their order. The app has the same names.
 ns.PROGRESS_GROUPS = {
 	{ "boss", "Raid progress" }, { "raid", "Raid attunements" }, { "door", "Dungeon doors" }, { "shortcut", "Wings and shortcuts" },

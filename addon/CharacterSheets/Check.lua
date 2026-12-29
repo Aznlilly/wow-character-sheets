@@ -61,6 +61,11 @@ function ns.AddonLines()
 	lines[#lines + 1] = { "Sharing in the game", test[1], test[2], messagesDetail }
 	local knows = ns.KnowsHidden()
 	lines[#lines + 1] = { "Appear Offline", not knows and "The game doesn't tell addons right now, so sharing goes on" or ns.IsHidden() and "On, so nothing is shared" or "Off", knows and "done" or "todo" }
+	local trees, second = ns.TalentCheck()
+	lines[#lines + 1] = { "Talent trees", trees >= 9 and "Known for every class" or trees > 0 and "Known for " .. trees .. " of 9 classes" or "Not known yet", trees > 0 and "done" or "todo", ns.treesProblem }
+	if second ~= nil then
+		lines[#lines + 1] = { "Second set of talents", second and "Recorded" or "Switch to your other set once, and it's recorded from then on", second and "done" or "todo" }
+	end
 	if ns.errors.sync then
 		lines[#lines + 1] = { "Exchange with friends", "A message didn't get through", "error", ns.errors.sync }
 	end

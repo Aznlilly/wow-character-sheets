@@ -2,6 +2,7 @@
 CharacterSheetsDB = {
 ["schema"] = 1,
 ["addonVersion"] = "0.1.0",
+["talentTrees"] = { ["WARRIOR"] = { { ["id"] = 11, ["name"] = "Arms", ["icon"] = 5, ["spent"] = 0, ["talents"] = { { ["id"] = 1, ["name"] = "Deflection", ["icon"] = 501, ["rank"] = 0, ["max"] = 5, ["x"] = 600, ["y"] = 600, ["to"] = { 2 } }, { ["id"] = 2, ["name"] = "Impale", ["icon"] = 502, ["rank"] = 0, ["max"] = 2, ["x"] = 600, ["y"] = 1800 }, { ["id"] = 3, ["name"] = "Tactical Mastery", ["icon"] = 503, ["rank"] = 0, ["max"] = 5, ["x"] = 1200, ["y"] = 600 }, } } } },
 ["characters"] = {
 ["Player-1-0000"] = {
 ["guid"] = "Player-1-0000",
@@ -443,6 +444,7 @@ CharacterSheetsDB = {
 ["surname"] = "Oakhollow",
 ["class"] = "Warrior",
 ["classFile"] = "WARRIOR",
+["talents"] = { { ["id"] = 11, ["name"] = "Arms", ["icon"] = 5, ["spent"] = 6, ["set"] = 1, ["active"] = true, ["talents"] = { { ["id"] = 1, ["name"] = "Deflection", ["icon"] = 501, ["rank"] = 5, ["max"] = 5, ["x"] = 600, ["y"] = 600 }, { ["id"] = 2, ["name"] = "Impale", ["icon"] = 502, ["rank"] = 1, ["max"] = 2, ["x"] = 600, ["y"] = 1800 }, } }, { ["id"] = 11, ["name"] = "Arms", ["icon"] = 5, ["spent"] = 0, ["set"] = 2, ["talents"] = { } } },
 ["race"] = "Dwarf",
 ["faction"] = "Alliance",
 ["level"] = 60,
@@ -671,6 +673,7 @@ CharacterSheetsDB = {
 },
 },
 ["scanned"] = {
+["talents"] = 1798300000,
 ["character"] = 1798290000,
 ["gear"] = 1798290000,
 ["bags"] = 1798290000,

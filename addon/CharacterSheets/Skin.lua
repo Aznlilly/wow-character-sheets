@@ -341,6 +341,7 @@ end
 --   bar                          a skill and how far along it is
 --   buttons                      things to do
 --   tree                         talents in their places, with the points in each
+--   trees                        talent trees next to each other, with arrows between talents
 --   caption                      sets the groups below it apart
 --   empty                        a page with nothing on it, and why
 
@@ -349,7 +350,7 @@ local SWITCH_COLUMN = 92
 local kinds = {}
 
 local function KindOf(line)
-	for _, kind in ipairs({ "caption", "segments", "heading", "note", "switches", "columns", "picks", "cells", "cards", "pair", "doll", "bar", "buttons", "empty", "step", "tree" }) do
+	for _, kind in ipairs({ "caption", "segments", "heading", "note", "switches", "columns", "picks", "cells", "cards", "pair", "doll", "bar", "buttons", "empty", "step", "tree", "trees" }) do
 		if line[kind] ~= nil then
 			return kind
 		end
@@ -805,6 +806,165 @@ kinds.tree = {
 			talent.name:SetWidth(wide - 8)
 			talent.name:SetText(content.text)
 			skin.Paint(talent.name, on and COLORS.text or COLORS.faint)
+		end
+	end,
+}
+
+-- Class talents: trees next to each other, as in the game. The names are in the tooltips.
+local PLACE, SMALL, TREE_HEAD, TREE_GAP = 47, 36, 48, 10
+
+-- An arrow from one talent to another: down, to the side, or around a corner. The parts
+-- are plain color, the tip as four strips that get shorter.
+local function DrawLink(panel, link, taken, left, wide, part)
+	local color, alpha = link.on and COLORS.gold or COLORS.text, link.on and 0.9 or 0.35
+	local function Piece(x, y, w, h)
+		local piece = part()
+		piece:ClearAllPoints()
+		piece:SetPoint("TOPLEFT", x, -y)
+		piece:SetSize(w, h)
+		piece:SetColorTexture(color[1], color[2], color[3], alpha)
+	end
+	local function Middle(place)
+		return left + (place[1] - 0.5) * wide, TREE_HEAD + (place[2] - 0.5) * PLACE
+	end
+	local x1, y1 = Middle(link.from)
+	local x2, y2 = Middle(link.to)
+	local half, side = SMALL / 2, x2 > x1 and 1 or -1
+	local function Down(x, from)
+		Piece(x - 1, from, 2, y2 - half - 4 - from)
+		for strip = 0, 3 do
+			Piece(x - 4 + strip, y2 - half - 4 + strip, 8 - strip * 2, 1)
+		end
+	end
+	local function Across(y, from)
+		local tip = x2 - side * half
+		Piece(math.min(from, tip - side * 4), y - 1, math.abs(tip - side * 4 - from), 2)
+		for strip = 0, 3 do
+			Piece(side > 0 and tip - 4 + strip or tip + 3 - strip, y - 4 + strip, 1, 8 - strip * 2)
+		end
+	end
+	if link.from[1] == link.to[1] then
+		Down(x1, y1 + half)
+	elseif link.from[2] == link.to[2] then
+		Across(y1, x1 + side * half)
+	elseif not taken[link.to[1] .. "/" .. link.from[2]] then
+		local from = x1 + side * half
+		Piece(math.min(from, x2 + side), y1 - 1, math.abs(x2 + side - from), 2)
+		Down(x2, y1 + 1)
+	else
+		Piece(x1 - 1, y1 + half, 2, y2 + 1 - y1 - half)
+		Across(y2, x1 + side)
+	end
+end
+
+-- The picture behind the talents of a class in the game's own window. One picture goes
+-- behind all trees together, so each shows its part of it, cut to fit and never stretched.
+local ART_SHADE, ART_BRIGHT = 0.5, 0.85
+local function DrawArt(panel, name, index, count, width, height)
+	local art = name and C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(name)
+	local file = art and (art.file or art.filename)
+	local there = file and (art.width or 0) > 0 and (art.height or 0) > 0
+	panel.art:SetShown(there and true or false)
+	panel.shade:SetShown(there and true or false)
+	if not there then
+		return
+	end
+	local whole = width * count + TREE_GAP * (count - 1)
+	local scale = math.max(whole / art.width, height / art.height)
+	local wide, high = whole / scale / art.width, height / scale / art.height
+	local from = (1 - wide) / 2 + wide * (index - 1) * (width + TREE_GAP) / whole
+	local top = (1 - high) / 2
+	local function Across(at) return art.leftTexCoord + (art.rightTexCoord - art.leftTexCoord) * at end
+	local function Down(at) return art.topTexCoord + (art.bottomTexCoord - art.topTexCoord) * at end
+	panel.art:SetTexture(file)
+	panel.art:SetTexCoord(Across(from), Across(from + wide * width / whole), Down(top), Down(top + high))
+end
+
+kinds.trees = {
+	height = function(line) return TREE_HEAD + line.rows * PLACE + 14 end,
+	create = function(f)
+		f.panels = {}
+	end,
+	draw = function(f, line)
+		local count = math.max(#line.trees, 1)
+		local width = (line.width - TREE_GAP * (count - 1)) / count
+		Reuse(f.panels, #line.trees, function()
+			local panel = CreateFrame("Frame", nil, f)
+			skin.Box(panel, "panel"):SetAllPoints()
+			-- Darker, so that names, points and arrows stay easy to read.
+			panel.art, panel.shade = panel:CreateTexture(nil, "BACKGROUND", nil, 1), panel:CreateTexture(nil, "BACKGROUND", nil, 2)
+			panel.art:SetPoint("TOPLEFT", 2, -2)
+			panel.art:SetPoint("BOTTOMRIGHT", -2, 2)
+			panel.art:SetVertexColor(ART_BRIGHT, ART_BRIGHT, ART_BRIGHT)
+			panel.shade:SetAllPoints(panel.art)
+			panel.shade:SetColorTexture(0.05, 0.05, 0.06, ART_SHADE)
+			panel.icon = CreateTile(panel, 22)
+			panel.icon.edge:SetPoint("TOPLEFT", 12, -12)
+			panel.name, panel.spent = skin.Text(panel, "bold"), skin.Text(panel, "bold")
+			panel.name:SetPoint("LEFT", panel.icon.edge, "RIGHT", 9, 0)
+			panel.spent:SetPoint("RIGHT", panel, "TOPRIGHT", -14, -23)
+			panel.name:SetPoint("RIGHT", panel.spent, "LEFT", -8, 0)
+			panel.name:SetJustifyH("LEFT")
+			panel.name:SetWordWrap(false)
+			panel.talents, panel.parts = {}, {}
+			return panel
+		end)
+		for index, tree in ipairs(line.trees) do
+			local panel = f.panels[index]
+			panel:ClearAllPoints()
+			panel:SetPoint("TOPLEFT", (index - 1) * (width + TREE_GAP), 0)
+			panel:SetSize(width, TREE_HEAD + line.rows * PLACE + 6)
+			DrawArt(panel, line.art, index, count, width, TREE_HEAD + line.rows * PLACE + 6)
+			PaintTile(panel.icon, tree.icon)
+			panel.name:SetText(tree.name)
+			panel.spent:SetText(tree.spent)
+			skin.Paint(panel.spent, tree.spent > 0 and COLORS.gold or COLORS.faint)
+			local wide = math.min((width - 12) / tree.columns, 54)
+			local left, taken, used = (width - wide * tree.columns) / 2, {}, 0
+			for _, cell in ipairs(tree.cells) do
+				taken[cell.column .. "/" .. cell.row] = true
+			end
+			for _, link in ipairs(tree.links) do
+				DrawLink(panel, link, taken, left, wide, function()
+					used = used + 1
+					panel.parts[used] = panel.parts[used] or panel:CreateTexture(nil, "ARTWORK")
+					return panel.parts[used]
+				end)
+			end
+			for at, piece in ipairs(panel.parts) do
+				piece:SetShown(at <= used)
+			end
+			Reuse(panel.talents, #tree.cells, function()
+				local talent = Clickable(panel)
+				talent:SetSize(SMALL, SMALL)
+				talent.back = talent:CreateTexture(nil, "BACKGROUND")
+				talent.back:SetAllPoints()
+				talent.back:SetColorTexture(unpack(COLORS.panel))
+				talent.tile = CreateTile(talent, SMALL)
+				talent.tile.edge:SetPoint("CENTER")
+				talent.plate = talent:CreateTexture(nil, "OVERLAY")
+				talent.plate:SetColorTexture(0, 0, 0, 0.82)
+				talent.count = skin.Text(talent, "small")
+				talent.count:SetPoint("CENTER", talent, "BOTTOMRIGHT", -6, 2)
+				talent.plate:SetPoint("TOPLEFT", talent.count, -3, 1)
+				talent.plate:SetPoint("BOTTOMRIGHT", talent.count, 3, -1)
+				return talent
+			end)
+			for at, cell in ipairs(tree.cells) do
+				local talent, on, full = panel.talents[at], cell.rank > 0, cell.rank >= cell.max
+				talent:ClearAllPoints()
+				talent:SetPoint("CENTER", panel, "TOPLEFT", left + (cell.column - 0.5) * wide, -(TREE_HEAD + (cell.row - 0.5) * PLACE))
+				talent.tip = cell.tip
+				PaintTile(talent.tile, cell.icon)
+				-- Gold is full, green has room for more, as in the game.
+				local edge = full and COLORS.gold or on and COLORS.good or COLORS.text
+				talent.tile.edge:SetColorTexture(edge[1], edge[2], edge[3], on and 0.95 or 0.16)
+				talent.tile.icon:SetDesaturated(not on)
+				talent.tile.icon:SetAlpha(on and 1 or 0.35)
+				talent.count:SetText(on and cell.rank .. "/" .. cell.max or "")
+				skin.Paint(talent.count, full and COLORS.gold or COLORS.good)
+				talent.plate:SetShown(on)
+			end
 		end
 	end,
 }

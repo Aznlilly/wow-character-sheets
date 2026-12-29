@@ -438,23 +438,41 @@ function byProgressGroup(rows) {
   return [...known, ["More", rows.filter(r => !PROGRESS_GROUPS.some(g => g[0] === r.group)), ""]].filter(([, list]) => list.length);
 }
 
+const MOST_COLUMNS = 6;
 /** The trees as the game draws them. Characters only have the talents with points, and the
     places without any come from this computer's own game. */
 function wholeTrees(trees, shapes = []) {
   const known = new Set(shapes.map(t => t.id));
   return [...shapes.map(shape => {
     const own = trees.find(t => t.id === shape.id), taken = new Set(own?.talents.map(t => t.id));
-    return { name: shape.name, spent: own?.spent || 0, talents: [...(own?.talents || []), ...shape.talents.filter(t => !taken.has(t.id))] };
+    return { name: shape.name, icon: shape.icon, spent: own?.spent || 0, links: shape.talents.flatMap(t => (t.to || []).map(to => [t.id, to])), talents: [...(own?.talents || []), ...shape.talents.filter(t => !taken.has(t.id))] };
   }), ...trees.filter(t => !known.has(t.id))].map(t => ({ ...t, talents: [...t.talents].sort((a, b) => a.y - b.y || a.x - b.x || a.id - b.id) }));
 }
 const legacyTrees = c => wholeTrees(c.legacy, sources[0]?.data.legacy);
+/** The game says where a talent is in small steps. What is close together is in the same row,
+    which all trees have together, or the same column. The addon and the sheets do the same. */
+function placeTalents(trees) {
+  const step = places => places.sort((a, b) => a - b).reduce((least, at, i) => i && at - places[i - 1] >= 200 ? Math.min(least, at - places[i - 1]) : least, Infinity);
+  const all = trees.flatMap(t => t.talents), top = Math.min(...all.map(one => one.y)), size = n => Number.isFinite(n) ? n : 600;
+  const down = size(step(all.map(one => one.y))), across = size(Math.min(...trees.map(t => step(t.talents.map(one => one.x)))));
+  const placed = trees.map(t => {
+    const left = Math.min(...t.talents.map(one => one.x)), places = new Map(t.talents.map(one => [one.id, [Math.round((one.x - left) / across), Math.round((one.y - top) / down)]]));
+    if ([...places.values()].some(p => p[0] >= MOST_COLUMNS)) {
+      // No columns to speak of, so each row is filled from the left.
+      const used = {};
+      for (const p of places.values()) p[0] = used[p[1]] = (used[p[1]] ?? -1) + 1;
+    }
+    return { ...t, places, columns: Math.max(0, ...[...places.values()].map(p => p[0])) + 1 };
+  });
+  return { trees: placed, rows: Math.max(0, ...placed.flatMap(t => [...t.places.values()].map(p => p[1]))) + 1 };
+}
 /** One or two sets of class talents, the one in use first. */
 function talentSets(c) {
   const sets = new Map();
   for (const t of c.talents) sets.set(t.set, [...(sets.get(t.set) || []), t]);
   return [...sets].map(([set, own]) => {
-    const trees = wholeTrees(own, sources[0]?.data.talents?.[c.classFile]);
-    return { set, active: own[0].active, trees, points: trees.map(t => t.spent).join(" / ") };
+    const { trees, rows } = placeTalents(wholeTrees(own, sources[0]?.data.talents?.[c.classFile]));
+    return { set, active: own[0].active, trees, rows, points: trees.map(t => t.spent).join(" / ") };
   }).sort((a, b) => b.active - a.active || a.set - b.set);
 }
 const standing = r => r.most > 0 ? `${r.value.toLocaleString()} / ${r.most.toLocaleString()}` : "";

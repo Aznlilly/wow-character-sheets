@@ -7,7 +7,7 @@ module.exports = world => {
   const A = src => a.run(src, "talents a"), B = src => b.run(src, "talents b"), C = src => c?.run(src, "talents c");
   const game = `
     local function trees(deflection, impale, cruelty)
-      return { { 11, "Arms", { 2001, "Deflection", 600, 600, deflection, 5 }, { 2002, "Impale", 1200, 1200, impale, 2 } }, { 12, "Fury", { 2003, "Cruelty", 600, 600, cruelty, 5 } }, { 13, "Protection", { 2004, "Toughness", 600, 600, 0, 5 } } }
+      return { { 11, "Arms", { 2001, "Deflection", 600, 600, deflection, 5, nil, 2002 }, { 2002, "Impale", 1200, 1200, impale, 2 } }, { 12, "Fury", { 2003, "Cruelty", 600, 600, cruelty, 5 } }, { 13, "Protection", { 2004, "Toughness", 600, 600, 0, 5 } } }
     end
     function learn(one, two) Game.talents = { trees(unpack(one)), two and trees(unpack(two)) or nil } end
     Game.factions = {
@@ -66,11 +66,41 @@ module.exports = world => {
     -- The window.
     NS.OpenWindow("characters"); CharacterSheetsWindow.roster.lines[2].click()
     local page = CharacterSheetsWindow.pages.character
-    local function trees() local n = 0; for _, line in ipairs(page.detail.lines) do if line.tree then n = n + 1 end end return n end
+    local function trees() local n = 0; for _, line in ipairs(page.detail.lines) do if line.trees then n = n + 1 end end return n end
     page.tabs.talents:Click()
-    check("the set in use is open", trees() == 3 and lines(page.detail):find("First set/In use/4 / 5 / 0", 1, true))
-    for _, line in ipairs(page.detail.lines) do if line.text == "Second set" then line.click() break end end
-    check("the other opens with a click", trees() == 6)
+    local shown = lines(page.detail)
+    check("both sets are there, the one in use first", trees() == 2 and shown:find("First set.*4 / 5 / 0.*Second set.*2 / 0 / 0"))
+    local first = page.detail.lines[2]
+    local arms = first.trees[1]
+    -- The game's own picture goes behind the trees, a third behind each, never stretched.
+    check("the class has its picture", first.art == "talent-background-" .. char.classFile:lower())
+    check("in the places of the game", arms.columns == 2 and first.rows == 2 and arms.cells[2].column == 2 and arms.cells[2].row == 2)
+    check("with an arrow to what it leads to", #arms.links == 1 and arms.links[1].from[1] == 1 and arms.links[1].to[1] == 2 and not arms.links[1].on)
+    check("the arrows aren't in what is shared", char.talents[1].talents[1].to == nil)
+    -- One set only.
+    local both = char.talents; char.talents = { both[1], both[2], both[3] }; NS.RefreshWindow()
+    check("no second set, no headings", trees() == 1 and not lines(page.detail):find("First set", 1, true))
+    char.talents = both
+    -- The other set can't always be read.
+    local real = C_SpecializationInfo.GetCombatConfigIDForSpecGroup
+    C_SpecializationInfo.GetCombatConfigIDForSpecGroup = function(set) return set == Game.set and set or nil end
+    NS.scans.talents(char)
+    check("what was read before stays", talents(char) == "1* Deflection 4/5, 1* Cruelty 5/5, 2 Impale 2/2")
+    Game.set = 2; NS.scans.talents(char)
+    check("also after switching", talents(char) == "1 Deflection 4/5, 1 Cruelty 5/5, 2* Impale 2/2")
+    Game.set = 1; C_SpecializationInfo.GetCombatConfigIDForSpecGroup = real; NS.scans.talents(char)
+    check("the check says so", select(2, NS.TalentCheck()) == true)
+    -- Classes nobody plays here.
+    Game.classes = { [1482] = { { 21, "Arcane", { 3001, "Arcane Focus", 600, 600, 0, 5 } }, { 22, "Fire", { 3002, "Ignite", 600, 600, 0, 5 } }, { 23, "Frost", { 3003, "Shatter", 600, 600, 0, 5 } } }, [1488] = { { 31, "Combat", { 3101, "Precision", 600, 600, 0, 5, nil, 3102 }, { 3102, "Riposte", 600, 1200, 0, 1 } } } }
+    PlayerSpellsFrame = { IsShown = function() return true end }
+    NS.LearnClasses(); check("never while the game's window is open", Game.views == nil)
+    PlayerSpellsFrame = nil; for _ = 1, 12 do RunTimers() end
+    check("other classes are learned", NS.db.talentTrees.ROGUE and NS.db.talentTrees.ROGUE[1].talents[1].to[1] == 3102 and NS.db.talentTrees.MAGE and #NS.db.talentTrees.MAGE == 3)
+    check("not the ones the game doesn't show", NS.db.talentTrees.PRIEST == nil and NS.treesProblem == nil)
+    local views = Game.views; NS.LearnClasses(); for _ = 1, 12 do RunTimers() end
+    check("only once", Game.views == views)
+    local odd = { { talents = { { id = 1, x = 610, y = 600 }, { id = 2, x = 1800, y = 605 }, { id = 3, x = 1205, y = 1810 } } }, { talents = { { id = 4, x = 7000, y = 1200 } } } }
+    check("places that are a little off, and gaps", NS.PlaceTalents(odd) == 3 and odd[1].columns == 3 and odd[1].places[2][1] == 3 and odd[1].places[3][2] == 3 and odd[2].places[4][2] == 2)
     page.tabs.reputation:Click()
     check("reputation is shown", lines(page.detail):find("4,350 / 12,000", 1, true) and lines(page.detail):find("Booty Bay", 1, true))
     NS.SearchFor("cruelty")

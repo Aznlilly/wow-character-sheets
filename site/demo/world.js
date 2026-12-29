@@ -108,16 +108,19 @@ const GOALS = [["boss", "Onyxia's Lair", "Bosses beaten", 1], ["boss", "Barrow D
 const STEPS = {
   "dungeon The Deadmines": ["The Defias Brotherhood", "Oh Brother. . .", "Collecting Memories", "Red Silk Bandanas", "Underground Assault", "Destruction in Deadmines"],
   "dungeon Scholomance": ["Dawn's Gambit", "Doctor Theolen Krastinov, the Butcher", "Kirtonos the Herald", "The Lich, Ras Frostwhisper", "Krastinov's Bag of Horrors", "Plagued Hatchlings", "Betina Bigglezink", "Barov Family Fortune"],
-  "dungeon Uldaman": ["Solution to Doom", "The Platinum Discs", "Power Stones", "Uldaman Reagent Run", "Agmond's Fate", "A Sign of Hope", "Amulet of Secrets", "The Lost Tablets of Will", "Reclaimed Treasures", "The Shattered Necklace", "Lore for a Price", "Back to Uldaman", "Find the Gems", "Restoring the Necklace", "The Hidden Chamber", "The Platinum Discs", "Restoring the Necklace", "The Lost Dwarves"],
+  "dungeon Uldaman": ["The Hidden Chamber", "Solution to Doom", "The Platinum Discs", "Power Stones", "Uldaman Reagent Run", "Agmond's Fate", "A Sign of Hope", "Amulet of Secrets", "The Lost Tablets of Will", "Reclaimed Treasures", "The Shattered Necklace", "Lore for a Price", "Back to Uldaman", "Find the Gems", "Restoring the Necklace", "The Platinum Discs", "Restoring the Necklace", "The Lost Dwarves"],
   "raid Onyxia's Lair": ["Dragonkin Menace", "The True Masters", "The True Masters", "The True Masters", "The True Masters", "The True Masters", "The True Masters", "Marshal Windsor", "Abandoned Hope", "A Crumpled Up Note", "A Shred of Hope", "Jail Break!", "Stormwind Rendezvous", "The Great Masquerade", "The Dragon's Eye", "Drakefire Amulet"],
   "unlock Cozy Sleeping Bag": ["... and that note you found", "Stepping Stones", "Scramble", "Wet Job", "Eagle's Fist", "This Must Be The Place"],
   "door City of Dalaran": ["An Alarming Request", "Heart of Disruption"],
 };
-const progress = (done, all = true) => GOALS.map(([group, name, key, steps]) => {
+// A quest that only leads to a later one is skipped with that one.
+const SKIPS = { "The Lost Dwarves": "The Hidden Chamber" };
+const progress = (done, all = true) => GOALS.map(([group, name, key, most]) => {
   const at = done[`${group} ${name}`] ?? 0, step = Array.isArray(at) ? at[0] : at, week = Array.isArray(at) ? at[1] : null;
+  const quests = STEPS[`${group} ${name}`] || [], skipped = quests.filter(q => step && step !== true && step < most && quests.indexOf(SKIPS[q]) > -1 && quests.indexOf(SKIPS[q]) < step), steps = most && most - skipped.length;
   const state = step === true || (steps && step >= steps) ? "ready" : step ? "started" : "none";
   return { group, name, key, steps, step: step === true ? steps : step, state, icon: null, note: null, bank: false, one: ["door", "shortcut"].includes(group) || name.endsWith("bosses"), week, reset: week === null ? null : NOW + 3 * 86400,
-    parts: (STEPS[`${group} ${name}`] || []).map((quest, i) => ({ name: quest, state: state === "ready" || i < step ? "done" : state === "started" && i === step ? "active" : "missing" })) };
+    parts: quests.map((quest, i) => ({ name: quest, state: skipped.includes(quest) ? "skipped" : state === "ready" || i < step ? "done" : state === "started" && i === step ? "active" : "missing" })) };
 }).filter(p => all || p.state !== "none");
 
 // ---- Legacy trees, with the names of the game and points of our own. Each talent: name, most points, column, row.
@@ -135,13 +138,16 @@ const feats = (points, own, others = []) => ({ points, most: 65, done: Object.va
 
 // ---- class talents, a few of each tree, and what factions think
 const CLASS_TREES = {
-  WARRIOR: [["Arms", ["Improved Heroic Strike", 3], ["Deflection", 5], ["Tactical Mastery", 5], ["Anger Management", 1], ["Deep Wounds", 3], ["Impale", 2], ["Mortal Strike", 1]], ["Fury", ["Booming Voice", 5], ["Cruelty", 5], ["Unbridled Wrath", 5], ["Piercing Howl", 1], ["Enrage", 5], ["Flurry", 5], ["Bloodthirst", 1]], ["Protection", ["Shield Specialization", 5], ["Anticipation", 5], ["Toughness", 5], ["Last Stand", 1], ["Defiance", 5], ["Concussion Blow", 1], ["Shield Slam", 1]]],
+  // Name, most points, column, row, and how many places further the talent is that it leads to.
+  WARRIOR: [["Arms", ["Improved Heroic Strike", 3, 0, 0], ["Deflection", 5, 1, 0], ["Improved Rend", 3, 2, 0], ["Improved Charge", 2, 0, 1], ["Tactical Mastery", 5, 1, 1, 3], ["Improved Thunder Clap", 3, 3, 1], ["Improved Overpower", 2, 0, 2], ["Anger Management", 1, 1, 2], ["Deep Wounds", 3, 2, 2, 2], ["Two-Handed Specialization", 5, 1, 3, 3], ["Impale", 2, 2, 3], ["Axe Specialization", 5, 0, 4], ["Sweeping Strikes", 1, 1, 4, 4], ["Mace Specialization", 5, 2, 4], ["Polearm Specialization", 5, 0, 5], ["Improved Hamstring", 3, 2, 5], ["Mortal Strike", 1, 1, 6]],
+    ["Fury", ["Booming Voice", 5, 1, 0], ["Cruelty", 5, 2, 0], ["Improved Demoralizing Shout", 5, 1, 1], ["Unbridled Wrath", 5, 2, 1], ["Improved Cleave", 3, 0, 2], ["Piercing Howl", 1, 1, 2], ["Blood Craze", 3, 2, 2], ["Improved Battle Shout", 5, 3, 2], ["Dual Wield Specialization", 5, 0, 3], ["Improved Execute", 2, 1, 3], ["Enrage", 5, 2, 3, 4], ["Improved Slam", 5, 0, 4], ["Death Wish", 1, 1, 4, 4], ["Improved Intercept", 2, 3, 4], ["Flurry", 5, 2, 5], ["Improved Berserker Rage", 2, 0, 5], ["Bloodthirst", 1, 1, 6]],
+    ["Protection", ["Shield Specialization", 5, 1, 0, 2], ["Anticipation", 5, 2, 0], ["Improved Shield Block", 3, 2, 1], ["Improved Bloodrage", 2, 0, 1], ["Toughness", 5, 3, 1], ["Iron Will", 5, 0, 2], ["Last Stand", 1, 1, 2], ["Improved Revenge", 3, 2, 2], ["Defiance", 5, 3, 2], ["Improved Sunder Armor", 3, 0, 3], ["Improved Disarm", 3, 1, 3], ["Improved Taunt", 2, 2, 3], ["Improved Shield Wall", 2, 0, 4], ["Concussion Blow", 1, 1, 4, 3], ["Improved Shield Bash", 2, 2, 4], ["One-Handed Specialization", 5, 2, 5], ["Shield Slam", 1, 1, 6]]],
   MAGE: [["Arcane", ["Arcane Subtlety", 2], ["Arcane Focus", 5], ["Arcane Concentration", 5], ["Arcane Meditation", 3], ["Presence of Mind", 1], ["Arcane Mind", 5], ["Arcane Power", 1]], ["Fire", ["Improved Fireball", 5], ["Impact", 5], ["Ignite", 5], ["Pyroblast", 1], ["Burning Soul", 2], ["Fire Power", 5], ["Combustion", 1]], ["Frost", ["Improved Frostbolt", 5], ["Elemental Precision", 3], ["Ice Shards", 5], ["Piercing Ice", 3], ["Shatter", 5], ["Ice Block", 1], ["Ice Barrier", 1]]],
   DRUID: [["Balance", ["Improved Wrath", 5], ["Nature's Grasp", 1], ["Improved Moonfire", 5], ["Omen of Clarity", 1]], ["Feral Combat", ["Ferocity", 5], ["Feral Aggression", 5], ["Feral Instinct", 5], ["Feline Swiftness", 2]], ["Restoration", ["Furor", 5], ["Nature's Focus", 5], ["Subtlety", 5], ["Reflection", 3]]],
   PALADIN: [["Holy", ["Divine Strength", 5], ["Divine Intellect", 5], ["Spiritual Focus", 5], ["Illumination", 5]], ["Protection", ["Redoubt", 5], ["Precision", 3], ["Toughness", 5], ["Holy Shield", 1]], ["Retribution", ["Benediction", 5], ["Conviction", 5], ["Seal of Command", 1], ["Vengeance", 5]]],
 };
 DATA.talents = Object.fromEntries(Object.entries(CLASS_TREES).map(([key, trees], k) => [key, trees.map(([name, ...talents], i) => ({ id: k * 10 + i + 1, name, spent: 0, set: 1, active: false, icon: null,
-  talents: talents.map(([talent, max], at) => ({ id: k * 1000 + i * 100 + at, name: talent, icon: null, rank: 0, max, x: at % 3, y: Math.floor(at / 3), about: null })) }))]));
+  talents: talents.map(([talent, max, column, row, to], at) => ({ id: k * 1000 + i * 100 + at, name: talent, icon: null, rank: 0, max, x: ((column ?? at % 3) + 1) * 600, y: ((row ?? Math.floor(at / 3)) + 1) * 600, to: to ? [k * 1000 + i * 100 + at + to] : [], about: null })) }))]));
 /** Points of one set: a list of ranks for each tree. */
 const spec = (key, ranks, set = 1, active = true) => DATA.talents[key].map((t, i) => {
   const talents = t.talents.map((one, at) => ({ ...one, rank: Math.min(ranks[i]?.[at] || 0, one.max) })).filter(one => one.rank);
@@ -162,7 +168,7 @@ function person(guid, account, name, level, race, className, gold, hoursAgo, par
 }
 const mail = (sender, subject, days, gold, list) => ({ sender, subject, money: gold * 10000, expiresAt: NOW + days * 86400, items: list.map(([id, count]) => ({ id, count, link: null, name: null })) });
 DATA.characters = [
-  person("bram", "one", "Bram Oakhollow", 60, "Dwarf", "Warrior", 921, .4, { talents: [...spec("WARRIOR", [[3, 5, 5, 1, 3, 2, 1], [5, 5, 5, 1, 2]]), ...spec("WARRIOR", [[0, 5], [5, 5], [5, 5, 5, 1, 5, 1, 1]], 2, false)],
+  person("bram", "one", "Bram Oakhollow", 60, "Dwarf", "Warrior", 921, .4, { talents: [...spec("WARRIOR", [[3, 5, 0, 2, 5, 0, 2, 1, 3, 5, 2, 0, 1, 5, 0, 0, 1], [5, 5, 0, 5, 0, 0, 0, 0, 0, 0, 1]]), ...spec("WARRIOR", [[0, 5], [0, 5], [5, 5, 3, 2, 5, 2, 1, 3, 5, 3, 0, 2, 1, 1, 0, 0, 1]], 2, false)],
     reputation: reputation([5, 1200], [6, 4350], [8, 0], [7, 11800], [6, 900], [5, 3100], [6, 7420], [1, 20000], [3, 1500]), legacy: legacy({ "Working Overtime": 5, "Performance Bonus": 3, "Dedicated Study": 1, "Thrill of Adventure": 5, "Talented": 3, "Field Guide": 3, "Reinforce": 5, "Permanence": 2 }), challenges: feats(17, [1, 2, 5, 8], [6]),
     gear: wear(60, "Plate", ["Strength", "Stamina", "Improves your chance to get a critical strike by 1%."], [[1, "Helm of the Old Gate", 3], [2, "Emberlink Chain", 3], [3, "Stonewarden Pauldrons", 4], [15, "Cloak of the Long Road", 2], [5, "Breastplate of the Old Gate", 3], [4, "Rolled Linen Shirt", 1], [19, "Lamplighters Tabard", 1], [9, "Ironbark Bracers", 2], [10, "Forgemaster's Grips", 3], [6, "Girdle of Steady Hands", 3], [7, "Stonewarden Legplates", 4], [8, "Boots of the Deep Mine", 3], [11, "Signet of the Lamplighters", 3], [12, "Band of Hollow Oak", 2], [13, "Lucky Hearth Coin", 3], [14, "Whistle of the Watch", 2], [16, "Dawnbreaker", 4], [17, "Bulwark of the Old Gate", 4], [18, "Brass Hunting Rifle", 2]]),
     bags: [filled(16, 3, [...USABLE.slice(0, 4), ...g("Mithril Bar", "Coarse Stone", "Iron Ore"), TREASURE[2], USABLE[5]]), filled(14, 5, g("Iron Bar", "Silk Cloth", "Boar Haunch"))],

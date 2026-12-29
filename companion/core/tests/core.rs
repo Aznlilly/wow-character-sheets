@@ -752,7 +752,7 @@ fn drawn_tabs_follow_the_same_choices() {
     }
     data.characters[0].name = "=IMPORTXML(1)".into();
     let titles = |share: &Share| drawn(&data, share).iter().map(|c| c.title).collect::<Vec<_>>();
-    assert_eq!(titles(&everything()), ["Overview", "Armory", "Storage", "Crafting"]);
+    assert_eq!(titles(&everything()), ["Overview", "Armory", "Storage", "Crafting", "Talents"]);
     let none = Share { scope: Scope::All, ..Default::default() };
     assert_eq!(titles(&none), ["Overview"]);
     assert_eq!(titles(&Share { recipes: true, ..none.clone() }), ["Overview", "Crafting"]);
@@ -1483,7 +1483,7 @@ fn progress_goes_through_a_sheet() {
     (door.one, door.note) = (true, Some("Next is “Barov”".into()));
     let mut quests = milestone("dungeon", "Scholomance", "started", 1, 4);
     // Some quests have commas in their names, and some share one.
-    quests.parts = vec![deed("Doctor Theolen Krastinov, the Butcher", "done"), deed("Storm, Earth, and Fire", "active"), deed("The Lich, Ras Frostwhisper", "missing"), deed("The Lich, Ras Frostwhisper", "missing")];
+    quests.parts = vec![deed("Doctor Theolen Krastinov, the Butcher", "done"), deed("Storm, Earth, and Fire", "active"), deed("The Lich, Ras Frostwhisper", "missing"), deed("The Lich, Ras Frostwhisper", "missing"), deed("Barov Family Fortune", "skipped")];
     data.characters[0].progress = vec![raid.clone(), key.clone(), door.clone(), milestone("class", "Epic mount", "none", 0, 0), quests.clone()];
     data.characters.iter_mut().for_each(|c| { c.scanned.insert("progress".into(), 1_798_300_000); c.unrecorded.retain(|p| p != "progress"); });
     let shared = friends::read("S", &as_sheet(&data, &everything())).unwrap();
@@ -1494,9 +1494,9 @@ fn progress_goes_through_a_sheet() {
     // The addon gets the same names.
     let source = handoff::Source { friend: Some("Jo"), account: None, account_id: None, data: &shared.data, sections: Some(&shared.sections), live: false, figures: &Default::default() };
     let lua = handoff::lua(&[source], &[], &data, 1);
-    assert!(lua.contains(r#"{name="Storm, Earth, and Fire",state="active",}"#) && lua.contains(r#"{name="The Lich, Ras Frostwhisper",}"#), "{lua}");
+    assert!(lua.contains(r#"{name="Storm, Earth, and Fire",state="active",}"#) && lua.contains(r#"{name="The Lich, Ras Frostwhisper",}"#) && lua.contains(r#"{name="Barov Family Fortune",state="skipped",}"#), "{lua}");
     let page = format!("{:?}", drawn(&data, &everything()));
-    assert!(page.contains("Missing: The Lich, Ras Frostwhisper; The Lich"));
+    assert!(page.contains("Missing: The Lich, Ras Frostwhisper; The Lich") && !page.contains("Barov Family Fortune"));
     assert!(page.contains("Raid progress") && page.contains("Dungeon quests") && page.contains("2 in the week until 2026-12-27 17:00 UTC"));
     // It stays out unless it was chosen, and the sheet says so.
     let without = as_sheet(&data, &Share { progress: false, ..everything() });
@@ -1563,7 +1563,7 @@ fn talents_alone_say_nothing_about_the_whole_account() {
 }
 
 const TALENTS: &str = r#"CharacterSheetsDB = { ["schema"] = 1,
-["talentTrees"] = { ["WARRIOR"] = { { ["id"] = 11, ["name"] = "Arms", ["icon"] = 5, ["spent"] = 0, ["talents"] = { { ["id"] = 1, ["name"] = "Deflection", ["rank"] = 0, ["max"] = 5 }, { ["id"] = 2, ["name"] = "Impale", ["rank"] = 0, ["max"] = 2 } } } } },
+["talentTrees"] = { ["WARRIOR"] = { { ["id"] = 11, ["name"] = "Arms", ["icon"] = 5, ["spent"] = 0, ["talents"] = { { ["id"] = 1, ["name"] = "Deflection", ["rank"] = 0, ["max"] = 5, ["to"] = { 2 } }, { ["id"] = 2, ["name"] = "Impale", ["rank"] = 0, ["max"] = 2 } } } } },
 ["characters"] = {
 ["Player-1-0A"] = { ["name"] = "Mira", ["surname"] = "Vale", ["level"] = 60, ["class"] = "Warrior", ["classFile"] = "WARRIOR", ["scanned"] = { ["talents"] = 1798300000, ["reputation"] = 1798300000 },
   ["talents"] = {
@@ -1577,6 +1577,7 @@ const TALENTS: &str = r#"CharacterSheetsDB = { ["schema"] = 1,
 fn talents_and_reputation_go_through_a_sheet() {
     let data = Data::from_lua(TALENTS.as_bytes()).unwrap();
     assert_eq!(data.talents["WARRIOR"][0].talents.len(), 2);
+    assert_eq!(data.talents["WARRIOR"][0].talents[0].to, [2]);
     let find = |data: &Data, name: &str| data.characters.iter().find(|c| c.name == name).unwrap().clone();
     let own = find(&data, "Mira");
     assert_eq!(own.talents.iter().map(|t| (t.set, t.active, t.spent)).collect::<Vec<_>>(), [(1, false, 4), (2, true, 2)]);
@@ -1596,7 +1597,39 @@ fn talents_and_reputation_go_through_a_sheet() {
     let lua = handoff::lua(&[source], &[], &data, 1);
     assert!(lua.contains("talents={{id=11,name=\"Arms\"") && lua.contains("reputation={{id=72,name=\"Stormwind\""), "{lua}");
     let page = format!("{:?}", drawn(&data, &everything()));
-    assert!(page.contains("Impale") && page.contains("Other set, not in use") && page.contains("4,350 / 12,000") && page.contains("Exalted"));
+    assert!(page.contains("Impale") && page.contains("Not in use") && page.contains("4,350 / 12,000") && page.contains("Exalted"));
+}
+
+#[test]
+fn talents_are_drawn_in_the_places_of_the_game() {
+    use sheets_core::model::{Talent, TalentTree};
+    use sheets_core::visual::Content;
+    let mut data = Data::from_lua(TALENTS.as_bytes()).unwrap();
+    let place = |id: i64, x, y, to: Vec<i64>| Talent { id, name: format!("Talent {id}"), icon: Some(id), max: 5, x, y, to, ..Default::default() };
+    let shape = vec![place(1, 600, 1200, vec![]), place(2, 600, 600, vec![3]), place(3, 605, 1805, vec![]), place(4, 2400, 600, vec![]), place(5, 1200, 600, vec![])];
+    data.talents.insert("WARRIOR".into(), vec![TalentTree { id: 11, name: "Arms".into(), talents: shape, ..Default::default() }]);
+    let pages = drawn(&data, &everything());
+    let page = pages.iter().find(|p| p.title == "Talents").unwrap();
+    let with = |name: &str| page.spots.iter().filter(|s| s.note.as_deref().is_some_and(|n| n.starts_with(name))).collect::<Vec<_>>();
+    let (first, second, far) = (with("Impale"), with("Talent 3"), with("Talent 4"));
+    assert_eq!((first.len(), second.len(), far.len()), (1, 2, 2), "both sets have every place");
+    assert_eq!(first[0].column, second[0].column, "a little off is the same column");
+    assert_eq!(far[0].column, first[0].column + 6, "with a narrow one between them");
+    assert!(second[0].row > first[0].row && matches!(second[0].content, Content::Text(_)), "no icon without points");
+    assert!(second[0].note.as_ref().unwrap().contains("Needs Impale"));
+    let arrows = page.spots.iter().filter(|s| matches!(&s.content, Content::Text(t) if t == "\u{25BC}")).count();
+    assert_eq!(arrows, 2, "one in each set");
+    // Two in one place, and two arrows over the same cells.
+    let more = &mut data.talents.get_mut("WARRIOR").unwrap()[0].talents;
+    more.extend([place(6, 610, 600, vec![]), place(7, 600, 3000, vec![])]);
+    more[1].to.push(7);
+    let mut taken = BTreeSet::new();
+    for page in drawn(&data, &everything()).iter().filter(|p| p.title == "Talents") {
+        assert!(page.spots.iter().filter(|s| s.content != Content::Fill).all(|s| (s.column..s.column + s.columns).all(|c| taken.insert((s.row, c)))));
+    }
+    // Without the shapes there are still the talents with points.
+    data.talents.clear();
+    assert!(format!("{:?}", drawn(&data, &everything())).contains("Impale"));
 }
 
 #[test]

@@ -524,14 +524,14 @@ local function Toggle(key)
 	end
 end
 
-local DEEDS = { done = { "Done", "good" }, active = { "In the quest log", "gold" } }
+local DEEDS = { done = { "Done", "good" }, active = { "In the quest log", "gold" }, skipped = { "Skipped", "faint" } }
 
 -- What is left comes first where the order means nothing.
 local function InOrder(row, parts)
 	if row.group ~= "dungeon" and row.group ~= "boss" then
 		return parts
 	end
-	local rank, out = { active = 1, done = 3 }, {}
+	local rank, out = { active = 1, done = 3, skipped = 4 }, {}
 	for at, part in ipairs(parts) do
 		out[at] = { part = part, at = at }
 	end
@@ -706,29 +706,39 @@ local function AddTrees(lines, trees)
 	end
 end
 
+-- Three trees next to each other, as in the game. Pointing at a talent says what it is.
+local function ClassTrees(set, class)
+	local trees = {}
+	for index, tree in ipairs(set.trees) do
+		local needs, names, ranks, cells = {}, {}, {}, {}
+		for _, talent in ipairs(tree.talents) do
+			names[talent.id], ranks[talent.id] = talent.name, talent.rank
+		end
+		local links = {}
+		for _, link in ipairs(tree.links) do
+			local from, to = tree.places[link[1]], tree.places[link[2]]
+			if from and to then
+				needs[link[2]] = names[link[1]]
+				links[#links + 1] = { from = from, to = to, on = ranks[link[2]] > 0 }
+			end
+		end
+		for at, talent in ipairs(tree.talents) do
+			local place = tree.places[talent.id]
+			local sub = ("%d of %d points"):format(talent.rank, talent.max) .. (needs[talent.id] and "\nNeeds " .. needs[talent.id] or "")
+			cells[at] = { column = place[1], row = place[2], icon = talent.icon, rank = talent.rank, max = talent.max, tip = TalentTip(talent.name, sub, talent.about) }
+		end
+		trees[index] = { name = tree.name, icon = tree.icon, spent = tree.spent, columns = tree.columns, cells = cells, links = links }
+	end
+	return { trees = trees, rows = set.rows, art = class and "talent-background-" .. class:lower() }
+end
+
 local function TalentLines(entry, part)
 	local lines, sets = {}, ns.TalentSets(entry.char, part.data)
 	for _, set in ipairs(sets) do
 		if #sets > 1 then
-			-- The set in use is open. The other one opens with a click.
-			local key = entry.key .. "/talents/" .. set.set
-			local open = opened[key]
-			if open == nil then
-				open = set.active or false
-			end
-			lines[#lines + 1] = {
-				text = set.set == 1 and "First set" or "Second set", sub = set.active and "In use" or "Not in use", right = set.points, open = open, room = true,
-				click = function()
-					opened[key] = not open
-					ns.RefreshWindow()
-				end,
-			}
-			if open then
-				AddTrees(lines, set.trees)
-			end
-		else
-			AddTrees(lines, set.trees)
+			lines[#lines + 1] = { heading = set.set == 1 and "First set" or "Second set", sub = set.active and skin.Colored("In use", C.good) or "Not in use", right = set.points, plain = not set.active, first = #lines == 0 }
 		end
+		lines[#lines + 1] = ClassTrees(set, entry.char.classFile)
 	end
 	return #lines > 0 and lines or { { empty = "talents", text = NOTHING.talents } }
 end
@@ -1321,7 +1331,7 @@ local function FoundParts(found)
 			local key = part.name .. "\n" .. count[part.name]
 			local all = byKey[key]
 			if not all then
-				all = { name = part.name, done = {}, active = {}, missing = {} }
+				all = { name = part.name, done = {}, active = {}, missing = {}, skipped = {} }
 				byKey[key] = all
 				parts[#parts + 1] = all
 			end
@@ -1335,7 +1345,7 @@ local function FoundLinesBelow(found)
 	local parts, first = FoundParts(found)
 	local lines = {}
 	for _, part in ipairs(parts) do
-		part.state = #part.missing + #part.active == 0 and "done" or #part.missing == 0 and "active" or nil
+		part.state = #part.missing == 0 and (#part.active > 0 and "active" or #part.done > 0 and "done" or "skipped") or nil
 	end
 	for _, part in ipairs(InOrder(found, parts)) do
 		local function names(entries)
@@ -1351,12 +1361,12 @@ local function FoundLinesBelow(found)
 		end
 		lines[#lines + 1] = {
 			step = part.name, state = part.state,
-			right = part.state == "done" and "Done" or #part.missing > 0 and "Missing:  " .. names(part.missing) or "In the quest log:  " .. names(part.active),
+			right = part.state == "done" and "Done" or part.state == "skipped" and "Skipped" or #part.missing > 0 and "Missing:  " .. names(part.missing) or "In the quest log:  " .. names(part.active),
 			rightColor = part.state == "done" and C.good or C.faint,
 			tip = function(frame)
 				GameTooltip:SetOwner(frame, "ANCHOR_RIGHT")
 				GameTooltip:SetText(part.name)
-				for _, group in ipairs({ { "Missing", part.missing }, { "In the quest log", part.active }, { "Done", part.done } }) do
+				for _, group in ipairs({ { "Missing", part.missing }, { "In the quest log", part.active }, { "Done", part.done }, { "Skipped, a later quest is done or taken", part.skipped } }) do
 					if #group[2] > 0 then
 						GameTooltip:AddLine(group[1], unpack(C.gold))
 						for index, entry in ipairs(group[2]) do

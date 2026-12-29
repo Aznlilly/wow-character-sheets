@@ -476,7 +476,7 @@ end
 -- a key is either, because the bank is a choice of its own.
 -- The quests or bosses of a row in one short text. Of a quest it has the number, as the
 -- difference from the one before, and ~ when that is below. Bosses go by name.
-local SIGNS = { done = "+", active = "*" }
+local SIGNS = { done = "+", active = "*", skipped = "=" }
 local function PackParts(parts)
 	local out, last = {}, 0
 	local quests = parts and parts[1] and parts[1].id ~= nil
@@ -1658,12 +1658,12 @@ function READ.recipes(char, data, friend)
 	end
 end
 local STATES = { ready = true, missing = true, started = true, none = true }
-local MEANS = { ["+"] = "done", ["*"] = "active" }
+local MEANS = { ["+"] = "done", ["*"] = "active", ["="] = "skipped" }
 local function ReadParts(text)
 	local parts, last = {}, 0
 	text = type(text) == "string" and text:sub(1, 3000) or ""
 	local quests = text:sub(1, 1) == "q"
-	for sign, what in text:sub(2):gmatch(quests and "([-+*])(~?%d+)" or "([-+*])([^;]+)") do
+	for sign, what in text:sub(2):gmatch(quests and "([-+*=])(~?%d+)" or "([-+*=])([^;]+)") do
 		local name
 		if quests then
 			last = last + (what:sub(1, 1) == "~" and -1 or 1) * (tonumber(what:match("%d+")) or 0)

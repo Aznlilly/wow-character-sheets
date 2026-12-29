@@ -1,7 +1,7 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.25.1"
+ns.version = "0.26.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
@@ -196,6 +196,10 @@ function handlers.PLAYER_ENTERING_WORLD()
 	ns.Queue("reputation", 5)
 	ns.Queue("challenges", 6)
 	AskRaids()
+	if not ns.learning then
+		ns.learning = true
+		C_Timer.After(20, ns.LearnClasses)
+	end
 	if ns.keptAside and not ns.toldAside then
 		ns.toldAside = true
 		C_Timer.After(5, function() ns.Print(ns.AsideText() .. " Nothing was lost, but nothing new is saved either.") end)

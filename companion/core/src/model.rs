@@ -187,6 +187,9 @@ pub struct Talent {
     pub x: i64,
     pub y: i64,
     pub about: Option<String>,
+    /// The talents an arrow goes to. Only known for how a class looks, not for a character.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub to: Vec<i64>,
 }
 
 /// How a faction thinks of one character. The addon leaves out what counts for a whole account.
@@ -230,13 +233,14 @@ pub struct Challenge {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct Deed {
     pub name: String,
-    /// "done", "active" while it's in the quest log, or "missing".
+    /// "done", "active" while it's in the quest log, "skipped" when a later quest took its
+    /// place, or "missing".
     pub state: String,
 }
 
 impl Deed {
     pub fn new(name: impl Into<String>, state: Option<&str>) -> Self {
-        let state = state.filter(|s| ["done", "active"].contains(s)).unwrap_or("missing");
+        let state = state.filter(|s| ["done", "active", "skipped"].contains(s)).unwrap_or("missing");
         Deed { name: name.into(), state: state.into() }
     }
 }
@@ -645,7 +649,12 @@ impl Data {
             self.legacy = other.legacy;
         }
         for (class, trees) in other.talents {
-            self.talents.entry(class).or_insert(trees);
+            // Older addons didn't record the arrows.
+            let arrows = |trees: &[TalentTree]| trees.iter().any(|t| t.talents.iter().any(|one| !one.to.is_empty()));
+            match self.talents.get(&class) {
+                Some(known) if arrows(known) || !arrows(&trees) => {}
+                _ => drop(self.talents.insert(class, trees)),
+            }
         }
         if self.challenges.len() < other.challenges.len() {
             self.challenges = other.challenges;
@@ -715,6 +724,7 @@ fn trees(v: &Value) -> Vec<TalentTree> {
             x: t.get("x").int().unwrap_or(0),
             y: t.get("y").int().unwrap_or(0),
             about: t.get("about").str().map(|text| plain(&text)).filter(|text| !text.is_empty()),
+            to: t.get("to").numbered().filter_map(|(_, id)| id.int()).collect(),
         })
     };
     v.numbered()

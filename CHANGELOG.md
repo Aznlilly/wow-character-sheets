@@ -10,13 +10,23 @@ The app, the addon and the sheets each have their own version. Write what change
 ### Addon
 
 
-
-
-
-
-
 ### Sheet
 
+
+## Sheet 18 (2026-12-28)
+
+- New: the Talents page shows real trees with every talent in its place, and both sets if there are two.
+- New: dungeon quests that were skipped have their own column in the Progress list, and no longer count.
+
+## Addon 0.26.0 (2026-12-28)
+
+- New: class talents are drawn as real trees, three next to each other with icons, points and arrows, as in the game, with the game's own painting of the class behind them. Someone with two sets has both on the page, with the one in use first. The trees of classes nobody plays here come from the game too, so friends' trees are whole.
+- New: dungeon quests that only lead to a later quest show as skipped, and no longer count, once that later quest is done or taken.
+
+## App 0.26.0 (2026-12-28)
+
+- New: class talents are drawn as real trees, three next to each other with icons, points and arrows, as in the game. Someone with two sets has both on the page, with the one in use first. Behind each tree is its own icon, large and soft.
+- New: dungeon quests that only lead to a later quest show as skipped, and no longer count, once that later quest is done or taken.
 
 ## Addon 0.25.1 (2026-12-28)
 

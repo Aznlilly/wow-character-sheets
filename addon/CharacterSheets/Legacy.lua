@@ -207,11 +207,14 @@ function ns.WholeTrees(trees, shapes)
 		byID[tree.id] = tree
 	end
 	local function add(shape, tree)
-		local whole, taken = { name = shape.name, icon = shape.icon, spent = tree and tree.spent or 0, talents = {} }, {}
+		local whole, taken = { name = shape.name, icon = shape.icon, spent = tree and tree.spent or 0, talents = {}, links = {} }, {}
 		for _, talent in ipairs(tree and tree.talents or {}) do
 			taken[talent.id], whole.talents[#whole.talents + 1] = true, talent
 		end
 		for _, talent in ipairs(shape.talents) do
+			for _, target in ipairs(talent.to or {}) do
+				whole.links[#whole.links + 1] = { talent.id, target }
+			end
 			if not taken[talent.id] and (talent.rank == 0 or shape ~= tree) then
 				whole.talents[#whole.talents + 1] = talent
 			end

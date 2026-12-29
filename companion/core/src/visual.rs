@@ -1,7 +1,7 @@
 //! The sheet tabs made to be looked at, with portraits, figures and item icons.
 //! The plain tabs hold the same data for sorting, and friends' apps read those.
 use crate::gold::{chart_days, chart_scale, points, Line};
-use crate::model::{is_secondary, Challenge, Character, Data, Milestone, Reputation, Stack, TalentTree, FULL_PICTURE, PROGRESS_GROUPS, PROGRESS_STATES};
+use crate::model::{is_secondary, Challenge, Character, Data, Milestone, Reputation, Stack, Talent, TalentTree, FULL_PICTURE, PROGRESS_GROUPS, PROGRESS_STATES};
 use crate::share::{time, Share, LAYOUT, SLOTS};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -284,7 +284,7 @@ pub fn canvases(data: &Data, share: &Share, names: &BTreeMap<String, String>) ->
     }
     let known: Vec<&Character> = chosen.iter().copied().filter(|c| shows(c, "talents")).collect();
     if !known.is_empty() {
-        out.push(talents(&known));
+        out.push(talents(data, &known));
     }
     let known: Vec<&Character> = chosen.iter().copied().filter(|c| shows(c, "reputation")).collect();
     if !known.is_empty() {
@@ -631,20 +631,144 @@ fn draw_trees(page: &mut Canvas, trees: &[&TalentTree]) {
     }
 }
 
-/// The name of a character over a part of a page.
-fn person(page: &mut Canvas, c: &Character, right: String) {
+/// The name of a character over a part of a page. `wide` is how many columns that and the right side take.
+fn person(page: &mut Canvas, c: &Character, right: String, wide: [usize; 2]) {
     page.row(10);
     let row = page.row(40);
-    let spot = page.text(row, 1, 7, c.full_name(), 18, class_color(c));
+    let spot = page.text(row, 1, wide[0], c.full_name(), 18, class_color(c));
     (spot.display, spot.underline) = (true, Some(0x3A3D42));
-    let spot = page.text(row, 8, 4, right, 10, DIM);
+    let spot = page.text(row, 1 + wide[0], wide[1], right, 10, DIM);
     (spot.across, spot.underline) = (2, Some(0x3A3D42));
 }
 
+const MOST_COLUMNS: usize = 6;
+
+/// One tree of a class with every talent in the row and column of the game.
+struct Placed<'a> {
+    name: &'a str,
+    spent: i64,
+    columns: usize,
+    /// The talent, how many points it has here, its column and its row.
+    talents: Vec<(&'a Talent, i64, usize, usize)>,
+}
+
+/// The game says where a talent is in small steps. What is close together is in the same
+/// row or column. The same as in the addon (`Talents.lua`) and the app (`core.js`).
+fn step(places: impl Iterator<Item = i64>) -> Option<i64> {
+    let mut all: Vec<i64> = places.collect();
+    all.sort_unstable();
+    all.windows(2).map(|pair| pair[1] - pair[0]).filter(|gap| *gap >= 200).min()
+}
+
+/// The trees of one set, also the talents without points as far as this computer's own game
+/// has shown that class, and how many rows they take.
+fn places<'a>(data: &'a Data, c: &'a Character, set: &[&'a TalentTree]) -> (usize, Vec<Placed<'a>>) {
+    let shapes = c.class_file.as_ref().and_then(|class| data.talents.get(class)).map_or(&[][..], |trees| trees);
+    let whole: Vec<(&TalentTree, Vec<(&Talent, i64)>)> = set
+        .iter()
+        .map(|tree| {
+            let mut all: Vec<(&Talent, i64)> = tree.talents.iter().map(|one| (one, one.rank)).collect();
+            let empty = shapes.iter().find(|shape| shape.id == tree.id).map_or(&[][..], |shape| &shape.talents);
+            all.extend(empty.iter().filter(|one| tree.talents.iter().all(|own| own.id != one.id)).map(|one| (one, 0)));
+            all.sort_by_key(|(one, _)| (one.y, one.x, one.id));
+            (*tree, all)
+        })
+        .collect();
+    let every = || whole.iter().flat_map(|(_, all)| all.iter());
+    let top = every().map(|(one, _)| one.y).min().unwrap_or(0);
+    let down = step(every().map(|(one, _)| one.y)).unwrap_or(600);
+    let across = whole.iter().filter_map(|(_, all)| step(all.iter().map(|(one, _)| one.x))).min().unwrap_or(600);
+    let near = |far: i64, step: i64| ((far * 2 + step) / (step * 2)) as usize;
+    let mut rows = 1;
+    let trees = whole
+        .iter()
+        .map(|(tree, all)| {
+            let left = all.iter().map(|(one, _)| one.x).min().unwrap_or(0);
+            let mut talents: Vec<_> = all.iter().map(|(one, rank)| (*one, *rank, near(one.x - left, across), near(one.y - top, down))).collect();
+            if talents.iter().any(|one| one.2 >= MOST_COLUMNS) {
+                // No columns to speak of, so each row is filled from the left.
+                let mut last = (usize::MAX, 0);
+                for one in &mut talents {
+                    last = if last.0 == one.3 { (one.3, last.1 + 1) } else { (one.3, 0) };
+                    one.2 = last.1;
+                }
+                talents.retain(|one| one.2 < MOST_COLUMNS);
+            }
+            rows = rows.max(talents.iter().map(|one| one.3 + 1).max().unwrap_or(1));
+            Placed { name: &tree.name, spent: tree.spent, columns: talents.iter().map(|one| one.2 + 1).max().unwrap_or(1), talents }
+        })
+        .collect();
+    (rows, trees)
+}
+
+/// The trees as in the game, as far as a sheet can: icons where there are points, tiles
+/// where there are none, and arrows that go straight down. The notes say what each one is.
+fn class_trees(page: &mut Canvas, data: &Data, c: &Character, set: &[&TalentTree], wide: usize) {
+    let (rows, trees) = places(data, c, &set[..set.len().min(TREES)]);
+    let shapes = c.class_file.as_ref().and_then(|class| data.talents.get(class)).map_or(&[][..], |trees| trees);
+    let left = |tree: usize| 1 + tree * wide * 2;
+    page.row(6);
+    let row = page.row(28);
+    for (i, tree) in trees.iter().enumerate() {
+        page.text(row, left(i), wide * 2 - 2, tree.name, 11, TEXT).bold = true;
+        let spot = page.text(row, left(i) + wide * 2 - 2, 1, tree.spent.to_string(), 11, if tree.spent > 0 { GOLD } else { DIM });
+        (spot.across, spot.bold) = (2, true);
+    }
+    page.row(4);
+    // For each row of talents: the icons, the points, and room for an arrow.
+    let lines: Vec<[usize; 3]> = (0..rows).map(|_| [page.row(44), page.row(18), page.row(16)]).collect();
+    for (i, tree) in trees.iter().enumerate() {
+        let start = left(i) + wide - tree.columns.min(wide);
+        let links = shapes.iter().flat_map(|shape| &shape.talents).flat_map(|one| one.to.iter().map(move |to| (one.id, *to)));
+        let find = |id: i64| tree.talents.iter().find(|one| one.0.id == id);
+        let links: Vec<_> = links.filter_map(|(from, to)| Some((find(from)?, find(to)?))).collect();
+        // Google refuses cells that are used twice, so what has points comes first.
+        let mut used = std::collections::BTreeSet::new();
+        let mut talents: Vec<_> = tree.talents.iter().collect();
+        talents.sort_by_key(|one| one.1 == 0);
+        for (one, rank, column, line) in talents {
+            if !used.insert((lines[*line][0], *column)) {
+                continue;
+            }
+            let color = if *rank >= one.max { GOLD } else if *rank > 0 { GOOD } else { DIM };
+            let picture = one.icon.filter(|_| *rank > 0).map_or(Content::Text(String::new()), |icon| Content::Picture(format!("https://render.worldofwarcraft.com/forever-us/icons/56/{icon}.jpg")));
+            let needs = links.iter().find(|(_, to)| to.0.id == one.id).map(|(from, _)| format!("Needs {}", from.0.name));
+            let spot = page.put(lines[*line][0], start + column * 2, 1, 1, picture);
+            (spot.fill, spot.across, spot.underline) = (Some(TILE), 1, Some(if *rank > 0 { color } else { TILE }));
+            spot.note = Some([Some(one.name.clone()), needs, one.about.clone()].into_iter().flatten().collect::<Vec<_>>().join("\n"));
+            page.text(lines[*line][1], start + column * 2, 1, format!("{rank}/{}", one.max), 9, color).across = 1;
+        }
+        for (from, to) in links.iter().filter(|(from, to)| from.2 == to.2 && from.3 < to.3) {
+            let color = if to.1 > 0 { GOLD } else { DIM };
+            let empty = |line: usize| tree.talents.iter().all(|one| (one.2, one.3) != (from.2, line));
+            for line in from.3..to.3 {
+                let last = line + 1 == to.3;
+                if used.insert((lines[line][2], from.2)) {
+                    page.text(lines[line][2], start + from.2 * 2, 1, if last { "\u{25BC}" } else { "\u{2502}" }, 8, color).across = 1;
+                }
+                for part in lines[line][..2].iter().filter(|_| line > from.3 && empty(line)) {
+                    if !used.insert((*part, from.2)) {
+                        continue;
+                    }
+                    page.text(*part, start + from.2 * 2, 1, "\u{2502}", 8, color).across = 1;
+                }
+            }
+        }
+    }
+}
+
 /// Where everyone's talent points are. Someone can have two sets, and uses one of them.
-fn talents(known: &[&Character]) -> Canvas {
-    let mut page = Canvas::new(6, "Talents", &TREE_COLUMNS);
-    page.heading("Talents", 5);
+fn talents(data: &Data, known: &[&Character]) -> Canvas {
+    // As many columns as the widest tree of anyone here, so that all of them line up.
+    let wide = known.iter().flat_map(|c| places(data, c, &c.talents.iter().collect::<Vec<_>>()).1).map(|tree| tree.columns).max().unwrap_or(0).clamp(4, MOST_COLUMNS);
+    let mut columns = vec![24];
+    for tree in 0..TREES {
+        // A narrow column between those with talents.
+        columns.extend((0..wide * 2 - 1).map(|at| if at % 2 == 0 { 46 } else { 12 }));
+        columns.push(if tree + 1 < TREES { 40 } else { 24 });
+    }
+    let mut page = Canvas::new(6, "Talents", &columns);
+    page.heading("Talents", wide * 4);
     for c in known {
         let mut sets: Vec<Vec<&TalentTree>> = Vec::new();
         for tree in &c.talents {
@@ -655,14 +779,17 @@ fn talents(known: &[&Character]) -> Canvas {
         }
         sets.sort_by_key(|set| !set[0].active);
         let points = |set: &[&TalentTree]| set.iter().map(|tree| tree.spent.to_string()).collect::<Vec<_>>().join(" / ");
-        person(&mut page, c, sets.first().map(|set| points(set)).unwrap_or_default());
+        person(&mut page, c, sets.first().map(|set| points(set)).unwrap_or_default(), [wide * 4, wide * 2 - 1]);
         for (at, set) in sets.iter().enumerate() {
-            if at > 0 {
-                page.row(8);
-                let row = page.row(26);
-                page.text(row, 1, 7, format!("Other set, not in use:   {}", points(set)), 11, DIM);
+            if sets.len() > 1 {
+                page.row(if at > 0 { 14 } else { 4 });
+                let row = page.row(28);
+                let name = if set[0].set == 2 { "Second set" } else { "First set" };
+                let state = if set[0].active { ("   In use".to_string(), GOOD) } else { (format!("   Not in use   {}", points(set)), DIM) };
+                let spot = page.put(row, 1, 1, wide * 4, Content::Colored(vec![(name.into(), TEXT), state]));
+                (spot.size, spot.bold) = (12, true);
             }
-            draw_trees(&mut page, set);
+            class_trees(&mut page, data, c, set, wide);
         }
         page.row(16);
     }
@@ -851,7 +978,7 @@ fn legacy(chosen: &[&Character], shows: &dyn Fn(&Character, &str) -> bool) -> Ca
             let most = c.challenges.most.map(|most| format!(" of {most}")).unwrap_or_default();
             right.push(format!("{}{most} earned by the whole account", c.challenges.points));
         }
-        person(&mut page, c, right.join(",  "));
+        person(&mut page, c, right.join(",  "), [7, 4]);
         if shows(c, "legacy") {
             draw_trees(&mut page, &c.legacy.iter().collect::<Vec<_>>());
         }

@@ -9,7 +9,7 @@ Enum = {
 	CraftingReagentType = { Basic = 1 },
 	TooltipDataLineType = { SellPrice = 11, ItemLevel = 31 },
 }
-Constants = { CharacterNameSeparatorConsts = { CHARACTERNAME_SURNAME_SEPARATOR = " " } }
+Constants = { TraitConsts = { VIEW_TRAIT_CONFIG_ID = -3 }, CharacterNameSeparatorConsts = { CHARACTERNAME_SURNAME_SEPARATOR = " " } }
 ATTACHMENTS_MAX_RECEIVE = 16
 SlashCmdList, UISpecialFrames, tinsert, unpack = {}, {}, table.insert, table.unpack or unpack
 
@@ -346,25 +346,29 @@ Game.legacy, Game.staged, Game.renown = nil, false, 0
 LEGACY_TREE_PROFESSIONS, LEGACY_TREE_ADVENTURE, LEGACY_TREE_PROGRESSION = "Professions", "Adventure", "Resourcefulness"
 -- Class talents: { set = { { group, name, { node, name, x, y, rank, max }... } } }, as one tree with groups.
 Game.talents, Game.set = nil, 1
+-- What the game shows of a class someone looks at: { spec = the same three groups as above }.
+Game.classes, Game.viewed = {}, nil
 local function ClassNode(config, id)
+	for _, group in ipairs(config == -3 and Game.viewed or {}) do for at = 3, #group do if group[at][1] == id then return group[at], group end end end
 	for _, group in ipairs(Game.talents and Game.talents[config] or {}) do for at = 3, #group do if group[at][1] == id then return group[at], group end end end
 end
 local function LegacyNode(id)
 	for _, tree in pairs(Game.legacy or {}) do for _, node in ipairs(tree) do if node[1] == id then return node end end end
 end
 C_Spell = C_Spell or {}
-C_Spell.GetSpellInfo = function(id) return { name = (LegacyNode(id - 500000) or ClassNode(1, id - 500000))[2], iconID = 7000 + id % 1000 } end
+C_Spell.GetSpellInfo = function(id) return { name = (LegacyNode(id - 500000) or ClassNode(1, id - 500000) or ClassNode(-3, id - 500000))[2], iconID = 7000 + id % 1000 } end
 C_Traits = {
 	GetConfigIDByTreeID = function(tree) if Game.legacy and Game.legacy[tree] then return tree * 10 end end,
 	ConfigHasStagedChanges = function() return Game.staged end,
 	GetConfigInfo = function(config) return Game.talents and Game.talents[config] and { treeIDs = { 900 } } or nil end,
-	GetGroupDisplayInfoByTreeID = function() local out = {}; for at, g in ipairs(Game.talents and Game.talents[1] or {}) do table.insert(out, 1, { groupID = g[1], displayName = g[2], orderIndex = at, icon = 6000 + at }) end return out end,
+	GetGroupDisplayInfoByTreeID = function(tree) local out = {}; for at, g in ipairs(Game.classes[tree] or Game.talents and Game.talents[1] or {}) do table.insert(out, 1, { groupID = g[1], displayName = g[2], orderIndex = at, icon = 6000 + at }) end return out end,
 	GetTreeNodes = function(tree) local out = {}
+		if Game.classes[tree] then for _, g in ipairs(Game.classes[tree]) do for at = 3, #g do out[#out + 1] = g[at][1] end end return out end
 		if tree == 900 then for _, g in ipairs(Game.talents[1]) do for at = 3, #g do out[#out + 1] = g[at][1] end end return out end for _, node in ipairs(Game.legacy[tree]) do out[#out + 1] = node[1] end return out end,
 	GetNodeInfo = function(config, id)
 		local n, group = LegacyNode(id), nil
 		if not n then n, group = ClassNode(config, id) end
-		return { ID = id, groupIDs = group and { 77, group[1] } or {}, posX = n[3], posY = n[4], isVisible = n[7] ~= false, ranksPurchased = n[5], maxRanks = n[6], entryIDs = { id + 1000 }, activeEntry = n[5] > 0 and { entryID = id + 1000, rank = n[5] } or nil }
+		return { ID = id, groupIDs = group and { 77, group[1] } or {}, posX = n[3], posY = n[4], isVisible = n[7] ~= false, ranksPurchased = n[5], maxRanks = n[6], visibleEdges = n[8] and { { targetNode = n[8], visualStyle = 1 }, { targetNode = 1, visualStyle = 0 } } or {}, entryIDs = { id + 1000 }, activeEntry = n[5] > 0 and { entryID = id + 1000, rank = n[5] } or nil }
 	end,
 	GetEntryInfo = function(_, entry) return { definitionID = entry + 1000 } end,
 	GetDefinitionInfo = function(definition) return { spellID = definition - 2000 + 500000 } end,
@@ -391,6 +395,10 @@ function GetAchievementInfo(at, index)
 	return a[1], a[2], 10, a[3], 1, 2, 26, "Do " .. a[2] .. ".", 0, 8000 + a[1], "", false, a[4], a[3] and not a[4] and "Hidden Alt" or ""
 end
 Game.steps = {}
+C_ClassTalents = {
+	GetTraitTreeForSpec = function(spec) return Game.classes[spec] and spec or nil end,
+	InitializeViewLoadout = function(spec) Game.views = (Game.views or 0) + 1; Game.viewed = Game.classes[spec] end,
+}
 function GetNumSpecGroups() return Game.talents and #Game.talents or 1 end
 C_SpecializationInfo = { GetActiveSpecGroup = function() return Game.set end, GetCombatConfigIDForSpecGroup = function(set) return Game.talents and Game.talents[set] and set or nil end }
 for standing, label in ipairs({ "Hated", "Hostile", "Unfriendly", "Neutral", "Friendly", "Honored", "Revered", "Exalted" }) do _G["FACTION_STANDING_LABEL" .. standing] = label end

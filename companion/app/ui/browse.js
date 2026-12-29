@@ -166,9 +166,9 @@ function openable(key, props, content, below) {
   const open = opened.has(key);
   return h("div", { class: "holds" }, h("div", { ...props, class: `${props.class} can`, onclick: e => { if (!e.target.closest("button, a")) turn(key)(); } }, content, opens(key, open)), open && below());
 }
-const DEEDS = { done: ["Done", "ok small"], active: ["In the quest log", "gold small"], missing: ["Missing", "faint small"] };
+const DEEDS = { done: ["Done", "ok small"], active: ["In the quest log", "gold small"], missing: ["Missing", "faint small"], skipped: ["Skipped", "faint small"] };
 /** What is left comes first where the order means nothing. */
-const inOrder = (group, parts) => ["dungeon", "boss"].includes(group) ? ["active", "missing", "done"].flatMap(s => parts.filter(p => p.state === s)) : parts;
+const inOrder = (group, parts) => ["dungeon", "boss"].includes(group) ? ["active", "missing", "done", "skipped"].flatMap(s => parts.filter(p => p.state === s)) : parts;
 const deed = (state, name, right) => h("div", { class: `deed ${state}` }, state === "done" ? svg("check", true) : h("i"), h("span", { class: "grow" }, name), right);
 const unnamed = (p, shown) => p.group === "boss" && p.steps > shown && deed("missing", `${p.steps - shown} more ${p.steps - shown === 1 ? "boss" : "bosses"}. The game shows the names once you are saved to the raid.`);
 const deeds = p => h("div", { class: "deeds" }, inOrder(p.group, p.parts).map(d => deed(d.state, d.name, h("span", { class: DEEDS[d.state][1] }, DEEDS[d.state][0]))), unnamed(p, p.parts.length));
@@ -180,14 +180,14 @@ function deedsOfAll(r) {
     for (const d of w.p.parts) {
       // Steps of one quest line often share a name.
       const key = `${d.name}\n${count[d.name] = (count[d.name] || 0) + 1}`;
-      const one = all.get(key) || { name: d.name, done: [], active: [], missing: [] };
+      const one = all.get(key) || { name: d.name, done: [], active: [], missing: [], skipped: [] };
       one[d.state].push(w);
       all.set(key, one);
     }
   }
-  const parts = [...all.values()].map(d => ({ ...d, state: d.missing.length ? "missing" : d.active.length ? "active" : "done" }));
+  const parts = [...all.values()].map(d => ({ ...d, state: d.missing.length ? "missing" : d.active.length ? "active" : d.done.length ? "done" : "skipped" }));
   return h("div", { class: "deeds" }, inOrder(r.group, parts).map(d => deed(d.state, d.name,
-    d.state === "done" ? h("span", { class: "ok small" }, "Done") : h("div", { class: "chips" }, h("span", { class: "faint small" }, DEEDS[d.state][0]), chips(d[d.state], w => chip(w), 3)))), unnamed(r, parts.length));
+    ["done", "skipped"].includes(d.state) ? h("span", { class: DEEDS[d.state][1] }, DEEDS[d.state][0]) : h("div", { class: "chips" }, h("span", { class: "faint small" }, DEEDS[d.state][0]), chips(d[d.state], w => chip(w), 3)))), unnamed(r, parts.length));
 }
 /** What nobody began takes one line, except for keys, which tell what to do. */
 function progressGroup([title, rows, group], begun, draw, place) {
@@ -207,7 +207,6 @@ function progress(src, c) {
     h("div", { class: "grow" }, h("b", {}, p.name), h("div", { class: "faint small" }, [p.key, thisWeek(p), p.state !== "ready" && p.note, p.bank && "In the bank", isKey(p) && p.one && "One in the group is enough"].filter(Boolean).join(". "))),
     h("span", { style: { flex: "none" }, class: p.state === "ready" ? "ok small" : p.state === "missing" ? "error small" : "dim small" }, progressText(p))], p.parts?.length > 0 && (() => deeds(p))), ident(src, c)));
 }
-const MOST_COLUMNS = 6;
 /** Every talent in its place, in the rows and columns of the game. */
 function talentTree(t) {
   const xs = [...new Set(t.talents.map(one => one.x))].sort((a, b) => a - b), ys = [...new Set(t.talents.map(one => one.y))].sort((a, b) => a - b), fits = xs.length <= MOST_COLUMNS;
@@ -219,12 +218,33 @@ function talentTree(t) {
     })));
 }
 const widest = trees => ({ "--widest": Math.min(MOST_COLUMNS, Math.max(...trees.map(t => new Set(t.talents.map(one => one.x)).size))) });
-/** The set in use is open. A second one opens with a click. */
+/** One class tree as in the game: icons in their places, the points in each, and arrows to what they lead to. */
+const PITCH = [58, 60], HALF = 20;
+function classTree(t, rows) {
+  const at = id => t.places.get(id)?.map((n, i) => (n + .5) * PITCH[i]), byId = new Map(t.talents.map(one => [one.id, one])), needs = new Map(), taken = new Set([...t.places.values()].map(String));
+  const arrows = (t.links || []).filter(([a, b]) => byId.has(a) && byId.has(b)).map(([a, b]) => {
+    needs.set(b, byId.get(a).name);
+    const [x1, y1] = at(a), [x2, y2] = at(b), side = Math.sign(x2 - x1), corner = !taken.has(String([t.places.get(b)[0], t.places.get(a)[1]]));
+    const [line, tip] = x1 === x2 ? [`M${x1} ${y1 + HALF}V${y2 - HALF - 5}`, "down"] : y1 === y2 ? [`M${x1 + side * HALF} ${y1}H${x2 - side * (HALF + 5)}`, "side"]
+      : corner ? [`M${x1 + side * HALF} ${y1}H${x2}V${y2 - HALF - 5}`, "down"] : [`M${x1} ${y1 + HALF}V${y2}H${x2 - side * (HALF + 5)}`, "side"];
+    const head = tip === "down" ? `M${x2 - 5} ${y2 - HALF - 6}h10l-5 6z` : `M${x2 - side * (HALF + 6)} ${y2 - 5}v10l${side * 6} -5z`;
+    return `<g${byId.get(b).rank ? ' class="on"' : ""}><path d="${line}"/><path class="tip" d="${head}"/></g>`;
+  });
+  const size = [t.columns * PITCH[0], rows * PITCH[1]], lines = h("div", { class: "arrows" });
+  lines.innerHTML = `<svg width="${size[0]}" height="${size[1]}" aria-hidden="true">${arrows.join("")}</svg>`;
+  return h("section", { class: "class-tree" }, t.icon && h("div", { class: "backdrop", "aria-hidden": "true" }, image(gameIcon(t.icon))), h("div", { class: "row nowrap" }, t.icon && h("div", { class: "tile mini" }, image(gameIcon(t.icon))), h("b", { class: "grow cut" }, t.name), h("b", { class: t.spent ? "gold" : "faint" }, t.spent)),
+    h("div", { class: "places", style: { width: `${size[0]}px`, height: `${size[1]}px` } }, lines, t.talents.map(one => {
+      const [x, y] = at(one.id), el = h("div", { class: `place ${one.rank >= one.max ? "full" : one.rank ? "some" : "off"}`, tabindex: "0", style: { left: `${x - HALF}px`, top: `${y - HALF}px` }, "aria-label": `${one.name}, ${one.rank} of ${one.max}` },
+        h("div", { class: "tile" }, one.icon && image(gameIcon(one.icon))), one.rank > 0 && h("span", { class: "n" }, `${one.rank}/${one.max}`));
+      return explain(el, one.name, `${one.rank} of ${plural(one.max, "point")}${needs.has(one.id) ? `. Needs ${needs.get(one.id)}` : ""}`, one.about);
+    })));
+}
+/** The set in use comes first. A second one is only there once it's unlocked. */
 function talents(src, c) {
-  const sets = talentSets(c), draw = set => h("div", { class: "trees", style: widest(set.trees) }, set.trees.map(talentTree));
+  const sets = talentSets(c), draw = set => h("div", { class: "class-trees" }, set.trees.map(t => classTree(t, set.rows)));
   if (sets.length < 2) return sets.map(draw);
-  return sets.map(set => set.active ? h("section", { class: "stack" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "In use"), h("span", { class: "gold" }, set.points)), draw(set))
-    : openable(`${ident(src, c)}/talents/${set.set}`, { class: "line" }, [h("div", { class: "grow" }, h("b", {}, "Other set"), h("div", { class: "faint small" }, "Not in use")), h("span", { class: "dim small", style: { flex: "none" } }, set.points)], () => h("div", { style: { "margin-top": "14px" } }, draw(set))));
+  return sets.map(set => h("section", { class: "stack" }, h("div", { class: "row" }, h("h2", {}, set.set === 2 ? "Second set" : "First set"), h("span", { class: set.active ? "ok small grow" : "faint small grow" }, set.active ? "In use" : "Not in use"),
+    h("span", { class: set.active ? "gold" : "dim" }, set.points)), draw(set)));
 }
 function reputation(src, c) {
   const kinds = new Map();

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 /// The version of the sheets this app makes: which tabs and columns they have, and
 /// how they look. `versions check` raises it when any of that changes, and existing
 /// sheets are then laid out again.
-pub const LAYOUT: u32 = 17;
+pub const LAYOUT: u32 = 18;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -227,7 +227,7 @@ fn number(n: i64) -> Cell {
 }
 
 /// The columns with the quests or bosses of a progress row, and what they are called there.
-pub const DEEDS: [(&str, &str); 3] = [("done", "Finished"), ("active", "In the quest log"), ("missing", "Missing")];
+pub const DEEDS: [(&str, &str); 4] = [("done", "Finished"), ("active", "In the quest log"), ("missing", "Missing"), ("skipped", "Skipped")];
 /// Quests have commas in their names.
 pub const BETWEEN: &str = "; ";
 
@@ -516,13 +516,14 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
                     text(deeds(a, "done")),
                     text(deeds(a, "active")),
                     text(deeds(a, "missing")),
+                    text(deeds(a, "skipped")),
                 ]
             })
             .collect();
         tabs.push(Tab {
             id: TAB_IDS[7],
             title: "Progress list",
-            header: vec!["Character", "Kind", "What", "Status", "Done", "Out of", "Done this week", "Week ends", "Next", "Details", "Who needs it", "Icon", DEEDS[0].1, DEEDS[1].1, DEEDS[2].1],
+            header: vec!["Character", "Kind", "What", "Status", "Done", "Out of", "Done this week", "Week ends", "Next", "Details", "Who needs it", "Icon", DEEDS[0].1, DEEDS[1].1, DEEDS[2].1, DEEDS[3].1],
             rows,
         });
     }

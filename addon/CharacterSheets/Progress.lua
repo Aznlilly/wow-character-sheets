@@ -150,9 +150,8 @@ end
 
 -- How many quests of a list are done.
 local function Count(done, steps, lists, list)
-	list.parts = list.parts or {}
+	list.parts, list.skipped = list.parts or {}, list.skipped or {}
 	for _, ids in ipairs(lists or {}) do
-		steps = steps + 1
 		-- Of several versions of one quest, the one that this character has or had.
 		local part
 		for _, id in ipairs(type(ids) == "table" and ids or { ids }) do
@@ -161,7 +160,15 @@ local function Count(done, steps, lists, list)
 				part = Part(id, nil, state)
 			end
 		end
-		list.parts[#list.parts + 1] = part
+		-- What can't be done any more doesn't count.
+		local later = not part.state and ns.BREADCRUMBS[part.id]
+		if later and StateOf(later) then
+			part.state = "skipped"
+			list.skipped[#list.skipped + 1] = part
+		else
+			steps = steps + 1
+			list.parts[#list.parts + 1] = part
+		end
 		done = done + (part.state == "done" and 1 or 0)
 		list.active = list.active or part.state == "active"
 	end
@@ -357,6 +364,10 @@ local function Dungeons(faction, rows)
 		local list = {}
 		local done, steps = Count(0, 0, dungeon.all, list)
 		done, steps = Count(done, steps, dungeon[faction], list)
+		-- Last, because addons before 0.26.0 leave these out when a friend sends them.
+		for _, part in ipairs(list.skipped) do
+			list.parts[#list.parts + 1] = part
+		end
 		if steps > 0 then
 			rows[#rows + 1] = {
 				name = dungeon[1], key = "From level " .. dungeon[2], group = "dungeon", state = State(done, steps, list.active), step = done, steps = steps, parts = list.parts,
