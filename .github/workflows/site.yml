@@ -20,7 +20,8 @@ jobs:
           persist-credentials: false
       # The check is built with the app's code, which uses this for the password store.
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libdbus-1-dev pkg-config
-      - run: cargo run --release --locked --package sheets-core --bin privacy -- history
+      # Without the user name of GitHub's machine, "runner", which is in the names of quests.
+      - run: env -u USER cargo run --release --locked --package sheets-core --bin privacy -- history
         working-directory: companion
   released:
     runs-on: ubuntu-latest
