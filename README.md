@@ -1,6 +1,6 @@
 # Character Sheets
 
-An addon and a Windows app for World of Warcraft: Forever. You and your friends see each other's characters next to your own: gear, bags, bank, mail, professions, recipes, progress, quests, talents, reputation, Legacy talents, experience and gold. Add each other once in the game, choose what each friend gets, and search across everyone to find who has an item or can make it. Friends you never meet online can get a Google Sheet that keeps itself up to date.
+An addon and an app for Windows and Linux, for World of Warcraft: Forever. You and your friends see each other's characters next to your own: gear, bags, bank, mail, professions, recipes, progress, quests, talents, reputation, Legacy talents, experience and gold. Add each other once in the game, choose what each friend gets, and search across everyone to find who has an item or can make it. Friends you never meet online can get a Google Sheet that keeps itself up to date.
 
 **[Website and download](https://wow-character-sheets.pixelhumble.com)** · [What changed](CHANGELOG.md)
 
@@ -12,7 +12,7 @@ An addon and a Windows app for World of Warcraft: Forever. You and your friends 
 
 ## Building
 
-Install [Rust](https://rustup.rs) and run `build.cmd`. The app and the addon end up in `dist`. To connect to Google, the app needs a Google client of your own in `secrets`, see [secrets/README.md](secrets/README.md).
+On Windows, install [Rust](https://rustup.rs) and run `build.cmd`. On Linux, also install [what Tauri needs](https://v2.tauri.app/start/prerequisites/#linux) and `cargo install tauri-cli --locked`, then run `./build.sh`. The app and the addon end up in `dist`. An app built on Linux only runs on systems as new as yours: the one for everybody comes from `.github/workflows/apps.yml`, which tests and builds both versions. To connect to Google, the app needs a Google client of your own in `secrets`, see [secrets/README.md](secrets/README.md).
 
 ## Releasing
 
@@ -20,7 +20,7 @@ Install [Rust](https://rustup.rs) and run `build.cmd`. The app and the addon end
 
 ## Nothing secret or personal
 
-Git checks every commit and push for keys, email addresses, personal folders, real character ids, and the names of characters, friends and accounts found on the computer (`companion/core/src/bin/privacy.rs`). `build.cmd` turns this on. GitHub checks once more before the website goes online, without the names, since it can't know them.
+Git checks every commit and push for keys, email addresses, personal folders, real character ids, and the names of characters, friends and accounts found on the computer (`companion/core/src/bin/privacy.rs`). `build.cmd` and `build.sh` turn this on. GitHub checks once more before the website goes online, without the names, since it can't know them.
 
 Quest and item numbers for the Progress page were looked up in the [Questie database](https://github.com/Questie/QuestieDB).
 

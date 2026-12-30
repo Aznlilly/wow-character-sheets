@@ -13,7 +13,7 @@ People who use the app only press "Sign in with Google". For that, the app needs
 2. Turn on the [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com) and the [Google Picker API](https://console.cloud.google.com/apis/library/picker.googleapis.com) for it. The second is for choosing friends' sheets.
 3. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press Get started. Enter a name and your email, and choose External.
 4. Under [Clients](https://console.cloud.google.com/auth/clients), create one of type "Desktop app" and download its JSON file.
-5. Save that file as `secrets/google-client.json`, then build. Git ignores everything in that folder except its README. To try it without building, put it beside `character-sheets.exe` instead.
+5. Save that file as `secrets/google-client.json`, then build. Git ignores everything in that folder except its README. To try it without building, put it beside `character-sheets.exe` or the AppImage instead.
 6. Under [Audience](https://console.cloud.google.com/auth/audience), add yourself as a test user.
 
 That is enough to use it. In this "Testing" state only listed test users can sign in, and Google signs them out after 7 days.
@@ -30,7 +30,7 @@ The app only asks for `drive.file`, which Google classes as non-sensitive, so it
 
 ## Build
 
-Double-click `build.cmd` in the main folder, or run it in a terminal. It builds the app, packs the addon, and puts both in `dist`:
+Double-click `build.cmd` in the main folder, or run it in a terminal. On Linux, run `./build.sh`, which makes `character-sheets-x86_64.AppImage` instead of the `.exe`. It builds the app, packs the addon, and puts both in `dist`:
 
 - `character-sheets.exe`: the app, with the addon and the Google connection built in.
 - `CharacterSheets`: the addon folder, for installing by hand.

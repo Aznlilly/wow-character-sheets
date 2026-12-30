@@ -54,7 +54,7 @@ let page = { name: "characters" };
 let query = "", tab = "gear";
 const filters = { person: "all", account: "", character: "", where: "", quality: "", profession: "", sort: "name", down: false, shown: 100 };
 let draft = null; // the choices for the sheet being edited, see sharing.js
-let busy = "", startsWithWindows = false;
+let busy = "", startsWithWindows = false, inAppMenu = null;
 
 // ---- helpers. All text goes in as text, never as HTML: names, mail and friends' sheets are written by other people.
 function h(tag, props, ...children) {

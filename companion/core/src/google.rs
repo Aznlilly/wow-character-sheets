@@ -64,7 +64,8 @@ impl Default for Endpoints {
     }
 }
 
-/// Where the long-lived sign-in is kept: Windows Credential Manager.
+/// Where the long-lived sign-in is kept: Windows Credential Manager, or the password
+/// store of the Linux desktop, such as KWallet or GNOME Keyring.
 pub trait TokenStore: Send + Sync {
     fn load(&self) -> Option<String>;
     fn save(&self, token: &str) -> Result<(), String>;
@@ -73,12 +74,23 @@ pub trait TokenStore: Send + Sync {
 
 pub struct SystemStore;
 
+const STORE_NAME: &str = if cfg!(test) { "Character Sheets test" } else { "Character Sheets" };
+
 impl SystemStore {
     fn entry() -> Result<keyring::Entry, String> {
-        keyring::Entry::new("Character Sheets", "google").map_err(|e| e.to_string())
+        keyring::Entry::new(STORE_NAME, "google").map_err(|e| e.to_string())
     }
 }
 
+#[cfg(not(target_os = "linux"))]
+impl SystemStore {
+    /// What the person should know about how the sign-in is kept.
+    pub fn problem() -> Option<&'static str> {
+        None
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 impl TokenStore for SystemStore {
     fn load(&self) -> Option<String> {
         Self::entry().ok()?.get_password().ok()
@@ -93,6 +105,85 @@ impl TokenStore for SystemStore {
             let _ = entry.delete_credential();
         }
     }
+}
+
+/// On Linux the store can be locked, and then every look asks for a password. It can also
+/// be missing. So the app looks once, and remembers the answer while it runs.
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct Kept {
+    token: Option<String>,
+    known: bool,
+    failed: u32,
+    again: Option<Instant>,
+    problem: Option<&'static str>,
+}
+
+#[cfg(target_os = "linux")]
+static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new(Kept { token: None, known: false, failed: 0, again: None, problem: None });
+
+#[cfg(target_os = "linux")]
+impl SystemStore {
+    const LOCKED: &'static str = "Your computer's password store (such as KWallet or GNOME Keyring) didn't open, so the app can't tell whether you're signed in. Unlock it and start the app again, or sign in again.";
+    const NOT_SAVED: &'static str = "Your computer's password store (such as KWallet or GNOME Keyring) didn't take your sign-in. It works until the app closes. After that you have to sign in again.";
+
+    fn kept() -> std::sync::MutexGuard<'static, Kept> {
+        KEPT.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What the person should know about how the sign-in is kept.
+    pub fn problem() -> Option<&'static str> {
+        Self::kept().problem
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl TokenStore for SystemStore {
+    fn load(&self) -> Option<String> {
+        let mut kept = Self::kept();
+        if kept.known || kept.again.is_some_and(|at| Instant::now() < at) {
+            return kept.token.clone();
+        }
+        match Self::entry().map(|entry| entry.get_password()) {
+            Ok(Ok(token)) => *kept = Kept { token: Some(token), known: true, ..Default::default() },
+            Ok(Err(keyring::Error::NoEntry)) => *kept = Kept { known: true, ..Default::default() },
+            _ => {
+                // It may still be starting along with the desktop. After a few tries,
+                // someone doesn't want to unlock it.
+                kept.failed += 1;
+                kept.known = kept.failed >= 3;
+                kept.again = Some(Instant::now() + Duration::from_secs(300));
+                kept.problem = Some(Self::LOCKED);
+            }
+        }
+        kept.token.clone()
+    }
+    fn save(&self, token: &str) -> Result<(), String> {
+        let saved = Self::entry().is_ok_and(|entry| entry.set_password(token).is_ok() && entry.get_password().is_ok_and(|back| back == token));
+        *Self::kept() = Kept { token: Some(token.into()), known: true, problem: (!saved).then_some(Self::NOT_SAVED), ..Default::default() };
+        Ok(())
+    }
+    fn clear(&self) {
+        if let Ok(entry) = Self::entry() {
+            let _ = entry.delete_credential();
+        }
+        *Self::kept() = Kept { known: true, ..Default::default() };
+    }
+}
+
+/// Needs a desktop with a password store: `cargo test -- --ignored password_store`.
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore]
+fn the_password_store_keeps_a_sign_in() {
+    let forget = || *SystemStore::kept() = Kept::default();
+    SystemStore.save("made up").unwrap();
+    assert_eq!(SystemStore::problem(), None);
+    forget();
+    assert_eq!(SystemStore.load().as_deref(), Some("made up"));
+    SystemStore.clear();
+    forget();
+    assert_eq!((SystemStore.load(), SystemStore::problem()), (None, None));
 }
 
 #[derive(Deserialize)]

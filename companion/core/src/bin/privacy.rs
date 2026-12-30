@@ -95,7 +95,7 @@ impl Rules {
         if (folder("secrets/") && path != "secrets/README.md")
             || folder("dist/") || folder("replaced-") || path.contains("/target/")
             || name == "google-client.json" || name.starts_with("client_secret") || name.starts_with(".env")
-            || [".pem", ".key", ".pfx", ".exe"].iter().any(|end| name.ends_with(end))
+            || [".pem", ".key", ".pfx", ".exe", ".AppImage"].iter().any(|end| name.ends_with(end))
         {
             problems.push(format!("{path}: this file isn't for sharing"));
         }
@@ -230,10 +230,13 @@ fn rules(root: &Path) -> Result<Rules> {
         let text = std::fs::read_to_string(root.join("secrets").join(file)).unwrap_or_default();
         text.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect()
     };
-    if let Some(folder) = std::env::var_os("APPDATA") {
-        names_here(&Path::new(&folder).join("app.charactersheets.companion"), &mut names);
+    let folder = |key: &str| std::env::var_os(key).map(PathBuf::from);
+    // Where the app keeps its settings: on Windows, and on Linux.
+    if let Some(folder) = folder("APPDATA").or_else(|| folder("XDG_CONFIG_HOME")).or_else(|| Some(folder("HOME")?.join(".config"))) {
+        names_here(&folder.join("app.charactersheets.companion"), &mut names);
     }
-    for name in ["USERNAME", "COMPUTERNAME"].iter().filter_map(|key| std::env::var(key).ok()) {
+    let computer = std::fs::read_to_string("/etc/hostname").ok().map(|name| name.trim().to_string());
+    for name in ["USERNAME", "COMPUTERNAME", "USER"].iter().filter_map(|key| std::env::var(key).ok()).chain(computer) {
         add_name(&mut names, &name);
     }
     names.extend(list("private-names.txt"));

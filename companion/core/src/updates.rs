@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 pub const REPO: &str = "Aznlilly/wow-character-sheets";
 /// What a new program is started with to see whether it works on this computer.
 pub const SELF_CHECK: &str = "--self-check";
-const LARGEST: u64 = 100 * 1024 * 1024;
+/// The app for this system. Installed apps look for exactly this name, so it stays.
+pub const APP_FILE: &str = if cfg!(target_os = "linux") { "character-sheets-x86_64.AppImage" } else { "character-sheets.exe" };
+/// The one for Linux brings its own browser engine, so it's a lot larger.
+const LARGEST: u64 = if cfg!(target_os = "linux") { 250 } else { 100 } * 1024 * 1024;
 
 pub fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
@@ -24,7 +27,7 @@ pub fn sha256(bytes: &[u8]) -> String {
 
 /// The file the app downloads for a part.
 fn file_of(part: &str) -> &'static str {
-    if part == "app" { "character-sheets.exe" } else { "addon.json" }
+    if part == "app" { APP_FILE } else { "addon.json" }
 }
 
 #[derive(Deserialize)]
@@ -80,7 +83,7 @@ impl Updates {
     /// Nothing when there is no such page.
     fn get(&self, url: &str, most: u64) -> Result<Option<Vec<u8>>, String> {
         let offline = |e: reqwest::Error| format!("Couldn't look for new versions: {}", e.without_url());
-        let http = reqwest::blocking::Client::builder().https_only(self.https).user_agent("character-sheets").timeout(Duration::from_secs(300)).build().map_err(offline)?;
+        let http = reqwest::blocking::Client::builder().https_only(self.https).user_agent("character-sheets").timeout(Duration::from_secs(300 + most / 100_000)).build().map_err(offline)?;
         let answer = http.get(url).send().map_err(offline)?;
         if answer.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
@@ -122,13 +125,32 @@ impl Updates {
     }
 }
 
+/// The file to replace with a new version, asked early because it is renamed then. An
+/// AppImage runs from a temporary folder and is told where its own file is. Nothing when
+/// something else keeps this copy up to date, such as a package or whoever built it.
+pub fn own_program() -> Option<PathBuf> {
+    let running = std::env::current_exe().ok()?;
+    if cfg!(target_os = "linux") {
+        // Both also reach programs that another AppImage started.
+        let folder = fs::canonicalize(std::env::var_os("APPDIR")?).ok()?;
+        return running.starts_with(folder).then(|| std::env::var_os("APPIMAGE").map(PathBuf::from)).flatten().filter(|p| p.is_file());
+    }
+    Some(running)
+}
+
+const NEW: &str = if cfg!(windows) { "new.exe" } else { "new" };
+const OLD: &str = if cfg!(windows) { "old.exe" } else { "old" };
+
 fn beside(program: &Path, ending: &str) -> PathBuf {
     program.with_extension(ending)
 }
 
 /// Whether a program starts here and is the version it should be.
 fn works(program: &Path, version: &str) -> bool {
-    let Ok(mut running) = Command::new(program).arg(SELF_CHECK).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
+    let mut command = Command::new(program);
+    #[cfg(target_os = "linux")]
+    crate::linux::like_the_desktop(&mut command);
+    let Ok(mut running) = command.arg(SELF_CHECK).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
         return false;
     };
     let started = Instant::now();
@@ -145,7 +167,7 @@ fn works(program: &Path, version: &str) -> bool {
 /// here. Windows lets a running program be renamed, but not overwritten. The new one
 /// is used from the next start. Whatever goes wrong, the old one stays.
 pub fn replace_program(program: &Path, bytes: &[u8], version: &str) -> Result<(), String> {
-    let (new, old) = (beside(program, "new.exe"), beside(program, "old.exe"));
+    let (new, old) = (beside(program, NEW), beside(program, OLD));
     let explain = |e: std::io::Error| format!("Couldn't replace {}: {e}", program.display());
     let _ = fs::remove_file(&old);
     fs::write(&new, bytes).map_err(explain)?;
@@ -166,6 +188,6 @@ pub fn replace_program(program: &Path, bytes: &[u8], version: &str) -> Result<()
 
 /// Removes the previous version once it no longer runs.
 pub fn tidy(program: &Path) {
-    let _ = fs::remove_file(beside(program, "old.exe"));
-    let _ = fs::remove_file(beside(program, "new.exe"));
+    let _ = fs::remove_file(beside(program, OLD));
+    let _ = fs::remove_file(beside(program, NEW));
 }

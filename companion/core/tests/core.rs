@@ -1396,11 +1396,11 @@ fn finds_the_newest_release_of_each_part() {
     let mut all = Releases::default();
     all.add("addon-v0.9.0", "addon.json", b"nine");
     all.add("addon-v0.10.0", "addon.json", b"ten");
-    all.add("app-v0.9.5", "character-sheets.exe", b"app");
+    all.add("app-v0.9.5", updates::APP_FILE, b"app");
     all.add("app-v0.9.9", "something-else.exe", b"odd");
     all.list.push(serde_json::json!({"tag_name": "sheet-v7", "assets": []}));
     for hidden in ["draft", "prerelease"] {
-        all.add("app-v9.0.0", "character-sheets.exe", b"early");
+        all.add("app-v9.0.0", updates::APP_FILE, b"early");
         all.list.last_mut().unwrap()[hidden] = true.into();
     }
     let updates = all.open();
@@ -1416,7 +1416,7 @@ fn finds_the_newest_release_of_each_part() {
 fn refuses_downloads_that_do_not_match() {
     let refused = |change: &dyn Fn(&mut Releases)| {
         let mut all = Releases::default();
-        all.add("app-v2.0.0", "character-sheets.exe", b"new");
+        all.add("app-v2.0.0", updates::APP_FILE, b"new");
         change(&mut all);
         let updates = all.open();
         match &updates.newest(&[("app", "1.0.0")]).unwrap()[..] {
@@ -1424,7 +1424,7 @@ fn refuses_downloads_that_do_not_match() {
             _ => true,
         }
     };
-    let file = format!("/{REPO}/releases/download/app-v2.0.0/character-sheets.exe");
+    let file = format!("/{REPO}/releases/download/app-v2.0.0/{}", updates::APP_FILE);
     assert!(!refused(&|_| {}));
     for other in ["bad", "longer", ""] {
         assert!(refused(&|all| drop(all.files.insert(file.clone(), other.into()))), "{other}");
@@ -1451,7 +1451,7 @@ fn the_addon_survives_packing_and_odd_names_are_refused() {
 fn a_new_program_takes_the_place_of_the_old_one() {
     let folder = std::env::temp_dir().join(format!("program-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let program = folder.join("character-sheets.exe");
+    let program = folder.join(updates::APP_FILE);
     let version = |text: &str| format!("#!/bin/sh\necho {text}\n").into_bytes();
     std::fs::write(&program, version("1.0.0")).unwrap();
     std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
@@ -2353,4 +2353,120 @@ fn a_dozen_characters_with_every_quest_still_fit() {
     let size: usize = google::requests(&BTreeMap::new(), &tabs(&data, &Share { quests: true, pastquests: true, scope: Scope::All, ..Default::default() }), &[], ',').iter().map(|r| r.to_string().len()).sum();
     assert!(size < 9_000_000, "{size}");
     println!("{size}");
+}
+
+/// Every launcher with made-up folders, in the places they really use.
+#[cfg(target_os = "linux")]
+#[test]
+fn finds_the_game_of_every_launcher() {
+    use std::os::unix::fs::symlink;
+    const USUAL: &str = "drive_c/Program Files (x86)/World of Warcraft/_forever_";
+    let root = std::fs::canonicalize(std::env::temp_dir()).unwrap().join(format!("launchers-{}", std::process::id()));
+    let write = |path: std::path::PathBuf, text: &str| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let play = |game: &std::path::Path| write(game.join("Wow.exe"), "MZ");
+    // Where the game is, and a settings file that leads to it, if it needs one.
+    let cases: &[(&str, &str, &str, &str)] = &[
+        ("Lutris", "Games/battlenet", "", ""),
+        ("Lutris elsewhere", "disk/wow", ".local/share/lutris/games/battlenet-1.yml", "game:\n  arch: win64\n  prefix: HOME/disk/wow\n"),
+        ("Lutris, older", "disk/wow", ".config/lutris/games/battlenet-1.yml", "game:\n  prefix: 'HOME/disk/wow'\n"),
+        ("Lutris, Flatpak", "disk/wow", ".var/app/net.lutris.Lutris/config/lutris/games/b.yml", "game:\n  prefix: ~/disk/wow\n"),
+        ("Steam", ".local/share/Steam/steamapps/compatdata/123/pfx", "", ""),
+        ("Steam, Flatpak", ".var/app/com.valvesoftware.Steam/.local/share/Steam/steamapps/compatdata/123/pfx", "", ""),
+        ("Steam library", "card/steamapps/compatdata/123/pfx", ".steam/steam/steamapps/libraryfolders.vdf", "\"libraryfolders\" { \"1\" { \"path\"\t\t\"HOME/card\" } }"),
+        ("Bottles", ".local/share/bottles/bottles/WoW", "", ""),
+        ("Bottles, Flatpak", ".var/app/com.usebottles.bottles/data/bottles/bottles/WoW", "", ""),
+        ("Bottles elsewhere", "disk/bottles/WoW", ".var/app/com.usebottles.bottles/data/bottles/data.yml", "a: 1\ncustom_bottles_path: HOME/disk/bottles\n"),
+        ("Faugus", "Faugus/battlenet/pfx", "", ""),
+        ("Faugus elsewhere", "disk/wow", ".local/share/faugus-launcher/games.json", "[{\"title\": \"WoW\", \"prefix\": \"HOME/disk/wow\", \"path\": \"x\"}]"),
+        ("Faugus, Flatpak", "disk/wow", ".var/app/io.github.Faugus.faugus-launcher/data/faugus-launcher/games.json", "[{\"prefix\":\"HOME/disk/wow\"}]"),
+        ("Heroic", "Games/Heroic/Prefixes/default/WoW/pfx", "", ""),
+        ("Heroic elsewhere", "disk/wow", ".config/heroic/GamesConfig/a.json", "{\"a\": {\"winePrefix\": \"HOME/disk/wow\"}}"),
+        ("umu", "Games/umu/umu-default", "", ""),
+        ("Wine", ".wine", "", ""),
+    ];
+    for (name, prefix, settings, content) in cases {
+        let home = root.join(name);
+        let game = home.join(prefix).join(USUAL);
+        play(&game);
+        if !settings.is_empty() {
+            write(home.join(settings), &content.replace("HOME", home.to_str().unwrap()));
+        }
+        assert_eq!(locate::find_game_from(&home, None), Some(game), "{name}");
+    }
+
+    // Moved to another drive, with other capitals than the registry has.
+    let home = root.join("moved");
+    let game = home.join("big disk/Spiele/world of warcraft/_forever_");
+    play(&game);
+    let prefix = home.join(".wine");
+    std::fs::create_dir_all(prefix.join("drive_c")).unwrap();
+    std::fs::create_dir_all(prefix.join("dosdevices")).unwrap();
+    symlink(home.join("big disk"), prefix.join("dosdevices/e:")).unwrap();
+    write(prefix.join("system.reg"), r#"WINE REGISTRY Version 2
+[Software\\Wow6432Node\\Blizzard Entertainment\\Battle.net] 1
+"InstallPath"="C:\\nothing"
+
+[Software\\Wow6432Node\\Blizzard Entertainment\\World of Warcraft] 1798601738
+#time=1
+"InstallPath"="E:\\Spiele\\World of Warcraft\\_forever_\\"
+"#);
+    assert_eq!(locate::find_game_from(&home, None), Some(game));
+
+    // Of several, the one played last. One without the program is only a backup.
+    let home = root.join("several");
+    let (old, new) = (home.join("Games/a").join(USUAL), home.join("Games/b").join(USUAL));
+    let saved = |game: &std::path::Path, age: u64| {
+        let file = game.join("WTF/Account/ONE/SavedVariables/CharacterSheets.lua");
+        write(file.clone(), "");
+        std::fs::File::options().write(true).open(file).unwrap().set_modified(std::time::SystemTime::now() - Duration::from_secs(age)).unwrap();
+    };
+    (play(&old), play(&new));
+    assert_eq!(locate::find_game_from(&home, None), Some(old.clone()), "the first, when nobody played");
+    (saved(&old, 5000), saved(&new, 50), saved(&home.join("Games/backup").join(USUAL), 5));
+    assert_eq!(locate::find_game_from(&home, None), Some(new));
+    assert_eq!(locate::find_game_from(&root.join("nobody"), None), None);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn takes_the_spelling_that_is_there() {
+    let game = std::env::temp_dir().join(format!("spelling-{}/_forever_", std::process::id()));
+    std::fs::create_dir_all(game.join("interface/Addons")).unwrap();
+    std::fs::create_dir_all(game.join("wtf/account/ONE/savedvariables")).unwrap();
+    std::fs::write(game.join("wtf/account/ONE/savedvariables/CharacterSheets.lua"), "").unwrap();
+    locate::install_addon(&game, &Addon::built_in()).unwrap();
+    assert!(game.join("interface/Addons/CharacterSheets/Core.lua").exists() && !game.join("Interface").exists());
+    assert_eq!(locate::saved_files(&game).len(), 1);
+    std::fs::remove_dir_all(game.parent().unwrap()).unwrap();
+}
+
+/// A program that goes by the game's name, the way Wine shows it.
+#[cfg(target_os = "linux")]
+#[test]
+fn notices_the_running_game() {
+    use std::os::unix::process::CommandExt;
+    let game = std::env::temp_dir().join(format!("running-{}/_forever_", std::process::id()));
+    std::fs::create_dir_all(&game).unwrap();
+    let program = format!("Sheets{}.exe", std::process::id());
+    assert!(!locate::game_running(&game));
+    std::fs::write(game.join(&program), "").unwrap();
+    assert!(!locate::game_running(&game));
+    let mut wine = std::process::Command::new("sleep").arg0(format!(r"C:\Games\_forever_\{}", program.to_uppercase())).arg("30").spawn().unwrap();
+    let seen = (0..40).any(|_| { std::thread::sleep(Duration::from_millis(25)); locate::game_running(&game) });
+    let _ = (wine.kill(), wine.wait());
+    assert!(seen && !locate::game_running(&game));
+    std::fs::remove_dir_all(game.parent().unwrap()).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn other_programs_do_not_get_the_folders_of_an_appimage() {
+    use sheets_core::linux::without_folder;
+    let inside = "/tmp/.mount_abc";
+    assert_eq!(without_folder("/tmp/.mount_abc/usr/bin:/usr/bin::/bin", inside).as_deref(), Some("/usr/bin:/bin"));
+    assert_eq!(without_folder("/tmp/.mount_abc/usr/lib/gtk-3.0", inside), None);
 }

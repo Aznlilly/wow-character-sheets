@@ -1,5 +1,7 @@
 //! Finds the game, installs the addon and reads its saved files.
 use crate::addon::{is_newer, toc_version, toc_without_version, Addon, TOC};
+#[cfg(target_os = "linux")]
+use crate::linux;
 use crate::model::Data;
 use serde::Serialize;
 use std::collections::BTreeSet;
@@ -27,8 +29,46 @@ pub fn forever_folder(picked: &Path) -> Option<PathBuf> {
     sibling.is_dir().then_some(sibling)
 }
 
+#[cfg(not(target_os = "linux"))]
 pub fn find_game() -> Option<PathBuf> {
     candidates().iter().find_map(|p| forever_folder(p))
+}
+
+#[cfg(target_os = "linux")]
+pub fn find_game() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME")?);
+    find_game_from(&home, std::env::var_os("WINEPREFIX").map(PathBuf::from))
+}
+
+/// The game someone with this home folder plays. People who tried several launchers
+/// have several, so it's the one that was played last. A folder without the program
+/// is only a copy of the settings.
+#[cfg(target_os = "linux")]
+pub fn find_game_from(home: &Path, prefix: Option<PathBuf>) -> Option<PathBuf> {
+    let programs = |game: &Path| fs::read_dir(game).into_iter().flatten().flatten().any(|f| linux::is_program(&f.file_name()));
+    let mut games: Vec<PathBuf> = Vec::new();
+    for game in linux::candidates(home, prefix).iter().filter_map(|p| forever_folder(p)) {
+        // Without the links, which launchers change.
+        let game = fs::canonicalize(&game).unwrap_or(game);
+        if programs(&game) && !games.contains(&game) {
+            games.push(game);
+        }
+    }
+    let played = |game: &PathBuf| {
+        let settings = fs::metadata(child(game, &["WTF", "Config.wtf"])).and_then(|m| m.modified()).ok();
+        saved_files(game).into_iter().filter_map(|f| f.modified).chain(settings).max()
+    };
+    // The first of equals, which `max_by_key` wouldn't give.
+    games.into_iter().rev().max_by_key(played)
+}
+
+/// A folder or file in the game's folder. Linux minds capitals and the game doesn't, so
+/// this takes the spelling that is there.
+fn child(game: &Path, names: &[&str]) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    return names.iter().fold(game.to_path_buf(), |folder, name| linux::spelled(&folder, name));
+    #[cfg(not(target_os = "linux"))]
+    names.iter().fold(game.to_path_buf(), |folder, name| folder.join(name))
 }
 
 #[cfg(windows)]
@@ -58,7 +98,7 @@ fn candidates() -> Vec<PathBuf> {
     found
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 fn candidates() -> Vec<PathBuf> {
     vec![PathBuf::from("/Applications/World of Warcraft")]
 }
@@ -77,7 +117,7 @@ pub enum AddonState {
 }
 
 fn addon_folder(game: &Path) -> PathBuf {
-    game.join("Interface").join("AddOns").join("CharacterSheets")
+    child(game, &["Interface", "AddOns", "CharacterSheets"])
 }
 
 /// The version of the addon in the game's folder.
@@ -181,6 +221,7 @@ pub fn install_addon(game: &Path, addon: &Addon) -> Result<(), String> {
         changed.iter().for_each(|name| drop(fs::remove_file(new(name))));
     }
     written.map_err(|e| match e.kind() {
+        std::io::ErrorKind::PermissionDenied if cfg!(target_os = "linux") => format!("The app isn't allowed to write to {}. The folder may belong to another user, or be on a drive that is read-only.", folder.display()),
         std::io::ErrorKind::PermissionDenied => format!("Windows doesn't let the app write to {}. Close the game and try again. If that doesn't help, start this app once with \"Run as administrator\".", folder.display()),
         std::io::ErrorKind::StorageFull => "There is no room left on the game's drive for the addon.".into(),
         _ => format!("Couldn't copy the addon to {}: {e}", folder.display()),
@@ -235,8 +276,16 @@ pub fn game_running(game: &Path) -> bool {
     !list.status.success() || programs.any(|name| running.contains(&format!("\"{name}\"")))
 }
 
+/// A file called "running" stands for the game where there is none.
+#[cfg(target_os = "linux")]
+pub fn game_running(game: &Path) -> bool {
+    let files = fs::read_dir(game).into_iter().flatten().flatten().map(|f| f.file_name());
+    let programs: Vec<String> = files.filter(|name| linux::is_program(name)).map(|name| name.to_string_lossy().to_lowercase()).collect();
+    game.join("running").exists() || (!programs.is_empty() && linux::running(&programs))
+}
+
 /// For trying the app out where there is no game.
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn game_running(game: &Path) -> bool {
     game.join("running").exists()
 }
@@ -288,13 +337,13 @@ pub struct SavedFile {
 /// The saved file of every WoW account on this computer. Comparing two results
 /// tells whether the game has written new data in between.
 pub fn saved_files(game: &Path) -> Vec<SavedFile> {
-    let Ok(accounts) = fs::read_dir(game.join("WTF").join("Account")) else {
+    let Ok(accounts) = fs::read_dir(child(game, &["WTF", "Account"])) else {
         return Vec::new();
     };
     let mut files: Vec<SavedFile> = accounts
         .flatten()
         .filter_map(|folder| {
-            let path = folder.path().join("SavedVariables").join(SAVED_FILE);
+            let path = child(&folder.path(), &["SavedVariables", SAVED_FILE]);
             let meta = fs::metadata(&path).ok().filter(|m| m.is_file())?;
             Some(SavedFile {
                 account: folder.file_name().to_string_lossy().into_owned(),

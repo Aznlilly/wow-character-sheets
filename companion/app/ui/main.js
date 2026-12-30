@@ -88,6 +88,7 @@ function settingsPage() {
     damaged: `Some of its files are missing. ${state.updates.waiting ? "They come back by themselves once the game is closed." : "Repairing puts them back."}`,
     newer: `Version ${old} is installed. This app comes with an older one, ${v.addon}, so it leaves yours alone.`,
   }[state.addon] || (!state.game ? "Goes in by itself once the game is found." : state.addonRemoved ? "It was taken out of the game, so the app leaves it out. Install puts it back." : "Not installed yet.");
+  const byItself = state.updatesItself === false ? "New versions of the addon come from this project's page on GitHub by themselves. This copy of the app is kept up to date by whatever installed it." : "New versions of the app and the addon come from this project's page on GitHub by themselves.";
   const install = { outdated: old === v.addon ? "Reinstall" : "Update", damaged: "Repair" }[state.addon] || "Install";
   return h("div", { class: "page" }, heading("Settings"),
     state.dataError && h("div", { class: "note error" }, svg("warn"), state.dataError),
@@ -99,17 +100,20 @@ function settingsPage() {
     state.accounts.length > 0 && section(manyAccounts() ? "WoW accounts" : "WoW account", state.accounts.map(accountRow),
       manyAccounts() && h("p", { class: "faint small", style: { "padding-top": "12px", "border-top": "1px solid var(--line)" } }, "Names are for you, unless you choose to show them in a sheet or to a friend. An account you turn off disappears from the app and from your sheets.")),
     section("Google", fact("sheet", state.signedIn ? "Signed in" : "Not signed in", state.signedIn ? "The app can only see sheets it made, or that you picked." : state.googleReady ? "Needed for sheets, and for opening friends' sheets." : NO_GOOGLE,
-      state.signedIn ? button("Sign out", () => act("out", () => invoke("sign_out"), "Signed out."), { disabled: busy }) : state.googleReady && signInButton())),
+      state.signedIn ? button("Sign out", () => act("out", () => invoke("sign_out"), "Signed out."), { disabled: busy }) : state.googleReady && signInButton()),
+      state.signInProblem && h("p", { class: "error small" }, state.signInProblem)),
     section("This app",
       fact("characters", `Version ${v.app}`, `Comes with addon ${v.addon} and makes sheet version ${v.sheet}.` + (state.updates.app ? ` Version ${state.updates.app} starts next time.` : state.updates.checkedAt ? ` Checked for new versions ${ago(state.updates.checkedAt)}.` : ""),
         state.updates.app ? button("Restart", restart, { kind: "main", disabled: busy }) : button(busy === "look" ? "Checking…" : "Check now", lookForUpdates, { disabled: busy })),
       state.updates.problem && h("p", { class: "error small" }, state.updates.problem),
-      h("div", { class: "option fixed" }, h("div", {}, h("h3", {}, "Check for updates"), h("p", {}, state.updateHours ? "New versions of the app and the addon come from this project's page on GitHub by themselves. The addon goes in while you play when a /reload is enough. Otherwise it waits until WoW is closed." : "Nothing is updated until you press Check now.")),
+      h("div", { class: "option fixed" }, h("div", {}, h("h3", {}, "Check for updates"), h("p", {}, state.updateHours ? `${byItself} The addon goes in while you play when a /reload is enough. Otherwise it waits until WoW is closed.` : "Nothing is updated until you press Check now.")),
         h("select", { id: "update-hours", "aria-label": "How often to check for updates", onchange: e => act("updates", () => invoke("set_update_hours", { hours: Number(e.target.value) })) },
           UPDATES.map(([hours, text]) => h("option", { value: hours, selected: state.updateHours === hours }, text)))),
-      option("autostart", null, "Start with Windows", "Opens quietly next to the clock, so your sheets stay up to date.", startsWithWindows, change(async on => { await invoke("set_autostart", { on }); startsWithWindows = on; })),
-      option("tray", null, "Keep running when the window is closed", "Click the icon next to the clock to come back. Right-click it to quit.", !state.quitOnClose, change(async on => { await invoke("set_quit_on_close", { on: !on }); state.quitOnClose = !on; }))));
+      option("autostart", null, onLinux() ? "Start with the computer" : "Start with Windows", `Opens quietly ${onLinux() ? "in the system tray" : "next to the clock"}, so your sheets stay up to date.`, startsWithWindows, change(async on => { await invoke("set_autostart", { on }); startsWithWindows = on; })),
+      typeof inAppMenu === "boolean" && option("app-menu", null, "Show in the app menu", "Adds Character Sheets to your desktop's list of apps.", inAppMenu, change(async on => { await invoke("set_app_menu", { on }); inAppMenu = on; })),
+      option("tray", null, "Keep running when the window is closed", onLinux() ? "Click the icon in the system tray to come back or to quit. Without a tray, the window is minimized instead." : "Click the icon next to the clock to come back. Right-click it to quit.", !state.quitOnClose, change(async on => { await invoke("set_quit_on_close", { on: !on }); state.quitOnClose = !on; }))));
 }
+function onLinux() { return state.system === "linux"; }
 function accountRow(a) {
   const save = change => act("account", () => invoke("save_account", { id: a.id, name: a.name, used: a.used, ...change }));
   const mine = state.data.characters.filter(c => c.account === a.id);
@@ -194,6 +198,7 @@ document.addEventListener("keydown", e => {
 (async () => {
   await window.__TAURI__.event.listen("changed", changed);
   startsWithWindows = await invoke("autostart").catch(() => false);
+  inAppMenu = await invoke("app_menu").catch(() => null);
   await load();
   if (!ready() && !state.friends.length) page = { name: "welcome" };
   render();

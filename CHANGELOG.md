@@ -6,6 +6,7 @@ The app, the addon and the sheets each have their own version. Write what change
 
 ### App
 
+- New: a Linux version, as an AppImage: one file that runs without installing anything. It finds the game in Lutris, Steam, Bottles, Faugus, Heroic, umu and plain Wine, keeps your Google sign-in in your desktop's password store, and updates itself like the Windows app.
 
 ### Addon
 

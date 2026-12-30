@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod desktop;
 mod state;
 
 use sheets_core::google::SignIn;
@@ -14,11 +15,11 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_opener::OpenerExt;
 
 type Reply<T> = Result<T, String>;
 
-#[tauri::command]
+/// Off the main thread, because the password store on Linux may ask for a password first.
+#[tauri::command(async)]
 fn view(app: State<App>) -> View {
     app.view()
 }
@@ -69,6 +70,8 @@ fn start_new_version(handle: &AppHandle, hidden: bool) -> Reply<()> {
     // Lets a sheet that is being updated finish first.
     let busy = app.google();
     let mut next = std::process::Command::new(program);
+    #[cfg(target_os = "linux")]
+    sheets_core::linux::like_the_desktop(&mut next);
     next.arg(AFTER_UPDATE).args(hidden.then_some("--hidden"));
     next.spawn().map_err(|e| format!("Couldn't start the new version: {e}"))?;
     drop(busy);
@@ -80,7 +83,7 @@ fn start_new_version(handle: &AppHandle, hidden: bool) -> Reply<()> {
 fn sign_in(handle: AppHandle, app: State<App>) -> Reply<()> {
     let client = app.client().ok_or(state::NO_CLIENT)?;
     let sign_in = SignIn::start(&Default::default(), &client)?;
-    handle.opener().open_url(&sign_in.url, None::<&str>).map_err(|e| format!("Couldn't open your browser: {e}"))?;
+    desktop::open_url(&handle, &sign_in.url).map_err(|e| format!("Couldn't open your browser: {e}"))?;
     app.gave_up.store(false, Ordering::Relaxed);
     let grant = sign_in.wait(&app.gave_up)?;
     app.google().complete(&client, &grant)?;
@@ -99,13 +102,13 @@ fn give_up(app: State<App>) {
 fn open_link(handle: AppHandle, link: String) -> Reply<()> {
     // Only ever Google's own address, whatever was pasted.
     let sheet = sheets_core::friends::id_from_link(&link).ok_or("That isn't a link to a Google Sheet.")?;
-    handle.opener().open_url(format!("https://docs.google.com/spreadsheets/d/{sheet}/edit"), None::<&str>).map_err(|e| e.to_string())
+    desktop::open_url(&handle, &format!("https://docs.google.com/spreadsheets/d/{sheet}/edit"))
 }
 
 /// Shows a quest on Wowhead. Only its number comes from the page, so it can't lead anywhere else.
 #[tauri::command]
 fn open_quest(handle: AppHandle, id: u32) -> Reply<()> {
-    handle.opener().open_url(sheets_core::quests::link(id.into()), None::<&str>).map_err(|e| e.to_string())
+    desktop::open_url(&handle, &sheets_core::quests::link(id.into()))
 }
 
 /// Opens Google's file window. `link` narrows it to one sheet.
@@ -117,7 +120,7 @@ fn add_friend(handle: AppHandle, app: State<App>, link: String, name: String, in
         link => Some(sheets_core::friends::id_from_link(link).ok_or("That isn't a link to a Google Sheet.")?),
     };
     let sign_in = SignIn::start_pick(&Default::default(), &client, only.as_deref())?;
-    handle.opener().open_url(&sign_in.url, None::<&str>).map_err(|e| format!("Couldn't open your browser: {e}"))?;
+    desktop::open_url(&handle, &sign_in.url).map_err(|e| format!("Couldn't open your browser: {e}"))?;
     app.gave_up.store(false, Ordering::Relaxed);
     let grant = sign_in.wait(&app.gave_up)?;
     let result = app.add_friends(&client, &grant, name.trim(), in_game.as_deref());
@@ -179,7 +182,7 @@ fn figure(app: State<App>, picture: String) -> Option<String> {
 fn open_sheet(handle: AppHandle, app: State<App>, id: String) -> Reply<()> {
     let sheet = app.sheet_id(&id).ok_or("This sheet hasn't been published yet.")?;
     let url = format!("https://docs.google.com/spreadsheets/d/{sheet}/edit");
-    handle.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+    desktop::open_url(&handle, &url)
 }
 
 #[tauri::command]
@@ -191,6 +194,17 @@ fn autostart(handle: AppHandle) -> bool {
 fn set_autostart(handle: AppHandle, on: bool) -> Reply<()> {
     let launch = handle.autolaunch();
     if on { launch.enable() } else { launch.disable() }.map_err(|e| e.to_string())
+}
+
+/// Whether the app is in the system's list of apps. Nothing where that isn't up to the app.
+#[tauri::command]
+fn app_menu(app: State<App>) -> Option<bool> {
+    desktop::in_app_menu(&app.program()?)
+}
+
+#[tauri::command]
+fn set_app_menu(app: State<App>, on: bool) -> Reply<()> {
+    desktop::set_app_menu(&app.program().ok_or("The app couldn't find its own file.")?, on)
 }
 
 #[tauri::command]
@@ -211,6 +225,11 @@ fn show(handle: &AppHandle) {
     }
 }
 
+/// Out of the way but still running.
+fn put_away(window: &tauri::WebviewWindow) {
+    let _ = if desktop::has_tray() { window.hide() } else { window.minimize() };
+}
+
 fn main() {
     let context = tauri::generate_context!();
     if std::env::args().any(|a| a == SELF_CHECK) {
@@ -220,6 +239,7 @@ fn main() {
     if std::env::args().any(|a| a == AFTER_UPDATE) {
         std::thread::sleep(Duration::from_secs(3));
     }
+    desktop::prepare();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|handle, _, _| show(handle)))
         .plugin(tauri_plugin_autostart::init(Default::default(), Some(vec!["--hidden"])))
@@ -251,9 +271,10 @@ fn main() {
 
             if std::env::args().any(|a| a == "--hidden") {
                 if let Some(window) = app.get_webview_window("main") {
-                    window.hide()?;
+                    put_away(&window);
                 }
             }
+            desktop::keep_current(app.handle());
 
             // Waits a little first, so the characters have been read.
             let handle = app.handle().clone();
@@ -275,7 +296,7 @@ fn main() {
                     if app.update() {
                         let _ = handle.emit("changed", ());
                     }
-                    let hidden = handle.get_webview_window("main").is_some_and(|w| !w.is_visible().unwrap_or(true));
+                    let hidden = handle.get_webview_window("main").is_some_and(|w| !w.is_visible().unwrap_or(true) || (w.is_minimized().unwrap_or(false) && !desktop::has_tray()));
                     if hidden && app.may_restart() {
                         let _ = start_new_version(&handle, true);
                     }
@@ -310,13 +331,15 @@ fn main() {
                 } else {
                     // Stays in the tray, so sheets keep up to date.
                     api.prevent_close();
-                    let _ = window.hide();
+                    if let Some(window) = window.get_webview_window(window.label()) {
+                        put_away(&window);
+                    }
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
             view, choose_game, save_account, install_addon, look_for_updates, set_update_hours, restart, sign_in, sign_out, save_share, remove_share, publish, preview, figure,
-            open_sheet, open_link, open_quest, give_up, add_friend, refresh_friends, rename_friend, remove_friend, set_friend_minutes, autostart, set_autostart, set_quit_on_close, set_hide_in_game
+            open_sheet, open_link, open_quest, give_up, add_friend, refresh_friends, rename_friend, remove_friend, set_friend_minutes, autostart, set_autostart, app_menu, set_app_menu, set_quit_on_close, set_hide_in_game
         ])
         .run(context)
         .expect("the app could not start");

@@ -1,0 +1,117 @@
+# Tests and builds the app for Windows and Linux, from the same commit. Nothing is
+# published from here: the two files wait at the run's page for a few days, where anyone
+# can download them.
+#
+# Pull requests don't start this. The Google client is in the environment "builds", which
+# only the project's own branches can use, and it is written down only for the step that
+# builds it into the app.
+name: Apps
+on:
+  workflow_dispatch:
+  push:
+    branches: [linux-app]
+permissions:
+  contents: read
+concurrency:
+  group: apps-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    environment: builds
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: cargo test --release --locked --workspace
+        working-directory: companion
+      - name: Build with the Google client
+        env:
+          GOOGLE_CLIENT: ${{ secrets.GOOGLE_CLIENT }}
+        run: |
+          if (-not $env:GOOGLE_CLIENT) { throw 'The Google client is missing.' }
+          $file = "$pwd/secrets/google-client.json"
+          [IO.File]::WriteAllText($file, $env:GOOGLE_CLIENT)
+          $env:GOOGLE_CLIENT = $null
+          try { cargo build --release --locked --manifest-path companion/Cargo.toml --package character-sheets } finally { Remove-Item $file }
+          if ($LASTEXITCODE -ne 0) { throw "The app didn't build." }
+      - name: It starts, and needs no second file
+        run: |
+          $version = (Get-Content companion/app/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $shown = (& companion/target/release/character-sheets.exe --self-check | Out-String).Trim()
+          if ($shown -ne $version) { throw "It says '$shown' instead of $version" }
+          if (Test-Path companion/target/release/WebView2Loader.dll) { throw 'It needs WebView2Loader.dll beside it.' }
+          Get-FileHash companion/target/release/character-sheets.exe
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: windows
+          path: companion/target/release/character-sheets.exe
+          if-no-files-found: error
+          retention-days: 3
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: builds
+    # An app only runs on systems as new as the one that built it, so this one is old.
+    container: ubuntu:22.04
+    defaults:
+      run:
+        shell: bash
+    env:
+      APPIMAGE_EXTRACT_AND_RUN: 1
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: What the build needs
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential ca-certificates curl file git libayatana-appindicator3-dev libdbus-1-dev libgtk-3-dev librsvg2-dev libssl-dev libwebkit2gtk-4.1-dev patchelf pkg-config xdg-utils
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: cargo test --release --locked --workspace
+        working-directory: companion
+      - run: cargo install tauri-cli --locked --version 2.13.1
+      # Tauri would download these unchecked. When one has a new version on purpose, its
+      # checksum changes here too.
+      - name: Packaging tools with known contents
+        run: |
+          tools="$HOME/.cache/tauri"
+          mkdir -p "$tools/linuxdeploy-07333c6-x86_64" "$tools/linuxdeploy-plugin-appimage-x86_64"
+          cd "$tools"
+          get() { curl --proto '=https' --tlsv1.2 -fsSL -o "$1" "https://github.com/$2"; }
+          get AppRun-x86_64 tauri-apps/binary-releases/releases/download/apprun-old/AppRun-x86_64
+          get linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage tauri-apps/binary-releases/releases/download/linuxdeploy-07333c6/linuxdeploy-x86_64.AppImage
+          get linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
+          cat > SHA256SUMS <<'END'
+          f30140a43a0a59e46db21bdefdf749b9e9f2c6946e92afabbacf98b8ae73fb4f  AppRun-x86_64
+          36a2d7e274d12e1050d0e9ecfe11d339ed54720b2bec464c286d53f8b07f5c62  linuxdeploy-07333c6-x86_64/linuxdeploy-07333c6-x86_64.AppImage
+          31e9f25d8f6169cd27cf443facf36232f95a47dd890b007adcda375cacc1b098  linuxdeploy-plugin-appimage-x86_64/linuxdeploy-plugin-appimage.AppImage
+          END
+          sha256sum -c SHA256SUMS
+          find . -type f ! -name SHA256SUMS -exec chmod +x {} +
+      - name: Build with the Google client
+        env:
+          GOOGLE_CLIENT: ${{ secrets.GOOGLE_CLIENT }}
+        run: |
+          test -n "$GOOGLE_CLIENT" || { echo 'The Google client is missing.'; exit 1; }
+          trap 'rm -f "$GITHUB_WORKSPACE/secrets/google-client.json"' EXIT
+          printf %s "$GOOGLE_CLIENT" > secrets/google-client.json
+          unset GOOGLE_CLIENT
+          cd companion/app
+          cargo tauri build --bundles appimage -- --locked
+          cd "$HOME/.cache/tauri" && sha256sum -c SHA256SUMS
+      - name: It starts
+        run: |
+          mv companion/target/release/bundle/appimage/*.AppImage character-sheets-x86_64.AppImage
+          version=$(sed -n 's/^  "version": "\(.*\)",/\1/p' companion/app/tauri.conf.json)
+          test "$(./character-sheets-x86_64.AppImage --self-check)" = "$version"
+          sha256sum character-sheets-x86_64.AppImage
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: linux
+          path: character-sheets-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 3

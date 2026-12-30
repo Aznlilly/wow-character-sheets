@@ -56,7 +56,7 @@ const PARTS: [Part; 3] = [
         places: &[("companion/app/tauri.conf.json", "  \"version\": \"", "\"")],
         sources: &[
             "companion/Cargo.toml", "companion/Cargo.lock", "companion/core/Cargo.toml", "companion/core/build.rs", "companion/core/src",
-            "companion/app/Cargo.toml", "companion/app/build.rs", "companion/app/tauri.conf.json", "companion/app/capabilities",
+            "companion/app/Cargo.toml", "companion/app/build.rs", "companion/app/tauri.conf.json", "companion/app/tauri.linux.conf.json", "companion/app/capabilities",
             "companion/app/icons", "companion/app/src", "companion/app/ui",
         ],
     },

@@ -274,6 +274,12 @@ pub struct View {
     data_error: Option<String>,
     google_ready: bool,
     signed_in: bool,
+    /// Something about how the sign-in is kept on this computer.
+    sign_in_problem: Option<&'static str>,
+    /// "windows", "linux" or "macos", for the words that differ.
+    system: &'static str,
+    /// Whether the app replaces itself with new versions.
+    updates_itself: bool,
     shares: Vec<Share>,
     share_errors: HashMap<String, String>,
     friends: Vec<FriendView>,
@@ -431,7 +437,7 @@ impl App {
         let app = App {
             folder,
             version,
-            program: std::env::current_exe().ok(),
+            program: updates::own_program(),
             addon: Mutex::new(Arc::new(addon)),
             updates: Mutex::default(),
             looking: Mutex::default(),
@@ -492,6 +498,9 @@ impl App {
             data_error: inner.data_error.clone(),
             google_ready,
             signed_in,
+            sign_in_problem: SystemStore::problem(),
+            system: std::env::consts::OS,
+            updates_itself: self.program.is_some(),
             shares: inner.settings.shares.clone(),
             share_errors: inner.share_errors.clone(),
             friends: inner
@@ -684,7 +693,11 @@ impl App {
     fn download_updates(&self, updates: &Updates) -> Result<(), String> {
         let app = self.updates().app.clone().unwrap_or_else(|| self.version.clone());
         let mut result = Ok(());
-        for new in updates.newest(&[("addon", &self.addon().version), ("app", &app)])? {
+        let addon = self.addon().version.clone();
+        let parts = [("addon", addon.as_str()), ("app", app.as_str())];
+        // Without its own file, something else keeps the app up to date.
+        let parts = if self.program.is_some() { &parts[..] } else { &parts[..1] };
+        for new in updates.newest(parts)? {
             let done = if new.part == "addon" { self.take_addon(updates, &new) } else { self.take_app(updates, new) };
             result = result.and(done);
         }
@@ -799,8 +812,9 @@ impl App {
     /// The Google client built into the app. A file beside the program replaces
     /// it, for trying another client without a new build.
     pub fn client(&self) -> Option<OauthClient> {
-        let beside = std::env::current_exe()
-            .ok()
+        let beside = self
+            .program()
+            .or_else(|| std::env::current_exe().ok())
             .and_then(|exe| fs::read_to_string(exe.parent()?.join(CLIENT_FILE)).ok())
             .and_then(|text| OauthClient::from_json(&text).ok());
         beside.or_else(|| OauthClient::from_json(BUILT_IN_CLIENT).ok())
@@ -1355,9 +1369,9 @@ mod tests {
             assert_eq!((installed().as_str(), known(&app).waiting, known(&app).app), ("91.0.0", false, None));
 
             // A broken app in the list doesn't keep a good addon away.
-            std::env::set_var("CHARACTER_SHEETS_UPDATES", github(vec![("app-v2.0.0".into(), "character-sheets.exe", b"broken".to_vec()), package("92.0.0")]));
+            std::env::set_var("CHARACTER_SHEETS_UPDATES", github(vec![("app-v2.0.0".into(), updates::APP_FILE, b"broken".to_vec()), package("92.0.0")]));
             let mut app = start(manual);
-            let program = folder.join("character-sheets.exe");
+            let program = folder.join(updates::APP_FILE);
             fs::write(&program, "the old one").unwrap();
             app.program = Some(program.clone());
             assert!(app.check_now().is_err() && fs::read_to_string(&program).unwrap() == "the old one");
