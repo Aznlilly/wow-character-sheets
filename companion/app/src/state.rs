@@ -289,10 +289,10 @@ pub struct View {
     hide_in_game: bool,
 }
 
-/// While working on the app, updates can come from a test server instead.
+/// While working on the app, and in its tests, updates can come from a test server instead.
 fn update_source() -> Updates {
     match std::env::var("CHARACTER_SHEETS_UPDATES") {
-        Ok(test) if cfg!(debug_assertions) => Updates::at(&test, &test),
+        Ok(test) if cfg!(any(test, debug_assertions)) => Updates::at(&test, &test),
         _ => Updates::default(),
     }
 }
