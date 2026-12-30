@@ -1,5 +1,5 @@
 //! Finds the game, installs the addon and reads its saved files.
-use crate::addon::{is_newer, toc_version, toc_without_version, Addon, TOC};
+use crate::addon::{changed_in, is_newer, toc_version, toc_without_version, Addon, TOC};
 #[cfg(target_os = "linux")]
 use crate::linux;
 use crate::model::Data;
@@ -155,6 +155,8 @@ pub enum Kept {
     Installed,
     /// It went in while the game runs, which loads it on the next /reload.
     NeedsReload,
+    /// Only its number is new, so there is nothing to load.
+    Renumbered,
     /// Goes in once the game is closed.
     Waiting,
 }
@@ -181,9 +183,15 @@ pub fn keep_addon(game: &Path, addon: &Addon, placed: &mut bool) -> Result<Kept,
     if running && needs_close(game, addon) {
         return Ok(Kept::Waiting);
     }
+    let renumbered = only_renumbers(game, addon);
     install_addon(game, addon)?;
     *placed = true;
-    Ok(if running { Kept::NeedsReload } else { Kept::Installed })
+    Ok(if renumbered { Kept::Renumbered } else if running { Kept::NeedsReload } else { Kept::Installed })
+}
+
+/// Whether nothing in the addon changed since the one that is installed.
+pub fn only_renumbers(game: &Path, addon: &Addon) -> bool {
+    addon_state(game, addon) == AddonState::Outdated && addon_version(game).is_some_and(|has| is_newer(&addon.version, &has) && !is_newer(&addon.changed(), &has))
 }
 
 /// Whether a running game can't take this version in with a /reload. That is sure to
@@ -254,7 +262,8 @@ pub enum NextStep {
 /// `saved_by` is the version that wrote the newest saved file, at `saved_at`.
 pub fn next_step(game: &Path, saved_by: Option<&str>, saved_at: Option<SystemTime>) -> Option<NextStep> {
     let toc = addon_folder(game).join(TOC);
-    if !is_newer(&addon_version(game)?, saved_by?) {
+    let core = fs::read_to_string(addon_folder(game).join("Core.lua")).unwrap_or_default();
+    if !is_newer(&changed_in(&core).or_else(|| addon_version(game))?, saved_by?) {
         return None;
     }
     let went_in = fs::metadata(toc).ok()?.modified().ok()?;

@@ -6,10 +6,14 @@ use crate::visual::Canvas;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The version of the sheets this app makes: which tabs and columns they have, and
-/// how they look. `versions check` raises it when any of that changes, and existing
-/// sheets are then laid out again.
-pub const LAYOUT: u32 = 21;
+/// The version of the app, the addon and the sheets. `versions check` sets it.
+pub const VERSION: &str = "0.29.0";
+
+/// Which tabs and columns the sheets of this app have, and how they look. Only apps read
+/// this number: each compares it with its own, so it stays a plain number that goes up.
+/// `versions check` raises it when any of that changes, and existing sheets are then
+/// laid out again.
+pub const LAYOUT: u32 = 22;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]

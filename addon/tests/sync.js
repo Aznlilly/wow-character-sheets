@@ -79,9 +79,9 @@ module.exports = ({ a, b, settle, sent, names, online, mailbox, dropOne }) => {
   B(`local f = NS.db.friends[1]
     check("nothing about versions while they are the same", not NS.FriendStatus(f):find("addon", 1, true))
     Fire("CHAT_MSG_ADDON", "CharacterSheets", "V:0.10.0", "WHISPER", "Mira Vale")
-    NS.version = "0.9.0"
+    NS.changed = "0.9.0"
     check("a newer addon", NS.FriendStatus(f):find("newer than yours (0.10.0)", 1, true))
-    NS.version = "0.11.0"
+    NS.changed = "0.11.0"
     check("an older addon", NS.FriendStatus(f):find("older than yours (0.10.0)", 1, true))
     Fire("CHAT_MSG_ADDON", "CharacterSheets", "V:|cffff0000", "WHISPER", "Mira Vale")
     Fire("CHAT_MSG_ADDON", "CharacterSheets", "Z:9:unknown", "WHISPER", "Mira Vale")

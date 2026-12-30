@@ -1,7 +1,11 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.28.0"
+ns.version = "0.29.0"
+-- The last version that changed the addon. The app and the addon share one version, so a
+-- new one can bring the same addon, and nobody has to hear of that or type /reload.
+-- `versions check` sets it.
+ns.changed = "0.29.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
@@ -74,8 +78,9 @@ local function InitDB()
 	local savedBy = CharacterSheetsDB.addonVersion
 	local db = Upgraded(CharacterSheetsDB)
 	if not ns.keptAside then
-		-- What is saved is still from the version before.
-		ns.justUpdated = savedBy ~= nil and savedBy ~= ns.version
+		-- What is saved is still from the version before, unless only the number is new.
+		local saved, this = ns.VersionNumber(savedBy), ns.VersionNumber(ns.version)
+		ns.justUpdated = savedBy ~= nil and not (saved and this and saved >= ns.VersionNumber(ns.changed) and saved <= this) and savedBy ~= ns.version
 		CharacterSheetsDB = db
 	end
 	db.schema = db.schema or ns.schema

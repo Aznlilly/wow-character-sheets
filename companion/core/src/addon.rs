@@ -56,7 +56,21 @@ pub struct Addon {
     pub files: BTreeMap<String, Vec<u8>>,
 }
 
+/// The last version that changed the addon, from its Core.lua. Everything has one
+/// version, so a new number can come with the same addon. Addons before 0.29.0 don't
+/// say, and each of those was a change.
+pub fn changed_in(core: &str) -> Option<String> {
+    let version = core.lines().find_map(|l| l.strip_prefix("ns.changed = \"")?.split('"').next())?;
+    version_number(version).map(|_| version.to_string())
+}
+
 impl Addon {
+    /// The version to tell people about: the last one with anything new for them.
+    pub fn changed(&self) -> String {
+        let core = self.files.get("Core.lua").map(|bytes| String::from_utf8_lossy(bytes));
+        core.and_then(|core| changed_in(&core)).unwrap_or_else(|| self.version.clone())
+    }
+
     /// Whoever has an older version than this one has to restart the game to get here.
     pub fn restart_before(&self) -> Option<&str> {
         let core = std::str::from_utf8(self.files.get("Core.lua")?).ok()?;

@@ -1,22 +1,23 @@
-//! Keeps the version numbers honest. `build.ps1` runs `check` before a build and
-//! `record` after it.
+//! Keeps the version number honest. `build.ps1`, `build.sh` and `release.sh` run `check`
+//! before a build and `record` after it.
 //!
-//! The app, the addon and the sheets each have their own version. `versions.json`
-//! remembers what each one looked like when it was last built. `check` compares, and
-//! gives every part that changed a new version, so one number never stands for two
-//! different things:
-//! - app and addon: 0.9.0 becomes 0.10.0 when `CHANGELOG.md` lists something "New"
-//!   for it under "Next", and 0.9.1 otherwise;
-//! - sheets: 5 becomes 6, only when the tabs, columns or looks changed.
+//! The app, the addon, the sheets and the website share one version. `versions.json`
+//! remembers what each part looked like when it was last built. When any of them
+//! changed, `check` gives all of them the next version, so one number never stands for
+//! two different things: 0.9.0 becomes 0.10.0 when `CHANGELOG.md` lists something "New"
+//! under "Next", and 0.9.1 otherwise. A version that was already raised by hand is left
+//! as it is.
 //!
-//! A version that was already raised by hand is left as it is. The app comes with
-//! the addon, but a new addon alone doesn't make a new app.
+//! Two more numbers follow by themselves. The addon states the last version that really
+//! changed it, so a release without a new addon asks nobody to /reload. And sheets have
+//! a layout number that only the app reads: it goes up when the tabs, columns or looks
+//! changed.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sheets_core::addon::{toc_without_version, version_number, Addon, TOC};
 use sheets_core::google::update;
 use sheets_core::model::Data;
-use sheets_core::share::{tabs, Scope, Share, LAYOUT};
+use sheets_core::share::{tabs, Scope, Share, LAYOUT, VERSION};
 use sheets_core::visual::canvases;
 use std::collections::BTreeMap;
 use std::fs;
@@ -25,26 +26,51 @@ use std::path::{Path, PathBuf};
 const RECORD: &str = "versions.json";
 const CHANGELOG: &str = "CHANGELOG.md";
 const ADDON: &str = "addon/CharacterSheets";
-const CLOSE: &str = "ns.closeBefore = \"";
 const NEXT: &str = "## Next";
 const DATA: &str = "companion/core/tests/data/CharacterSheets.lua";
 
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
-struct Built {
+struct Record {
     version: String,
+    /// The number that sheets state for the app.
+    layout: u32,
+    parts: BTreeMap<String, Built>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Built {
     content: String,
     /// The addon's files that a /reload doesn't pick up for sure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     at_start: Option<String>,
 }
 
+/// Where a number stands: the file, and the text around it.
+type Place = (&'static str, &'static str, &'static str);
+
+const CORE: &str = "addon/CharacterSheets/Core.lua";
+const SHARE: &str = "companion/core/src/share.rs";
+/// The version, wherever it's stated.
+const VERSIONS: [Place; 7] = [
+    ("companion/app/tauri.conf.json", "  \"version\": \"", "\""),
+    ("addon/CharacterSheets/CharacterSheets.toc", "## Version: ", ""),
+    (CORE, "ns.version = \"", "\""),
+    ("addon/CharacterSheets/Minimap.lua", "ns.lastFile = \"", "\""),
+    (SHARE, "pub const VERSION: &str = \"", "\""),
+    ("site/index.html", "<p class=\"small dim\">Version ", " "),
+    ("site/demo/world.js", "const VERSION = \"", "\""),
+];
+/// The last version that changed the addon.
+const CHANGED: Place = (CORE, "ns.changed = \"", "\"");
+/// Whoever has an older version than this one must close the game for the update.
+const CLOSE: Place = (CORE, "ns.closeBefore = \"", "\"");
+const SHEET_LAYOUT: Place = (SHARE, "pub const LAYOUT: u32 = ", ";");
+
 struct Part {
     key: &'static str,
     name: &'static str,
-    /// Where its version stands: the file, and the text around the number.
-    places: &'static [(&'static str, &'static str, &'static str)],
     /// The files it's made of. Empty for sheets, which are compared by outcome.
     sources: &'static [&'static str],
 }
@@ -53,20 +79,14 @@ const PARTS: [Part; 3] = [
     Part {
         key: "app",
         name: "App",
-        places: &[("companion/app/tauri.conf.json", "  \"version\": \"", "\"")],
         sources: &[
             "companion/Cargo.toml", "companion/Cargo.lock", "companion/core/Cargo.toml", "companion/core/build.rs", "companion/core/src",
             "companion/app/Cargo.toml", "companion/app/build.rs", "companion/app/tauri.conf.json", "companion/app/tauri.linux.conf.json", "companion/app/capabilities",
             "companion/app/icons", "companion/app/src", "companion/app/ui",
         ],
     },
-    Part {
-        key: "addon",
-        name: "Addon",
-        places: &[("addon/CharacterSheets/CharacterSheets.toc", "## Version: ", ""), ("addon/CharacterSheets/Core.lua", "ns.version = \"", "\""), ("addon/CharacterSheets/Minimap.lua", "ns.lastFile = \"", "\"")],
-        sources: &["addon/CharacterSheets"],
-    },
-    Part { key: "sheet", name: "Sheet", places: &[("companion/core/src/share.rs", "pub const LAYOUT: u32 = ", ";")], sources: &[] },
+    Part { key: "addon", name: "Addon", sources: &["addon/CharacterSheets"] },
+    Part { key: "sheet", name: "Sheet", sources: &[] },
 ];
 
 fn read(root: &Path, file: &str) -> Result<String> {
@@ -87,30 +107,37 @@ fn stated<'a>(line: &'a str, before: &str, after: &str) -> Option<&'a str> {
     if after.is_empty() { Some(rest.trim()) } else { rest.split_once(after).map(|(version, _)| version) }
 }
 
+fn at(root: &Path, (file, before, after): Place) -> Result<String> {
+    let text = read(root, file)?;
+    let found = text.lines().find_map(|l| stated(l, before, after)).filter(|v| version_number(v).is_some());
+    found.map(String::from).ok_or(format!("{file} doesn't state {before}"))
+}
+
+fn set(root: &Path, place: Place, new: &str) -> Result<()> {
+    let old = at(root, place)?;
+    let (file, before, after) = place;
+    if old == new {
+        return Ok(());
+    }
+    write(root, file, &read(root, file)?.replacen(&format!("{before}{old}{after}"), &format!("{before}{new}{after}"), 1))
+}
+
+fn version(root: &Path) -> Result<String> {
+    let version = at(root, VERSIONS[0])?;
+    for place in &VERSIONS[1..] {
+        let other = at(root, *place)?;
+        if other != version {
+            return Err(format!("{} says version {other}, but {} says {version}.", place.0, VERSIONS[0].0));
+        }
+    }
+    Ok(version)
+}
+
+fn layout(root: &Path) -> Result<u32> {
+    at(root, SHEET_LAYOUT)?.parse().map_err(|_| "The layout of the sheets isn't a number.".into())
+}
+
 impl Part {
-    fn version(&self, root: &Path) -> Result<String> {
-        let mut found: Option<String> = None;
-        for (file, before, after) in self.places {
-            let text = read(root, file)?;
-            let version = text.lines().find_map(|l| stated(l, before, after)).filter(|v| version_number(v).is_some());
-            let version = version.ok_or(format!("{file} doesn't state a version."))?;
-            if found.as_ref().is_some_and(|f| f != version) {
-                return Err(format!("{file} says version {version}, but another file says {}.", found.unwrap_or_default()));
-            }
-            found = Some(version.to_string());
-        }
-        found.ok_or("no version".into())
-    }
-
-    fn set_version(&self, root: &Path, old: &str, new: &str) -> Result<()> {
-        for (file, before, after) in self.places {
-            let text = read(root, file)?;
-            let changed = text.replacen(&format!("{before}{old}{after}"), &format!("{before}{new}{after}"), 1);
-            write(root, file, &changed)?;
-        }
-        Ok(())
-    }
-
     fn content(&self, root: &Path) -> Result<String> {
         if self.sources.is_empty() {
             return sheet_content(root);
@@ -155,26 +182,9 @@ fn at_start(root: &Path) -> Result<String> {
     Ok(hash(&sum.finalize()))
 }
 
-/// Tells the addon whether whoever has an older version must close the game for it.
-fn mark_close(root: &Path, record: &BTreeMap<String, Built>) -> Result<()> {
-    let addon = &PARTS[1];
-    let Some(before) = record.get(addon.key).and_then(|last| last.at_start.as_ref()) else { return Ok(()) };
-    let close = *before != at_start(root)?;
-    let version = addon.version(root)?;
-    let (file, text) = (addon.places[1].0, read(root, addon.places[1].0)?);
-    let stated = text.lines().find_map(|l| stated(l, CLOSE, "\"")).ok_or(format!("{file} doesn't state {CLOSE}"))?;
-    if close && stated != version {
-        write(root, file, &text.replacen(&format!("{CLOSE}{stated}\""), &format!("{CLOSE}{version}\""), 1))?;
-    }
-    if version != record[addon.key].version {
-        println!("         This addon needs {}.", if close { "the game closed: it has new files, pictures or fonts" } else { "only a /reload" });
-    }
-    Ok(())
-}
-
-/// Line endings differ between computers, and a new version alone is no change.
+/// Line endings differ between computers, and a number set by `check` alone is no change.
 fn without_versions(name: &str, text: &str) -> String {
-    let places: Vec<_> = PARTS.iter().flat_map(|p| p.places).filter(|(file, ..)| *file == name).collect();
+    let places: Vec<_> = VERSIONS.iter().chain([&CHANGED, &SHEET_LAYOUT]).filter(|(file, ..)| *file == name).collect();
     text.lines().filter(|l| !places.iter().any(|(_, before, after)| stated(l, before, after).is_some())).map(|l| format!("{}\n", l.trim_end_matches('\r'))).collect()
 }
 
@@ -208,8 +218,8 @@ fn sheet_content(root: &Path) -> Result<String> {
     };
     let (tabs, canvases) = (tabs(&data, &share, &names), canvases(&data, &share, &names));
     let sent = update(&serde_json::Value::Null, &tabs, &canvases);
-    let numbered = [format!("sheet version {LAYOUT}"), format!("Number({LAYOUT}.0)]")];
-    let all = format!("{tabs:?}{sent:?}").replace(&numbered[0], "sheet version").replace(&numbered[1], "Number]");
+    let numbered = [format!("Character Sheets {VERSION}"), format!("Number({LAYOUT}.0)]")];
+    let all = format!("{tabs:?}{sent:?}").replace(&numbered[0], "Character Sheets").replace(&numbered[1], "Number]");
     Ok(hash(all.as_bytes()))
 }
 
@@ -220,80 +230,87 @@ fn notes(changelog: &str, name: &str) -> Vec<String> {
     own.filter(|l| l.starts_with("- ")).map(|l| l.trim_end().to_string()).collect()
 }
 
-fn next_version(old: &str, sheet: bool, notes: &[String]) -> String {
+fn next_version(old: &str, new_things: bool) -> String {
     let [major, minor, patch] = version_number(old).unwrap_or_default();
-    match () {
-        _ if sheet => format!("{}", major + 1),
-        _ if notes.iter().any(|n| n.starts_with("- New")) => format!("{major}.{}.0", minor + 1),
-        _ => format!("{major}.{minor}.{}", patch + 1),
-    }
+    if new_things { format!("{major}.{}.0", minor + 1) } else { format!("{major}.{minor}.{}", patch + 1) }
 }
 
-fn recorded(root: &Path) -> Result<BTreeMap<String, Built>> {
+fn built(root: &Path) -> Result<BTreeMap<String, Built>> {
+    let part = |part: &Part| Ok((part.key.to_string(), Built { content: part.content(root)?, at_start: if part.key == "addon" { Some(at_start(root)?) } else { None } }));
+    PARTS.iter().map(part).collect()
+}
+
+fn recorded(root: &Path) -> Result<Option<Record>> {
     if !root.join(RECORD).exists() {
-        return Ok(BTreeMap::new());
+        return Ok(None);
     }
-    serde_json::from_str(&read(root, RECORD)?).map_err(|e| format!("{RECORD} isn't readable: {e}"))
+    serde_json::from_str(&read(root, RECORD)?).map(Some).map_err(|e| format!("{RECORD} isn't readable: {e}"))
 }
 
 fn check(root: &Path) -> Result<()> {
-    let record = recorded(root)?;
-    let changelog = read(root, CHANGELOG)?;
-    // Checked first, so that a problem leaves every file as it was.
-    let mut raise = Vec::new();
-    for part in &PARTS {
-        let (version, content) = (part.version(root)?, part.content(root)?);
-        let Some(last) = record.get(part.key) else {
-            println!("  {:<6} {version}", part.name);
-            continue;
-        };
-        let (now, then) = (version_number(&version), version_number(&last.version));
-        if now < then {
-            return Err(format!("{} went back from {} to {version}. Versions only go up.", part.name, last.version));
-        } else if now > then {
-            println!("  {:<6} {} -> {version}", part.name, last.version);
-        } else if content == last.content {
-            println!("  {:<6} {version} (no changes)", part.name);
-        } else {
-            let notes = notes(&changelog, part.name);
-            let new = next_version(&version, part.sources.is_empty(), &notes);
-            println!("  {:<6} {version} -> {new}{}", part.name, if notes.is_empty() { "  (nothing about it in CHANGELOG.md)" } else { "" });
-            raise.push((part, version, new));
+    // Read first, so that a problem leaves every file as it was.
+    let (mut version, now, changelog) = (version(root)?, built(root)?, read(root, CHANGELOG)?);
+    let Some(last) = recorded(root)? else {
+        println!("  Version {version}");
+        return Ok(());
+    };
+    let changed: Vec<&Part> = PARTS.iter().filter(|p| last.parts.get(p.key).map(|b| &b.content) != Some(&now[p.key].content)).collect();
+    let (is, was) = (version_number(&version), version_number(&last.version));
+    if is < was {
+        return Err(format!("The version went back from {} to {version}. Versions only go up.", last.version));
+    } else if is == was && changed.is_empty() {
+        println!("  Version {version} (no changes)");
+        return Ok(());
+    } else if is == was {
+        version = next_version(&version, PARTS.iter().any(|p| notes(&changelog, p.name).iter().any(|n| n.starts_with("- New"))));
+        for place in VERSIONS {
+            set(root, place, &version)?;
         }
     }
-    for (part, old, new) in raise {
-        part.set_version(root, &old, &new)?;
+    println!("  Version {} -> {version}", last.version);
+    for part in &changed {
+        println!("    {} changed{}", part.name, if notes(&changelog, part.name).is_empty() { "  (nothing about it in CHANGELOG.md)" } else { "" });
     }
-    mark_close(root, &record)
+    let has = |key: &str| changed.iter().any(|p| p.key == key);
+    if has("sheet") && layout(root)? == last.layout {
+        set(root, SHEET_LAYOUT, &(last.layout + 1).to_string())?;
+    }
+    if has("addon") {
+        set(root, CHANGED, &version)?;
+        let close = last.parts.get("addon").is_some_and(|b| b.at_start != now["addon"].at_start);
+        if close {
+            set(root, CLOSE, &version)?;
+        }
+        println!("    This addon needs {}.", if close { "the game closed: it has new files, pictures or fonts" } else { "only a /reload" });
+    }
+    Ok(())
 }
 
 /// Moves the notes of a finished version out of "Next".
-fn release_notes(changelog: &str, name: &str, version: &str, date: &str) -> String {
-    let taken = notes(changelog, name);
-    let mut lines: Vec<&str> = Vec::new();
-    let (mut next, mut own) = (false, false);
-    for line in changelog.lines() {
-        if line.starts_with("## ") {
-            (next, own) = (line.trim_end() == NEXT, false);
-        } else if line.starts_with("### ") {
-            own = next && line.trim_end() == format!("### {name}");
-        }
-        if !(own && line.starts_with("- ")) {
-            lines.push(line.trim_end());
+fn release_notes(changelog: &str, version: &str, date: &str) -> String {
+    let mut done = vec![format!("## {version} ({date})"), String::new()];
+    for part in &PARTS {
+        let taken = notes(changelog, part.name);
+        if !taken.is_empty() {
+            done.extend([format!("### {}", part.name), String::new()]);
+            done.extend(taken);
+            done.push(String::new());
         }
     }
-    let mut done = vec![format!("## {name} {version} ({date})"), String::new()];
-    if taken.is_empty() { done.push("- Small changes.".into()) } else { done.extend(taken) }
-    done.push(String::new());
+    if done.len() == 2 {
+        done.extend(["- Small changes.".into(), String::new()]);
+    }
+    let lines: Vec<&str> = changelog.lines().map(str::trim_end).collect();
+    let next = lines.iter().position(|l| *l == NEXT);
     // Right below "Next", so the newest comes first.
-    let start = lines.iter().position(|l| *l == NEXT).map_or(0, |at| at + 1);
-    let at = lines[start..].iter().position(|l| l.starts_with("## ")).map_or(lines.len(), |n| start + n);
-    let mut all: Vec<String> = lines[..at].iter().map(|l| l.to_string()).collect();
-    if all.last().is_some_and(|l| !l.is_empty()) {
-        all.push(String::new());
-    }
+    let before = &lines[..next.unwrap_or(0)];
+    let from = next.map_or(0, |at| at + 1);
+    let after = from + lines[from..].iter().position(|l| l.starts_with("## ")).unwrap_or(lines.len() - from);
+    let mut all: Vec<String> = before.iter().map(|l| l.to_string()).collect();
+    all.extend([NEXT.to_string(), String::new()]);
+    PARTS.iter().for_each(|p| all.extend([format!("### {}", p.name), String::new()]));
     all.extend(done);
-    all.extend(lines[at..].iter().map(|l| l.to_string()));
+    all.extend(lines[after..].iter().map(|l| l.to_string()));
     while all.last().is_some_and(|l| l.is_empty()) {
         all.pop();
     }
@@ -301,36 +318,26 @@ fn release_notes(changelog: &str, name: &str, version: &str, date: &str) -> Stri
 }
 
 fn record(root: &Path, date: &str) -> Result<()> {
-    let mut record = recorded(root)?;
-    let before = record.clone();
-    let mut changelog = read(root, CHANGELOG)?;
-    for part in &PARTS {
-        let at_start = if part.key == "addon" { Some(at_start(root)?) } else { None };
-        let built = Built { version: part.version(root)?, content: part.content(root)?, at_start };
-        let last = record.get(part.key);
-        if last.is_some_and(|l| l.version == built.version && l.content != built.content) {
-            return Err(format!("{} changed while it was being built. Build again.", part.name));
-        }
-        if last.is_none_or(|l| l.version != built.version) {
-            changelog = release_notes(&changelog, part.name, &built.version, date);
-        }
-        record.insert(part.key.into(), built);
+    let last = recorded(root)?;
+    let new = Record { version: version(root)?, layout: layout(root)?, parts: built(root)? };
+    if last.as_ref() == Some(&new) {
+        return Ok(());
     }
-    if record != before {
-        write(root, CHANGELOG, &changelog)?;
-        write(root, RECORD, &(serde_json::to_string_pretty(&record).map_err(|e| e.to_string())? + "\n"))?;
+    if last.as_ref().is_some_and(|l| l.version == new.version) {
+        return Err("Something changed while it was being built. Build again.".into());
     }
-    Ok(())
+    write(root, CHANGELOG, &release_notes(&read(root, CHANGELOG)?, &new.version, date))?;
+    write(root, RECORD, &(serde_json::to_string_pretty(&new).map_err(|e| e.to_string())? + "\n"))
 }
 
-/// What changed in a part's current version, for its release.
-fn finished_notes(root: &Path, key: &str) -> Result<String> {
-    let part = PARTS.iter().find(|p| p.key == key).ok_or("There is no such part.")?;
-    let title = format!("## {} {} (", part.name, part.version(root)?);
+/// What changed in the current version, for its release.
+fn finished_notes(root: &Path) -> Result<String> {
+    let version = version(root)?;
+    let title = format!("## {version} (");
     let changelog = read(root, CHANGELOG)?;
     let own = changelog.lines().skip_while(|l| !l.starts_with(&title)).skip(1).take_while(|l| !l.starts_with("## "));
     let text = own.collect::<Vec<_>>().join("\n").trim().to_string();
-    if text.is_empty() { Err(format!("{CHANGELOG} says nothing about {} {}.", part.name, part.version(root)?)) } else { Ok(text) }
+    if text.is_empty() { Err(format!("{CHANGELOG} says nothing about {version}.")) } else { Ok(text) }
 }
 
 fn main() {
@@ -340,8 +347,8 @@ fn main() {
         ["check"] => check(&root),
         ["record", date] => record(&root, date),
         ["package", file] => fs::write(file, Addon::built_in().package()).map_err(|e| format!("Couldn't write {file}: {e}")),
-        ["notes", part] => finished_notes(&root, part).map(|notes| println!("{notes}")),
-        _ => Err("Use: versions check, versions record 2026-12-31, versions package FILE, or versions notes app".into()),
+        ["notes"] => finished_notes(&root).map(|notes| println!("{notes}")),
+        _ => Err("Use: versions check, versions record 2026-12-31, versions package FILE, or versions notes".into()),
     };
     if let Err(problem) = result {
         eprintln!("{problem}");
@@ -363,6 +370,7 @@ mod tests {
             collect(&from.join(source), &mut files).unwrap();
         }
         files.push(from.join(DATA));
+        files.extend(VERSIONS.iter().map(|(file, ..)| from.join(file)));
         for file in files {
             let to = root.join(file.strip_prefix(&from).unwrap());
             fs::create_dir_all(to.parent().unwrap()).unwrap();
@@ -379,60 +387,67 @@ mod tests {
         write(root, file, &text.replacen(from, to, 1)).unwrap();
     }
 
-    fn versions(root: &Path) -> Vec<[u32; 3]> {
-        PARTS.iter().map(|p| version_number(&p.version(root).unwrap()).unwrap()).collect()
+    fn number(root: &Path) -> [u32; 3] {
+        version_number(&version(root).unwrap()).unwrap()
     }
 
     const LUA: &str = "addon/CharacterSheets/Data.lua";
+    const UI: &str = "companion/app/ui/main.js";
 
     #[test]
-    fn only_what_changed_gets_a_new_version_and_only_once() {
+    fn everything_gets_the_next_version_together_and_only_once() {
         let root = project("once");
-        let start = versions(&root);
+        let start = number(&root);
+        let addon = at(&root, CHANGED).unwrap();
         check(&root).unwrap();
-        assert_eq!(versions(&root), start, "nothing changed");
+        assert_eq!(number(&root), start, "nothing changed");
 
         // Another computer's line endings are no change.
-        let text = read(&root, LUA).unwrap().replace('\n', "\r\n");
-        write(&root, LUA, &text).unwrap();
+        let text = read(&root, UI).unwrap().replace('\n', "\r\n");
+        write(&root, UI, &text).unwrap();
         check(&root).unwrap();
-        assert_eq!(versions(&root), start);
+        assert_eq!(number(&root), start);
 
-        write(&root, LUA, &(text + "-- a fix\n")).unwrap();
+        write(&root, UI, &(text + "// a fix\n")).unwrap();
         check(&root).unwrap();
         check(&root).unwrap();
-        let [app, addon, sheet] = start[..] else { panic!() };
-        let fixed = [addon[0], addon[1], addon[2] + 1];
-        assert_eq!(versions(&root), [app, fixed, sheet], "one step for the addon alone, also after a build that failed");
+        let fixed = [start[0], start[1], start[2] + 1];
+        assert_eq!(number(&root), fixed, "one step, also after a build that failed");
+        assert_eq!(at(&root, CHANGED).unwrap(), addon, "the addon has the number, but nothing new");
         record(&root, "2026-01-02").unwrap();
         check(&root).unwrap();
-        assert_eq!(versions(&root), [app, fixed, sheet]);
+        assert_eq!(number(&root), fixed);
+
+        change(&root, LUA, "local", "local ");
+        check(&root).unwrap();
+        assert_eq!(number(&root), [start[0], start[1], start[2] + 2]);
+        assert_eq!(at(&root, CHANGED).unwrap(), version(&root).unwrap());
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn something_new_is_a_bigger_step_and_moves_to_its_own_notes() {
         let root = project("new");
-        let app = versions(&root)[0];
+        let start = number(&root);
         change(&root, CHANGELOG, "### App\n", "### App\n- New: a thing.\n- Fix: another.\n");
-        change(&root, "companion/app/ui/main.js", "use strict", "use  strict");
+        change(&root, CHANGELOG, "### Addon\n", "### Addon\n\n- Fix: a third.\n");
+        change(&root, UI, "use strict", "use  strict");
         check(&root).unwrap();
-        assert_eq!(versions(&root)[0], [app[0], app[1] + 1, 0]);
+        assert_eq!(number(&root), [start[0], start[1] + 1, 0]);
         record(&root, "2026-01-02").unwrap();
         let log = read(&root, CHANGELOG).unwrap();
-        let title = format!("## App {}.{}.0 (2026-01-02)\n\n- New: a thing.\n- Fix: another.\n", app[0], app[1] + 1);
-        assert!(log.contains(&title), "{log}");
-        assert!(notes(&log, "App").is_empty());
-        assert_eq!(finished_notes(&root, "app").unwrap(), "- New: a thing.\n- Fix: another.");
-        assert!(log.find(NEXT) < log.find(&title) && log.find(&title) < log.find("(2026-01-01)"));
+        let text = "### App\n\n- New: a thing.\n- Fix: another.\n\n### Addon\n\n- Fix: a third.";
+        let title = format!("## Next\n\n### App\n\n### Addon\n\n### Sheet\n\n## {}.{}.0 (2026-01-02)\n\n{text}\n\n## ", start[0], start[1] + 1);
+        assert!(log.starts_with("# What changed\n\n") && log.contains(&title), "{log}");
+        assert_eq!(finished_notes(&root).unwrap(), text);
+        assert!(log.find("(2026-01-02)") < log.find("(2026-01-01)"));
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn the_addon_knows_which_updates_need_the_game_closed() {
         let root = project("close");
-        let core = "addon/CharacterSheets/Core.lua";
-        let says = |root: &Path| read(root, core).unwrap().lines().find_map(|l| stated(l, CLOSE, "\"").map(String::from)).unwrap();
+        let says = |root: &Path| at(root, CLOSE).unwrap();
         let before = says(&root);
         change(&root, LUA, "local", "local ");
         check(&root).unwrap();
@@ -442,26 +457,28 @@ mod tests {
             write(&root, file, "new").unwrap();
             check(&root).unwrap();
             check(&root).unwrap();
-            assert_eq!(says(&root), PARTS[1].version(&root).unwrap(), "{file}");
+            assert_eq!(says(&root), version(&root).unwrap(), "{file}");
             record(&root, date).unwrap();
             check(&root).unwrap();
         }
         let last = says(&root);
         change(&root, LUA, "local", "local ");
         check(&root).unwrap();
-        assert!(says(&root) == last && PARTS[1].version(&root).unwrap() != last, "it stays with the version that needed it");
+        assert!(says(&root) == last && version(&root).unwrap() != last, "it stays with the version that needed it");
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn versions_never_go_back_or_disagree() {
         let root = project("back");
-        let addon = PARTS[1].version(&root).unwrap();
-        change(&root, "addon/CharacterSheets/Core.lua", &addon, "99.0.0");
-        assert!(check(&root).unwrap_err().contains("another file"));
-        PARTS[1].set_version(&root, "99.0.0", &addon).unwrap();
-        PARTS[1].set_version(&root, &addon, "0.0.1").unwrap();
+        let real = version(&root).unwrap();
+        set(&root, VERSIONS[2], "99.0.0").unwrap();
+        assert!(check(&root).unwrap_err().contains("says version 99.0.0"));
+        VERSIONS.iter().for_each(|place| set(&root, *place, "0.0.1").unwrap());
         assert!(check(&root).unwrap_err().contains("only go up"));
+        VERSIONS.iter().for_each(|place| set(&root, *place, "99.0.0").unwrap());
+        check(&root).unwrap();
+        assert_ne!(real, version(&root).unwrap(), "raised by hand");
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -476,12 +493,13 @@ mod tests {
     #[test]
     fn a_different_sheet_is_a_different_layout() {
         let root = project("sheet");
-        let start = versions(&root)[2];
-        let mut record = recorded(&root).unwrap();
-        record.get_mut("sheet").unwrap().content = "other".into();
+        let start = layout(&root).unwrap();
+        let mut record = recorded(&root).unwrap().unwrap();
+        record.parts.get_mut("sheet").unwrap().content = "other".into();
         write(&root, RECORD, &serde_json::to_string(&record).unwrap()).unwrap();
         check(&root).unwrap();
-        assert_eq!(versions(&root)[2], [start[0] + 1, 0, 0]);
+        check(&root).unwrap();
+        assert_eq!(layout(&root).unwrap(), start + 1);
         fs::remove_dir_all(root).unwrap();
     }
 }

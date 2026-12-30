@@ -1,4 +1,6 @@
-# Checks that nothing secret or personal went public, then puts site/ online.
+# Checks that nothing secret or personal went public, then puts site/ online. The website
+# offers the version it names, so it waits until that one is released: release.sh starts
+# this again when it is.
 name: Site
 on:
   push:
@@ -18,8 +20,25 @@ jobs:
           persist-credentials: false
       - run: cargo run --release --locked --package sheets-core --bin privacy -- history
         working-directory: companion
+  released:
+    runs-on: ubuntu-latest
+    outputs:
+      out: ${{ steps.look.outputs.out }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^<p class="small dim">Version \([0-9.]*\) .*/\1/p' site/index.html)
+          test -n "$version"
+          tags=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1000 --json tagName --jq '.[].tagName')
+          if grep -qxF "app-v$version" <<<"$tags"; then echo out=true; else echo "Version $version isn't released yet." >&2; echo out=false; fi >> "$GITHUB_OUTPUT"
   publish:
-    needs: privacy
+    needs: [privacy, released]
+    if: needs.released.outputs.out == 'true'
     runs-on: ubuntu-latest
     permissions:
       pages: write

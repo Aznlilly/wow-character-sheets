@@ -103,7 +103,7 @@ function settingsPage() {
       state.signedIn ? button("Sign out", () => act("out", () => invoke("sign_out"), "Signed out."), { disabled: busy }) : state.googleReady && signInButton()),
       state.signInProblem && h("p", { class: "error small" }, state.signInProblem)),
     section("This app",
-      fact("characters", `Version ${v.app}`, `Comes with addon ${v.addon} and makes sheet version ${v.sheet}.` + (state.updates.app ? ` Version ${state.updates.app} starts next time.` : state.updates.checkedAt ? ` Checked for new versions ${ago(state.updates.checkedAt)}.` : ""),
+      fact("characters", `Version ${v.app}`, (v.addon === v.app ? "The addon and your sheets have the same version." : `Has addon ${v.addon} ready.`) + (state.updates.app ? ` Version ${state.updates.app} starts next time.` : state.updates.checkedAt ? ` Checked for new versions ${ago(state.updates.checkedAt)}.` : ""),
         state.updates.app ? button("Restart", restart, { kind: "main", disabled: busy }) : button(busy === "look" ? "Checking…" : "Check now", lookForUpdates, { disabled: busy })),
       state.updates.problem && h("p", { class: "error small" }, state.updates.problem),
       h("div", { class: "option fixed" }, h("div", {}, h("h3", {}, "Check for updates"), h("p", {}, state.updateHours ? `${byItself} The addon goes in while you play when a /reload is enough. Otherwise it waits until WoW is closed.` : "Nothing is updated until you press Check now.")),

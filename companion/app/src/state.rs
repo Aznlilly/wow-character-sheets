@@ -109,7 +109,7 @@ struct Inner {
     repaired: HashMap<String, String>,
     /// When to write the addon's copy again. None while it's up to date.
     hand_off_at: Option<Instant>,
-    /// The addon version this app has ready, for the notice in the game.
+    /// The last version that changed the addon this app has ready, for the notice in the game.
     newest_addon: String,
     /// Whether the game has to be closed for it.
     newest_needs_close: bool,
@@ -328,7 +328,6 @@ struct Versions {
     app: String,
     /// The one this app installs.
     addon: String,
-    sheet: u32,
 }
 
 #[derive(Serialize)]
@@ -433,7 +432,7 @@ impl App {
         if let Some(newer) = downloaded.filter(|a| is_newer(&a.version, &addon.version) && a.schema <= SCHEMA) {
             addon = newer;
         }
-        let (newest_addon, restart_before) = (addon.version.clone(), addon.restart_before().map(str::to_string));
+        let (newest_addon, restart_before) = (addon.changed(), addon.restart_before().map(str::to_string));
         let app = App {
             folder,
             version,
@@ -479,7 +478,7 @@ impl App {
             addon_removed: inner.settings.addon_placed && inner.settings.game.as_deref().is_some_and(|g| locate::addon_state(g, &addon) == AddonState::Missing),
             addon_version: inner.settings.game.as_deref().and_then(locate::addon_version),
             addon_step: inner.addon_step(),
-            versions: Versions { app: self.version.clone(), addon: addon.version.clone(), sheet: LAYOUT },
+            versions: Versions { app: self.version.clone(), addon: addon.version.clone() },
             updates,
             update_hours: inner.settings.update_hours(),
             game: inner.settings.game.clone(),
@@ -716,7 +715,7 @@ impl App {
         }
         write_safely(&self.folder.join(ADDON_FILE), &text)?;
         let mut inner = self.inner();
-        (inner.newest_addon, inner.hand_off_at) = (addon.version.clone(), Some(Instant::now()));
+        (inner.newest_addon, inner.hand_off_at) = (addon.changed(), Some(Instant::now()));
         inner.restart_before = addon.restart_before().map(str::to_string);
         drop(inner);
         *self.addon.lock().unwrap_or_else(|e| e.into_inner()) = Arc::new(addon);
@@ -768,8 +767,9 @@ impl App {
         state.waiting = kept == Ok(Kept::Waiting);
         state.asked &= state.waiting;
         drop(state);
-        let installed = matches!(kept, Ok(Kept::Installed | Kept::NeedsReload));
-        if installed {
+        let installed = matches!(kept, Ok(Kept::Installed | Kept::NeedsReload | Kept::Renumbered));
+        // With only a new number, whatever the last one needed still counts.
+        if installed && kept != Ok(Kept::Renumbered) {
             self.updates().needs_reload = kept == Ok(Kept::NeedsReload);
         }
         let mut inner = self.inner();
@@ -799,13 +799,14 @@ impl App {
         if running && locate::needs_close(&game, &addon) {
             return Err("This version brings new files, so WoW has to be closed completely first. Close it, then try again.".into());
         }
+        let renumbered = locate::only_renumbers(&game, &addon);
         locate::install_addon(&game, &addon)?;
         inner.settings.addon_placed = true;
         inner.hand_off_at = Some(Instant::now());
         self.save(&inner)?;
         drop(inner);
         let mut updates = self.updates();
-        (updates.addon_problem, updates.needs_reload, updates.waiting) = (None, running, false);
+        (updates.addon_problem, updates.needs_reload, updates.waiting) = (None, if renumbered { updates.needs_reload } else { running }, false);
         Ok(())
     }
 

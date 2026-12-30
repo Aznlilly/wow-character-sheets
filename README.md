@@ -8,7 +8,7 @@ An addon and an app for Windows and Linux, for World of Warcraft: Forever. You a
 
 - `addon/` is the addon. It works without the app.
 - `companion/` is the app, in Rust with Tauri.
-- `site/` is the website. GitHub puts it online after each push to `main`. To see the demo on your own computer, copy `companion/app/ui` to `site/demo/ui` first.
+- `site/` is the website. GitHub puts it online after each push to `main`, once the version it offers is released. To see the demo on your own computer, copy `companion/app/ui` to `site/demo/ui` first.
 
 ## Building
 
@@ -16,7 +16,7 @@ On Windows, install [Rust](https://rustup.rs) and run `build.cmd`. On Linux, als
 
 ## Releasing
 
-`./release.sh` runs the tests, shows what would become public, and asks before it publishes. GitHub builds the Windows and Linux apps from that same code, so it works from either system. The app, the addon and the sheets have their own versions and tags: `app-v0.10.0`, `addon-v0.9.1`, `sheet-v6`. Everyone's app then updates itself and the addon. It only works for the project's owner.
+`./release.sh` runs the tests, shows what would become public, and asks before it publishes. GitHub builds the Windows and Linux apps from that same code, so it works from either system. The app, the addon, the sheets and the website share one version, which goes up when any of them changes. Installed apps look for the tags `app-v0.29.0` and `addon-v0.29.0`, so each version has both. Everyone's app then updates itself and the addon, and the website follows once the release is out. It only works for the project's owner.
 
 ## Nothing secret or personal
 

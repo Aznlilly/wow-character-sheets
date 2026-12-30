@@ -1,18 +1,21 @@
 # What changed
 
-The app, the addon and the sheets each have their own version. Write what changed under "Next", starting with "New:" or "Fix:". The next build gives whatever changed a new version and moves the notes down.
+The app, the addon, the sheets and the website share one version. Write what changed under "Next", starting with "New:" or "Fix:". The next build gives everything a new version when anything changed, and moves the notes down. Up to 0.28 each part had its own.
 
 ## Next
 
 ### App
 
 - New: a Linux version, as an AppImage: one file that runs without installing anything. It finds the game in Lutris, Steam, Bottles, Faugus, Heroic, umu and plain Wine, keeps your Google sign-in in your desktop's password store, and updates itself like the Windows app.
+- New: the app, the addon, the sheets and the website have one version.
 
 ### Addon
 
+- New: has the same version as the app and the sheets. A new version that changes nothing in the addon doesn't ask for a `/reload`.
 
 ### Sheet
 
+- New: says which version of Character Sheets made it, instead of a number of its own.
 
 ## Sheet 21 (2026-12-29)
 

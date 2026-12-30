@@ -1336,7 +1336,7 @@ end
 -- every version has.
 local function SendVersion(friend)
 	local peer = Peer(friend)
-	peer.queue[#peer.queue + 1] = "V:" .. ns.version
+	peer.queue[#peer.queue + 1] = "V:" .. ns.changed
 	peer.queue[#peer.queue + 1] = "N:close=" .. ns.closeBefore
 	peer.queue[#peer.queue + 1] = "C:1"
 	peer.queue[#peer.queue + 1] = "N:progress"
@@ -2425,8 +2425,9 @@ function ns.FriendStatus(friend)
 		return "Connected. On the other account, choose “My other account” for " .. (MyName() or "this character") .. " too."
 	end
 	local theirs = peer.version and ns.VersionNumber(peer.version)
-	if theirs and theirs ~= ns.VersionNumber(ns.version) then
-		local newer = theirs > ns.VersionNumber(ns.version)
+	local ours = ns.VersionNumber(ns.changed)
+	if theirs and theirs ~= ours then
+		local newer = theirs > ours
 		return ("Connected. Their addon is %s (%s), so something new may be missing until %s is updated."):format(newer and "newer than yours" or "older than yours", peer.version, newer and "yours" or "theirs")
 	end
 	return "Connected. Changes are sent as they happen."

@@ -1238,8 +1238,15 @@ fn an_update_goes_in_while_the_game_runs_when_a_reload_is_enough() {
         }
         addon.version = version.into();
     };
+    let changed = |addon: &mut Addon| {
+        let core = String::from_utf8(addon.files["Core.lua"].clone()).unwrap();
+        let core = core.replacen(&format!("ns.changed = \"{}\"", addon.changed()), &format!("ns.changed = \"{}\"", addon.version), 1);
+        addon.files.insert("Core.lua".into(), core.into_bytes());
+        assert_eq!(addon.changed(), addon.version);
+    };
     std::fs::write(game.join("running"), "").unwrap();
     update(&mut addon, "90.0.0");
+    changed(&mut addon);
     assert!(!needs_close(&game, &addon));
     // The newest saved file still comes from the old version.
     let went_in = |file: &str| std::fs::metadata(folder.join(file)).unwrap().modified().unwrap();
@@ -1252,6 +1259,19 @@ fn an_update_goes_in_while_the_game_runs_when_a_reload_is_enough() {
     assert_eq!(next_step(&game, Some(&old), Some(after)), Some(NextStep::Save));
     assert_eq!(next_step(&game, Some("90.0.0"), Some(after)), None);
     assert_eq!(next_step(&game, None, None), None, "nobody played yet");
+
+    // The next version of everything, with nothing new in the addon.
+    update(&mut addon, "90.0.1");
+    assert_eq!((addon.version.as_str(), addon.changed().as_str()), ("90.0.1", "90.0.0"));
+    assert_eq!(keep_addon(&game, &addon, &mut placed), Ok(Kept::Renumbered));
+    assert_eq!((locate::addon_version(&game).as_deref(), addon_state(&game, &addon)), (Some("90.0.1"), AddonState::Installed));
+    assert_eq!(next_step(&game, Some("90.0.0"), Some(before)), None, "nothing to load");
+    assert_eq!(next_step(&game, Some(&old), Some(before)), Some(NextStep::Load), "but the one before still counts");
+    // Someone who skipped the one that did change something.
+    locate::install_addon(&game, &addon).unwrap();
+    std::fs::write(folder.join("Core.lua"), String::from_utf8(addon.files["Core.lua"].clone()).unwrap().replace("90.0.", "80.0.")).unwrap();
+    std::fs::write(folder.join("CharacterSheets.toc"), String::from_utf8(addon.files["CharacterSheets.toc"].clone()).unwrap().replace("90.0.1", "80.0.1")).unwrap();
+    assert_eq!(keep_addon(&game, &addon, &mut placed), Ok(if cfg!(windows) { Kept::Installed } else { Kept::NeedsReload }));
 
     // Files the game only finds when it starts.
     let picture = addon.files.keys().find(|n| n.ends_with(".tga")).unwrap().clone();

@@ -3,8 +3,8 @@ module.exports = world => {
   const share = `RunTimers() local f = NS.db.friends[1]; NS.SetShared(f, NS.MyEntries()[1], true); NS.Chose(f)`;
   const { a, b, settle } = world({ a: ["Mira Vale", false], b: ["Pip Oakhollow", false] });
   const A = src => a.run(src, "update a"), B = src => b.run(src, "update b");
-  A(`Fire("ADDON_LOADED", "CharacterSheets") start("Player-1-0A", "Mira", "Vale", 1) NS.version = "0.13.0" NS.closeBefore = "0.12.0"`);
-  B(`Fire("ADDON_LOADED", "CharacterSheets") start("Player-1-0B", "Pip", "Oakhollow", 1) NS.version = "0.14.0" NS.closeBefore = "0.14.0"`);
+  A(`Fire("ADDON_LOADED", "CharacterSheets") start("Player-1-0A", "Mira", "Vale", 1) NS.version = "0.13.0" NS.changed = "0.13.0" NS.closeBefore = "0.12.0"`);
+  B(`Fire("ADDON_LOADED", "CharacterSheets") start("Player-1-0B", "Pip", "Oakhollow", 1) NS.version = "0.14.0" NS.changed = "0.14.0" NS.closeBefore = "0.14.0"`);
   // What someone reads: the lines are broken by the addon, and commands are styled.
   A(`function read(text)
       return (text:gsub("\`", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("%s+", " "):gsub(" ([.,:])", "%1"):gsub("| ", "|"))
@@ -139,13 +139,20 @@ module.exports = world => {
       Fire("ADDON_LOADED", "CharacterSheets") NS.db.update = nil
       RunTimers()
     end
-    said, NS.shared = {}, nil
+    said, NS.shared, NS.changed = {}, nil, "0.16.0"
     start("0.15.0", "0.16.0", "0.16.0")
     check("loaded, not saved yet", #said == 1 and said[1] == "Version 0.16.0 is loaded. Type \`/reload\` once more, or log out, to save your characters with it.")
     check("the settings say so too", settings():find("Version 0.16.0 is loaded", 1, true) and settings():find("The same as typing /reload", 1, true))
     check("and the data is in use", CharacterSheetsDB.addonVersion == "0.16.0" and NS.db.characters.kept)
     start("0.16.0", "0.16.0", "0.16.0")
     check("quiet once it's saved", #said == 1 and not settings():find("is loaded", 1, true))
+    -- A new version of everything, with nothing new in the addon.
+    start("0.16.0", "0.16.2", "0.16.2")
+    check("only a new number needs nothing", #said == 1 and not settings():find("is loaded", 1, true) and CharacterSheetsDB.addonVersion == "0.16.2")
+    start("0.15.0", "0.16.2", "0.16.2")
+    check("a version that was passed over still counts", #said == 2 and settings():find("is loaded", 1, true))
+    start("0.17.0", "0.16.2", "0.16.2")
+    check("going back counts too", #said == 3)
     -- A /reload while the app was replacing the files.
     for _, files in ipairs({ { "0.15.0", "0.16.0" }, { "0.16.0", "0.15.0" } }) do
       start("0.15.0", files[1], files[2])
