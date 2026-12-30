@@ -1,10 +1,12 @@
 //! Keeps anything secret or personal out of this project's public history. Git runs
 //! it by itself: `staged` before a commit, `message` for its text, `history` before
-//! a push and a release.
+//! a push and a release. `ready` says whether it found this computer's names and sheets,
+//! which a release waits for.
 //!
 //! It looks for keys, sign-ins, email addresses, personal folders and real character
 //! ids. On a computer that has the app it also looks for the names it finds there:
-//! characters, friends, WoW accounts, and the person's own user name. It never
+//! characters, friends, WoW accounts, and the person's own user name, and for their
+//! Google Sheets and those of friends. When it can't read those, it stops. It never
 //! prints what it found, only where.
 //!
 //! More private words can go in `secrets/private-names.txt`, and names that are fine
@@ -26,6 +28,7 @@ const PATTERNS: &[(&str, &str)] = &[
     ("a private key", r"-----BEGIN [A-Z ]*PRIVATE KEY"),
     ("a GitHub key", r"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_\w{30,})"),
     ("an Amazon key", r"\bAKIA[A-Z0-9]{16}\b"),
+    ("a link to a Google file", r"(?:docs|drive)\.google\.com/[\w/]*?/d/[\w-]{20,}"),
     ("a personal folder", r"(?i)[a-z]:(?:\\+|/)users(?:\\+|/)[\w.-]+|/(?:home|Users)/[\w.-]+/"),
 ];
 const EMAIL: &str = r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}";
@@ -82,7 +85,7 @@ impl Rules {
             found.push("a name from this computer");
         }
         if self.values.iter().any(|v| line.windows(v.len()).any(|w| w == &v[..])) {
-            found.push("a value from the secrets folder");
+            found.push("one of the values only this computer has, such as the id of a sheet");
         }
         found
     }
@@ -190,9 +193,19 @@ fn add_character(names: &mut BTreeSet<String>, name: &str) {
     }
 }
 
-/// The names in the app's settings and in the addon's saved data.
-fn names_here(app: &Path, names: &mut BTreeSet<String>) {
-    let settings: serde_json::Value = std::fs::read(app.join("settings.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+/// The names in the app's settings and in the addon's saved data, and the ids of sheets.
+/// Something that is there but can't be read is an error: its names would be missed.
+fn names_here(app: &Path, names: &mut BTreeSet<String>, sheets: &mut BTreeSet<String>) -> Result<()> {
+    let file = app.join("settings.json");
+    let settings: serde_json::Value = if file.exists() {
+        std::fs::read(&file).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())).map_err(|e| format!("The app's settings aren't readable: {e}"))?
+    } else {
+        Default::default()
+    };
+    // A friend goes by the id of their sheet.
+    let own = settings["shares"].as_array().into_iter().flatten().map(|share| &share["sheetId"]);
+    let theirs = settings["friends"].as_array().into_iter().flatten().map(|friend| &friend["id"]);
+    sheets.extend(own.chain(theirs).filter_map(|id| id.as_str()).filter(|id| id.len() >= 20).map(String::from));
     for account in settings["accounts"].as_array().into_iter().flatten() {
         for name in [&account["id"], &account["name"]].into_iter().filter_map(|v| v.as_str()) {
             add_name(names, name);
@@ -201,10 +214,12 @@ fn names_here(app: &Path, names: &mut BTreeSet<String>) {
     for friend in settings["friends"].as_array().into_iter().flatten() {
         add_name(names, friend["name"].as_str().unwrap_or_default());
     }
-    let Some(game) = settings["game"].as_str().map(PathBuf::from).or_else(locate::find_game) else { return };
+    let Some(game) = settings["game"].as_str().map(PathBuf::from).or_else(locate::find_game) else { return Ok(()) };
     for file in locate::saved_files(&game) {
-        let Ok(bytes) = std::fs::read(&file.path) else { continue };
-        for character in Data::from_lua(&bytes).map(|d| d.characters).unwrap_or_default() {
+        // Without the path, which has the name of an account in it.
+        let explain = |e: String| format!("One of the game's saved files isn't readable: {e}");
+        let bytes = std::fs::read(&file.path).map_err(|e| explain(e.to_string()))?;
+        for character in Data::from_lua(&bytes).map_err(explain)?.characters {
             add_character(names, &character.full_name());
         }
         // Everyone shared with in the game, and what they are called there.
@@ -222,18 +237,37 @@ fn names_here(app: &Path, names: &mut BTreeSet<String>) {
             }
         }
     }
+    Ok(())
+}
+
+/// Where the app keeps its settings: on Windows, and on Linux.
+fn app_folder() -> Option<PathBuf> {
+    let folder = |key: &str| std::env::var_os(key).map(PathBuf::from).filter(|f| f.is_absolute());
+    let settings = folder("APPDATA").or_else(|| folder("XDG_CONFIG_HOME")).or_else(|| Some(folder("HOME")?.join(".config")))?;
+    Some(settings.join("app.charactersheets.companion"))
+}
+
+/// Whether there is something to compare with. On GitHub there isn't, and that's fine
+/// there. On the computer that releases, it would mean that names slip through.
+fn ready() -> Result<Vec<String>> {
+    let (mut names, mut sheets) = (BTreeSet::new(), BTreeSet::new());
+    let folder = app_folder().filter(|f| f.join("settings.json").exists()).ok_or("The app's settings aren't on this computer.")?;
+    names_here(&folder, &mut names, &mut sheets)?;
+    if names.is_empty() {
+        return Err("No characters were found on this computer.".into());
+    }
+    println!("The privacy check knows {} names and {} sheets from this computer.", names.len(), sheets.len());
+    Ok(Vec::new())
 }
 
 fn rules(root: &Path) -> Result<Rules> {
-    let mut names = BTreeSet::new();
+    let (mut names, mut sheets) = (BTreeSet::new(), BTreeSet::new());
     let list = |file: &str| -> Vec<String> {
         let text = std::fs::read_to_string(root.join("secrets").join(file)).unwrap_or_default();
         text.lines().map(|l| l.trim().to_lowercase()).filter(|l| !l.is_empty()).collect()
     };
-    let folder = |key: &str| std::env::var_os(key).map(PathBuf::from);
-    // Where the app keeps its settings: on Windows, and on Linux.
-    if let Some(folder) = folder("APPDATA").or_else(|| folder("XDG_CONFIG_HOME")).or_else(|| Some(folder("HOME")?.join(".config"))) {
-        names_here(&folder.join("app.charactersheets.companion"), &mut names);
+    if let Some(folder) = app_folder() {
+        names_here(&folder, &mut names, &mut sheets)?;
     }
     let computer = std::fs::read_to_string("/etc/hostname").ok().map(|name| name.trim().to_string());
     for name in ["USERNAME", "COMPUTERNAME", "USER"].iter().filter_map(|key| std::env::var(key).ok()).chain(computer) {
@@ -244,7 +278,8 @@ fn rules(root: &Path) -> Result<Rules> {
         names.remove(&fine.to_lowercase());
     }
     let client: serde_json::Value = std::fs::read(root.join("secrets/google-client.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let values = ["client_id", "client_secret"].iter().filter_map(|key| client["installed"][key].as_str()).map(|v| v.as_bytes().to_vec()).collect();
+    let client = ["client_id", "client_secret"].into_iter().filter_map(|key| client["installed"][key].as_str());
+    let values = client.map(String::from).chain(sheets).map(String::into_bytes).collect();
     Rules::new(&names, values)
 }
 
@@ -253,9 +288,10 @@ fn run(args: &[&str]) -> Result<Vec<String>> {
     let rules = rules(&root)?;
     match args {
         ["staged"] => staged(&root, &rules),
+        ["ready"] => ready(),
         ["history"] => history(&root, &rules),
         ["message", file] => Ok(message(&rules, &std::fs::read(file).map_err(|e| e.to_string())?)),
-        _ => Err("Use: privacy staged, privacy history, or privacy message FILE".into()),
+        _ => Err("Use: privacy staged, privacy history, privacy ready, or privacy message FILE".into()),
     }
 }
 
@@ -298,6 +334,7 @@ mod tests {
     fn stops_what_is_secret_or_personal() {
         let at = "@";
         for bad in [
+            format!("https://docs.google.{}/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit", "com"),
             format!("GOCSPX{}", "-abcdefghijklmnop"),
             format!("123456789012-abcdefghijklmnopqrst.apps.{}", "googleusercontent.com"),
             format!("-----BEGIN RSA {}-----", "PRIVATE KEY"),
@@ -336,10 +373,12 @@ mod tests {
         let saved = game.join("WTF/Account/LOGINNAME/SavedVariables");
         std::fs::create_dir_all(&saved).unwrap();
         std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/CharacterSheets.lua"), saved.join("CharacterSheets.lua")).unwrap();
-        let settings = serde_json::json!({"game": game, "accounts": [{"id": "LOGINNAME", "name": "WoW account 1"}], "friends": [{"name": "Friendly"}]});
+        let settings = serde_json::json!({"game": game, "accounts": [{"id": "LOGINNAME", "name": "WoW account 1"}], "friends": [{"name": "Friendly", "id": "theirs-0123456789-0123456789"}], "shares": [{"sheetId": "own-0123456789-0123456789"}, {"sheetId": null}]});
         std::fs::write(app.join("settings.json"), settings.to_string()).unwrap();
         let mut names = BTreeSet::new();
-        names_here(&app, &mut names);
+        let mut sheets = BTreeSet::new();
+        names_here(&app, &mut names, &mut sheets).unwrap();
+        assert_eq!(sheets.iter().collect::<Vec<_>>(), ["own-0123456789-0123456789", "theirs-0123456789-0123456789"]);
         for name in ["loginname", "friendly", "mira vale"] {
             assert!(names.contains(name), "{name}: {names:?}");
         }
@@ -355,6 +394,11 @@ mod tests {
         assert!(!names.iter().any(|n| n.contains("account")), "{names:?}");
         add_name(&mut names, "Account Zorb");
         assert!(names.contains("account zorb") && names.contains("zorb"));
+        // What can't be read stops everything.
+        std::fs::write(saved.join("CharacterSheets.lua"), "CharacterSheetsDB = {").unwrap();
+        assert!(names_here(&app, &mut names, &mut sheets).is_err());
+        std::fs::write(app.join("settings.json"), "{").unwrap();
+        assert!(names_here(&app, &mut names, &mut sheets).is_err());
         std::fs::remove_dir_all(app).unwrap();
     }
 }

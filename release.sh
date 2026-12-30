@@ -39,6 +39,10 @@ for hook in pre-commit commit-msg pre-push; do
     [ -x "$root/.githooks/$hook" ] || stop "The privacy check is off: .githooks/$hook can't be run. Turn it on with: chmod +x .githooks/*"
 done
 
+say 'Looking for anything personal.'
+for look in ready history; do
+    sh "$root/.githooks/privacy" "$look" || stop 'Nothing was published. The reason is above.'
+done
 say 'Checking versions. The first time takes several minutes.'
 versions check || stop 'Nothing was published. The reason is above.'
 say 'Running the tests.'
