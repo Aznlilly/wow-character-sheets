@@ -16,7 +16,7 @@ On Windows, install [Rust](https://rustup.rs) and run `build.cmd`. On Linux, als
 
 ## Releasing
 
-`release.cmd` builds, tests, shows what would become public, and asks before it publishes. The app, the addon and the sheets have their own versions and tags: `app-v0.10.0`, `addon-v0.9.1`, `sheet-v6`. Everyone's app then updates itself and the addon. `release.cmd` only works for the project's owner.
+`./release.sh` runs the tests, shows what would become public, and asks before it publishes. GitHub builds the Windows and Linux apps from that same code, so it works from either system. The app, the addon and the sheets have their own versions and tags: `app-v0.10.0`, `addon-v0.9.1`, `sheet-v6`. Everyone's app then updates itself and the addon. It only works for the project's owner.
 
 ## Nothing secret or personal
 
