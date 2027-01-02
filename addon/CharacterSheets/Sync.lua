@@ -4,6 +4,10 @@
 -- of one owner send each other everything, once both say that is what they are.
 -- Everything travels as addon whispers.
 --
+-- A character name is no proof of who someone is: names come free when a character is
+-- deleted or renamed. So each friendship has a key, and nothing is sent or read before
+-- both sides have shown that they have it. See "Getting to know each other" and Proof.lua.
+--
 -- Only the account that plays a character says what it has. Every part carries the
 -- time it was recorded, so an older copy never replaces a newer one, whichever way it
 -- came. Once a part is there, only its changed rows are sent: "D" messages name the
@@ -372,6 +376,20 @@ local function Unsure()
 	return GetTime() < arriving and BNConnected ~= nil and not BNConnected() and (not BNFeaturesEnabled or BNFeaturesEnabled())
 end
 
+-- They know the character being played from before, and it isn't shared any more. They have
+-- to hear that once, also if it happened while they were away. Other characters stay quiet.
+local function Owes(friend)
+	local me = ns.Character()
+	if not me or ns.IsOwn(friend) or not (friend.keys and friend.told and friend.told[me.guid]) or Unsure() or ns.IsHidden() then
+		return false
+	end
+	local choice = ns.Choice(friend)
+	if not choice then
+		return ns.shared ~= nil -- the sheet it went by was removed in the app
+	end
+	return Allowed(choice, me.guid, "me") == nil
+end
+
 -- Being online on a character that isn't shared would give it away, so nothing
 -- at all is sent or answered then.
 local function MayTalk(friend)
@@ -383,7 +401,7 @@ local function MayTalk(friend)
 	if me and ns.IsOwn(friend) then
 		return true
 	end
-	return choice ~= nil and me ~= nil and Allowed(choice, me.guid, "me") ~= nil
+	return choice ~= nil and me ~= nil and Allowed(choice, me.guid, "me") ~= nil or Owes(friend)
 end
 
 local function Checksum(text)
@@ -806,7 +824,7 @@ end
 
 local R = Enum.SendAddonMessageResult or {}
 local pumping = false
-local Pump, Say
+local Pump, Say, Hello, Asking
 
 local function Wake(delay)
 	if not pumping then
@@ -1059,7 +1077,7 @@ function Pump()
 		dense = false
 		name = Peer(friend).name
 		GoneOffline(friend)
-		Say(name, ("?:1:%s:%s"):format(friend.theirSecret or "", friend.mySecret), friend)
+		Hello(friend, name, Asking(friend))
 		return
 	end
 	done()
@@ -1068,17 +1086,29 @@ function Pump()
 	elseif result == R.GeneralError or result == R.InvalidPrefix or result == R.InvalidMessage then
 		ns.errors.sync = "message refused, result " .. tostring(result)
 	end
-	if friend and #Peer(friend).queue == 0 then
-		local me = ns.Character()
-		if me and Peer(friend).have and Peer(friend).have[me.guid] then
+	if friend and (#Peer(friend).queue == 0 or text:find("^[OoUuDd]:")) then
+		local me, have = ns.Character(), Peer(friend).have
+		if me and have and have[me.guid] then
 			-- From now on they look for this character too.
 			friend.told = friend.told or {}
 			friend.told[me.guid] = true
 		end
+		if have and #Peer(friend).queue == 0 and not Peer(friend).dirty then
+			for guid in pairs(friend.told or {}) do
+				if not have[guid] then
+					friend.told[guid] = nil -- taken back, and now they heard it
+				end
+			end
+		end
+	end
+	if friend and #Peer(friend).queue == 0 then
 		if Peer(friend).dirty then
 			ns.Push(friend)
 		elseif Peer(friend).leaving then
-			GoneOffline(friend)
+			if Peer(friend).have then
+				Say(name, "B:1")
+				GoneOffline(friend)
+			end
 		else
 			CheckLater(friend, not text:find("^[EN]:"))
 		end
@@ -1223,8 +1253,9 @@ function ns.Push(friend)
 		for _, entry in ipairs(ns.MyEntries()) do
 			mine[entry.key] = true
 		end
+		local skip = ns.Choice(friend).skip or {}
 		for guid in pairs(peer.held or {}) do
-			if not mine[guid] then
+			if not mine[guid] and not skip[guid] then
 				outline.keep = outline.keep or {}
 				outline.keep[#outline.keep + 1] = guid
 			end
@@ -1422,25 +1453,220 @@ end
 
 -- ---- Getting to know each other
 
--- "?" asks and "!" answers. Whoever is hidden says "q" and "a" instead: the other addon
--- then exchanges as always and shows them as offline. Older addons pass over those two,
--- because they would show it. All carry the secret the other side gave out, which
--- lets a friend's other characters in, and the secret for them to use.
-local function Hello(friend, name, kind, guess)
-	Say(name, ("%s:1:%s:%s"):format(kind, friend.theirSecret or "", friend.mySecret), (kind == "?" or kind == "q") and friend or nil, guess)
+-- "?" asks, "!" answers and "=" confirms:
+--   ?:2:<number>:<names of the keys>             who are you?
+--   !:2:<that number>:<own number>:<key>:<proof>
+--   =:2:<the second number>:<proof>
+-- Each proof needs the key, both numbers and both characters' names. So an old answer is
+-- worth nothing, and neither is one that was got out of somebody else. Whoever is hidden
+-- says "q" and "a" for the first two: the other addon then shows them as offline.
+--
+-- Without a key in common they make one. Whoever notices says "k" with the hash of a
+-- random half, gets the other half with "r", and then shows its own with "s". Neither can
+-- pick a half to get a certain code, so six digits are enough to compare.
+--
+-- Between Battle.net friends those three go over Battle.net, and the first one repeats the
+-- number that was whispered. So it comes from whoever plays that character.
+--
+-- Version 1 greetings had the secrets themselves in them. They prove nothing any more.
+local asks, answers, offers, replies = {}, {}, {}, {} -- by the other character's name
+local serial = 0 -- what came first
+
+-- The game may write a name with other spaces, quotes or the realm.
+local function Bare(name)
+	return Squeeze((name or ""):gsub("%-[^%-]*$", ""))
+end
+
+local function KeysOf(who)
+	local list = {}
+	for index, key in ipairs(who.keys or {}) do
+		list[index] = key
+	end
+	return list
+end
+
+local function HasKey(who, key)
+	for _, other in ipairs(who.keys or {}) do
+		if other == key then
+			return true
+		end
+	end
+	return false
+end
+
+-- The newest comes first. A friend with two accounts, or one who started over, has more.
+local MOST_KEYS = 6
+local function AddKey(who, key)
+	local keys = { key }
+	for _, other in ipairs(who.keys or {}) do
+		if other ~= key and #keys < MOST_KEYS then
+			keys[#keys + 1] = other
+		end
+	end
+	who.keys = keys
+end
+
+-- ---- Who can vouch for a friend
+--
+-- A new key needs a yes from the owner, who compares a code. Unless something better than
+-- a name says who it is: a sheet, or Battle.net.
+
+-- Two friends with the app who added each other's sheets: both apps come to the same key,
+-- and only the owners of those sheets can. See connect.rs. Only links that fit the account
+-- being played count, so nobody hears from an account that isn't in the sheet.
+local function MyAccountKey()
+	for _, source in ipairs(ns.shared and ns.shared.sources or {}) do
+		if source.mine then
+			for guid in pairs(source.characters) do
+				if ns.db.characters[guid] then
+					return source.key
+				end
+			end
+		end
+	end
+end
+
+local function Links(friend)
+	local chosen, same, account, names = {}, {}, nil, nil
+	for _, link in ipairs(friend.kind ~= "own" and ns.shared and ns.shared.links or {}) do
+		account = account or MyAccountKey() or "none"
+		if ns.IsHex(link.key, 32) and (not link.accounts or link.accounts[account]) then
+			if link.inGame and Key(link.inGame) == Key(friend.added) then
+				chosen[#chosen + 1] = link
+			elseif not link.inGame then
+				names = names or NamesOf(friend)
+				for _, name in ipairs(link.names) do
+					if names[Key(name)] then
+						same[#same + 1] = link
+						break
+					end
+				end
+			end
+		end
+	end
+	-- The owner's own accounts on this computer. Both have to say that they are.
+	if friend.kind == "own" and ns.shared and ns.IsHex(ns.shared.ownKey, 32) then
+		local id = ns.KeyID(ns.shared.ownKey)
+		chosen[1] = { key = ns.shared.ownKey, mine = id, theirs = id, inGame = friend.added }
+	end
+	return #chosen > 0 and chosen or same
+end
+
+-- Whoever was only added and never answered yet: adding them was the approval.
+local function IsNew(friend)
+	return not (friend.keys or friend.linked or friend.theirSecret or friend.ended)
+end
+
+-- Anyone can write a friend's character into their own sheet. So it only counts by itself
+-- when the owner said whose sheet it is. Otherwise they are asked, without a code.
+local function Vouches(link, friend)
+	return HasKey(friend, link.key) or not friend.ended and (link.inGame ~= nil or IsNew(friend))
+end
+
+-- Battle.net messages go to an account instead of a name. What the game says about one.
+local function Battle(wanted)
+	if not (C_BattleNet and C_BattleNet.GetFriendNumGameAccounts and C_BattleNet.GetFriendGameAccountInfo and C_BattleNet.GetFriendAccountInfo and BNGetNumFriends) then
+		return
+	end
+	for index = 1, ns.Clean((BNGetNumFriends())) or 0 do
+		for at = 1, ns.Clean(C_BattleNet.GetFriendNumGameAccounts(index)) or 0 do
+			local game = C_BattleNet.GetFriendGameAccountInfo(index, at)
+			local id, name, guid = game and ns.Clean(game.gameAccountID), game and ns.Clean(game.characterName), game and ns.Clean(game.playerGuid)
+			if id and type(name) == "string" and wanted(id, name, guid) then
+				local account = C_BattleNet.GetFriendAccountInfo(index)
+				local tag = account and ns.Clean(account.battleTag)
+				if type(tag) == "string" and tag ~= "" then
+					return { id = id, guid = guid, name = tag:gsub("#.*$", ""):gsub("|", ""), tag = ns.Hash("tag\n" .. tag):sub(1, 16) }
+				end
+			end
+		end
+	end
+end
+
+-- The Battle.net friend who plays this character now. The game may give only the first name:
+-- whoever it is has to know what was whispered to the whole one.
+local function OnBattleNet(name)
+	local first = Squeeze(name:match("^%S+") or name)
+	return Battle(function(_, found) return Bare(found) == Bare(name) end) or Battle(function(_, found) return Squeeze(found) == first end)
+end
+
+local function SendBattle(id, text)
+	local send = C_BattleNet and C_BattleNet.SendGameData or BNSendGameData
+	if not send or not CanSend() then
+		return false
+	end
+	local ok, result = pcall(send, id, PREFIX, text)
+	return ok and (result == nil or result == true or result == (R.Success or 0))
+end
+
+-- Whether Battle.net says it's the one from before: the same account, or the very same
+-- character. Someone who took the name has a character with another number.
+local function IsSame(friend, name, battle)
+	if friend.tags then
+		return friend.tags[battle.tag] == true
+	end
+	local char = battle.guid and friend.characters[battle.guid]
+	return char ~= nil and char.name ~= nil and Key(ns.FullName(char)) == Key(name)
+end
+
+local function Remember(friend, battle)
+	if battle and friend.kind ~= "own" then
+		friend.tags = friend.tags or {}
+		friend.tags[battle.tag] = true
+	end
+end
+
+-- who: a friend, or someone who was removed and has to hear it.
+local MOST_IDS = 14 -- what fits in a message
+local function Ask(who, name, kind, friend, guess)
+	local list, there = {}, {}
+	local function add(id)
+		if not there[id] and #list < MOST_IDS then
+			list[#list + 1], there[id] = id, true
+		end
+	end
+	for _, key in ipairs(KeysOf(who)) do
+		add(ns.KeyID(key))
+	end
+	-- One that waits for approval here counts as known, so they don't make another.
+	if who.broken then
+		add(ns.KeyID(who.broken.key))
+	end
+	-- Names their own sheet to them, which only tells something to whoever has it.
+	for _, link in ipairs(friend and Links(friend) or {}) do
+		if not HasKey(friend, link.key) and (not friend.keys or Vouches(link, friend)) then
+			add(link.theirs)
+		end
+	end
+	local ask = asks[Bare(name)]
+	if not ask or ask.who ~= who then
+		serial = serial + 1
+		ask = { who = who, name = name, number = ns.RandomHex(), serial = serial }
+		asks[Bare(name)] = ask
+	end
+	Say(name, ("%s:2:%s:%s"):format(kind, ask.number, table.concat(list, ",")), friend, guess)
+end
+
+function Hello(friend, name, kind, guess)
+	Ask(friend, name, kind, friend, guess)
 end
 
 -- Between the owner's own accounts there is nothing to hide.
 local function Quietly(friend)
 	return ns.IsHidden() and not ns.IsOwn(friend)
 end
-local function Asking(friend)
+function Asking(friend)
 	return Quietly(friend) and "q" or "?"
 end
 
 -- Nothing is sent to whoever stopped sharing, or has to be approved again.
 local function Closed(friend)
-	return friend.ended or friend.broken ~= nil
+	return friend.ended or friend.broken ~= nil and not friend.keys
+end
+
+-- Paired before there were keys. Both sides approve each other once more.
+local function IsOld(friend)
+	return friend.linked and not friend.keys
 end
 
 function ns.Greet(friend)
@@ -1449,11 +1675,11 @@ function ns.Greet(friend)
 	end
 	local names, me, last = NamesOf(friend), MyName(), friend.last and Key(friend.last)
 	-- The one they played last comes first. An answer calls off the rest.
-	if last and names[last] then
+	if last and names[last] and not (friend.broken and Key(friend.broken.name) == last) then
 		Hello(friend, names[last], Asking(friend))
 	end
 	for key, name in pairs(names) do
-		if key ~= last and (not me or key ~= Key(me)) then
+		if key ~= last and (not me or key ~= Key(me)) and not (friend.broken and Key(friend.broken.name) == key) then
 			Hello(friend, name, Asking(friend), last ~= nil and names[last] ~= nil)
 		end
 	end
@@ -1593,8 +1819,9 @@ local function Forget(friend)
 	friend.parts, friend.characters, friend.recipes, friend.sums = {}, {}, {}, {}
 end
 
--- Every secret this friend may use for this player. There is more than one when two of
--- the owner's accounts paired with them separately.
+-- "mySecret" is this friendship's number, also for the owner's other accounts. It was the
+-- proof once. Now it only tells them that two entries are one person. There is more than
+-- one when two of the owner's accounts paired with them separately.
 local function Secrets(friend)
 	local all = { [friend.mySecret] = true }
 	for secret in pairs(friend.also or {}) do
@@ -1615,7 +1842,7 @@ end
 -- Whoever is removed while they can't hear it is told the next time both are online.
 -- Until then their addon keeps what it has and goes on greeting this one.
 local function RememberStop(friend)
-	if not friend.theirSecret then
+	if not friend.keys and not friend.theirSecret then
 		return
 	end
 	local names = {}
@@ -1625,7 +1852,7 @@ local function RememberStop(friend)
 	if friend.last then
 		names[Key(friend.last)] = true
 	end
-	local stop = { theirs = friend.theirSecret, last = friend.last, names = names, told = ns.Copy(friend.told or {}) }
+	local stop = { keys = friend.keys, theirs = friend.theirSecret, last = friend.last, names = names, told = ns.Copy(friend.told or {}) }
 	for secret in pairs(Secrets(friend)) do
 		ns.db.stopped[secret] = stop
 	end
@@ -1640,26 +1867,34 @@ local function FriendAgain(stop)
 	end
 end
 
--- Older addons understand this too: a greeting, and then the end. Only said by
--- characters they already knew, so nobody learns about another one.
-local function SayStop(name, secret, stop)
+-- Only said by characters they already knew, so nobody learns about another one.
+local function MayStop(stop)
 	local me = ns.Character()
-	if me and stop.told[me.guid] and not ns.IsHidden() and not Unsure() then
-		Say(name, ("!:1:%s:%s"):format(stop.theirs, secret))
-		Say(name, "X:1")
+	return me ~= nil and stop.told[me.guid] and not ns.IsHidden() and not Unsure()
+end
+
+-- From before there were keys: all they can do with it is stop showing what they have.
+local function StopOld(name, stop)
+	if MayStop(stop) then
+		stop.heard = true
+		Say(name, "x:2")
 	end
 end
 
 -- After logging in, for those who didn't get in touch since.
 local function SayStops()
-	for secret, stop in pairs(ns.db.stopped) do
-		if stop.last and not stop.heard and not FriendAgain(stop) then
-			SayStop(stop.last, secret, stop)
+	for _, stop in pairs(ns.db.stopped) do
+		if stop.last and not stop.heard and not FriendAgain(stop) and MayStop(stop) then
+			if stop.keys then
+				Ask(stop, stop.last, "?")
+			else
+				StopOld(stop.last, stop)
+			end
 		end
 	end
 end
 
--- After they stopped sharing. Without the old secret it is a new request to them.
+-- After they stopped sharing. Without the old key it is a new request to them.
 function ns.AskAgain(friend)
 	friend.ended = nil
 	ns.Greet(friend)
@@ -1679,6 +1914,9 @@ function ns.RemoveFriend(friend)
 	end
 	peers[friend] = nil
 	RememberStop(friend)
+	if not ns.IsOwn(friend) and (friend.sheet or ns.shared and next(ns.shared.sheets or {})) then
+		ns.Print("If " .. ns.FriendName(friend) .. " can also open one of your Google Sheets, take that back in Google: open the sheet and press Share.")
+	end
 	-- So the owner's other accounts forget them too.
 	for secret in pairs(Secrets(friend)) do
 		ns.db.removed[secret] = GetServerTime()
@@ -1693,16 +1931,10 @@ function ns.DismissRequest(key)
 	Changed()
 end
 
--- The secret comes first: only the paired friend has it, on any character. Whoever lost
--- their data comes without it, and is found by name: the one that was added, the one they
--- played last, or another one they shared. A name alone is no proof, see IsProven.
-local function FindFriend(name, secret)
+-- The one that was added, the one they played last, or another one they shared. A name
+-- alone is no proof, so this only finds out whom to ask.
+local function FindFriend(name)
 	local friends = ns.db.friends
-	for _, friend in ipairs(friends) do
-		if secret ~= "" and (friend.mySecret == secret or friend.also and friend.also[secret]) then
-			return friend
-		end
-	end
 	name = Key(name)
 	for _, friend in ipairs(friends) do
 		if Key(friend.added) == name then
@@ -1719,8 +1951,34 @@ local function FindFriend(name, secret)
 			return friend
 		end
 	end
-	local stop = ns.db.stopped[secret]
-	return stop and FriendAgain(stop)
+end
+
+-- Whom a key belongs to, on any character: a friend, or someone who was removed.
+local function FindKey(wanted)
+	for _, friend in ipairs(ns.db.friends) do
+		for _, key in ipairs(friend.keys or {}) do
+			if wanted[ns.KeyID(key)] then
+				return friend, key
+			end
+		end
+	end
+	for _, friend in ipairs(ns.db.friends) do
+		if friend.broken and wanted[ns.KeyID(friend.broken.key)] then
+			return friend -- not approved here yet
+		end
+	end
+	for _, stop in pairs(ns.db.stopped) do
+		for _, key in ipairs(stop.keys or {}) do
+			if wanted[ns.KeyID(key)] then
+				local friend = FriendAgain(stop)
+				if friend then
+					-- Removed and added again, and it's still them.
+					AddKey(friend, key)
+				end
+				return friend or stop, key
+			end
+		end
+	end
 end
 
 -- Someone can be added by one character and answer on another. That is one
@@ -2109,6 +2367,20 @@ local function ReadOutline(friend, content)
 		end
 	end
 	friend.parts, friend.shared = parts, shared
+	-- Recipes are kept once for all of their characters. Those nobody has any more go too.
+	local known = {}
+	for _, char in pairs(friend.characters) do
+		for _, profession in ipairs(char.recipes or {}) do
+			for key in pairs(profession.known) do
+				known[key] = true
+			end
+		end
+	end
+	for key in pairs(friend.recipes) do
+		if not known[key] then
+			friend.recipes[key] = nil
+		end
+	end
 end
 
 -- The copy that is here, the way the owner's addon packs it.
@@ -2260,7 +2532,7 @@ local function AsAccount(value)
 end
 
 -- Pairing is between people. The owner's accounts pass their friends on to each
--- other, with the secrets that prove who they are, so nobody is added twice.
+-- other, with the keys that prove who they are, so nobody is added twice.
 function ns.PassOnFriends(account)
 	local key, list, removed = AccountKey(account), {}, {}
 	for _, friend in ipairs(ns.db.friends) do
@@ -2268,7 +2540,7 @@ function ns.PassOnFriends(account)
 			local choice = friend.choice
 			list[#list + 1] = {
 				added = friend.added, label = friend.label, last = friend.last, sheet = friend.sheet, changed = friend.changed or 0, linked = friend.linked,
-				mySecret = friend.mySecret, theirSecret = friend.theirSecret, parts = Parts(choice), auto = choice.auto, accountNames = choice.accountNames, whileHidden = choice.whileHidden,
+				mySecret = friend.mySecret, theirSecret = friend.theirSecret, keys = friend.keys, parts = Parts(choice), auto = choice.auto, accountNames = choice.accountNames, whileHidden = choice.whileHidden,
 				skip = Listed(choice.skip), seen = Listed(choice.seen), mine = AsAccount(ns.AccountChoice(choice, "me")), yours = AsAccount(choice.own[key]),
 			}
 		end
@@ -2337,6 +2609,19 @@ local function ReadFriends(account, content)
 			if friend and not friend.theirSecret and row.theirSecret ~= friend.endedSecret and type(row.theirSecret) == "string" and row.theirSecret:match("^%x+$") and #row.theirSecret <= 32 then
 				friend.theirSecret, friend.linked, friend.last = row.theirSecret, row.linked == true, Text(row.last, 60)
 				touched[#touched + 1] = friend
+			end
+			if friend and not friend.ended and friend.kind ~= "own" then
+				local had = friend.keys
+				for index = 1, type(row.keys) == "table" and MOST_KEYS or 0 do
+					local new = row.keys[index]
+					if ns.IsHex(new, 32) and not HasKey(friend, new) and not (friend.endedKeys and friend.endedKeys[new]) then
+						AddKey(friend, new)
+						touched[#touched + 1] = friend
+					end
+				end
+				if friend.broken and (not had and friend.keys or HasKey(friend, friend.broken.key)) then
+					friend.broken = nil -- approved on the other account
+				end
 			end
 			-- The latest choice counts, whichever account it was made on.
 			if friend and changed > (friend.changed or 0) then
@@ -2438,30 +2723,24 @@ local function Request(name)
 	Changed()
 end
 
--- Whether a greeting is from the one this friend was paired with: it carries the secret
--- they got from here, or the one they gave. Someone added here who never answered yet has
--- neither, and adding them was the approval.
-local function IsProven(friend, secret, theirSecret)
-	return secret ~= "" and Secrets(friend)[secret] or friend.theirSecret == theirSecret
-		or friend.theirSecret == nil and not friend.ended or ns.db.stopped[secret] ~= nil and not friend.ended
-end
-
--- The right name without the secret. Their addon lost its data, or someone else has that
--- name now. Nothing is sent or read before the owner approves, and they did on their side
--- by adding this player again. What they sent earlier stays here.
-local function Break(friend, name, theirSecret)
+-- A key that waits for approval. Either their addon lost its data, or someone else has that
+-- name now, or both paired before there were keys. Nothing is sent or read before the
+-- owner approves. What they sent earlier stays here.
+-- by: what vouches for them, such as { "sheet", "Pip" }. Without it the owner compares the code.
+local function Break(friend, name, key, by)
 	local first = not friend.broken
-	friend.broken = { name = name, secret = theirSecret }
+	friend.broken = { name = name, key = key, by = by and by[1], who = by and by[2] }
 	local peer = Peer(friend)
 	if peer.online and peer.name and Key(peer.name) == Key(name) then
 		GoneOffline(friend)
 	end
 	if first then
 		ns.unanswered = true
-		ns.Print("The connection with " .. ns.FriendName(friend) .. " is broken. " .. ns.HowToOpen() .. " to approve it again.")
-		if ns.ShowBroken then
-			ns.ShowBroken()
-		end
+		ns.Print((IsOld(friend) and "Sharing with " .. ns.FriendName(friend) .. " is safer now, and has to be approved once. " or "The connection with " .. ns.FriendName(friend) .. " is broken. ")
+			.. ns.HowToOpen() .. (by and " to approve it." or IsOld(friend) and " to compare the code." or " to compare the code and approve it again."))
+	end
+	if ns.ShowBroken then
+		ns.ShowBroken()
 	end
 	Changed()
 end
@@ -2476,57 +2755,96 @@ function ns.SharingWaits()
 	return next(ns.db.requests) ~= nil
 end
 
-function ns.Reconnect(friend)
-	local broken = friend.broken
-	if not broken then
-		return
-	end
-	friend.theirSecret, friend.last, friend.linked = broken.secret, broken.name, true
+-- From now on this key proves that it's them.
+local function Approve(friend, name, key)
+	AddKey(friend, key)
+	friend.fresh, friend.last, friend.linked = key, name, true
 	-- They have to hear about every character again, and say again whether this is their
 	-- own account.
 	friend.broken, friend.ended, friend.endedSecret, friend.told, friend.theirKind = nil, nil, nil, nil, nil
 	GoneOffline(friend)
+	ns.QueuePush()
+end
+
+-- key: the one whose code the owner saw, in case another came in just then.
+function ns.Reconnect(friend, key)
+	local broken = friend.broken
+	if not broken or key and key ~= broken.key then
+		return
+	end
+	Approve(friend, broken.name, broken.key)
+	if MayTalk(friend) then
+		Hello(friend, broken.name, Asking(friend))
+	end
 	ns.Greet(friend)
 	Changed()
 end
 
-local function Greeted(name, kind, secret, theirSecret)
-	local friend = FindFriend(name, secret)
-	if not friend then
-		local stop = ns.db.stopped[secret]
-		if stop then
-			-- They didn't hear yet that it's over. An answer from them says that they did.
-			stop.theirs, stop.last = theirSecret, name
-			if kind == "?" or kind == "q" then
-				SayStop(name, secret, stop)
+-- A new key that both sides have now. Returns whether it counts already.
+local function Paired(friend, name, key, battle)
+	if IsNew(friend) then
+		AddKey(friend, key)
+		friend.fresh = key
+	elseif battle and not friend.ended and IsSame(friend, name, battle) then
+		Approve(friend, name, key)
+		ns.Print(ns.FriendName(friend) .. " is confirmed through Battle.net.")
+	else
+		-- Another Battle.net account than before is no help.
+		Break(friend, name, key, battle and not friend.tags and { "battle", battle.name } or nil)
+		return false
+	end
+	Remember(friend, battle)
+	Changed()
+	return true
+end
+
+-- They proved a key that came from the app. Returns whether that is enough.
+local function Accept(friend, name, key)
+	if HasKey(friend, key) then
+		return true
+	end
+	for _, link in ipairs(Links(friend)) do
+		if link.key == key then
+			if not Vouches(link, friend) then
+				Break(friend, name, key, { "sheet", link.person })
+				return false
+			elseif IsNew(friend) then
+				AddKey(friend, key)
+			else
+				Approve(friend, name, key)
 			end
-		elseif kind == "?" then
-			Request(name)
+			return true
 		end
-		return
 	end
-	if not IsProven(friend, secret, theirSecret) then
-		Break(friend, name, theirSecret)
-		return
-	elseif friend.ended then
-		-- They repeat that they stopped, until they know that it arrived.
-		if kind == "!" and MayTalk(friend) then
-			Say(name, "X:1")
+	return false
+end
+
+local function Known(who)
+	for _, friend in ipairs(ns.db.friends) do
+		if friend == who then
+			return true
 		end
-		return
-	elseif not MayTalk(friend) then
-		return
 	end
+	return false
+end
+
+-- Both proved it. Everything else starts here.
+local function Begin(friend, name, quiet, new)
 	if friend.broken and Key(friend.broken.name) == Key(name) then
 		friend.broken = nil -- they have their data back
 	end
 	local peer = Peer(friend)
 	-- A new greeting means a new start on their side, also after a crash.
 	peer.name, peer.online, peer.heard, peer.here = name, true, GetTime(), nil
-	peer.quiet = kind == "q" or kind == "a" or nil
+	peer.quiet = quiet or nil
 	peer.have, peer.outline, peer.incoming, peer.queue = nil, nil, nil, {}
 	peer.version, peer.ahead, peer.rows, peer.plain, peer.checked, peer.mended, peer.progress, peer.takesProgress, peer.takesDeeds, peer.takesLegacy, peer.takesTalents, peer.takesHistory, peer.takesExperience, peer.takesQuests = nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
-	friend.theirSecret, friend.linked, friend.last = theirSecret, true, name
+	peer.behind, peer.refused, peer.leaving = nil, nil, Owes(friend)
+	serial = serial + 1
+	peer.began = serial
+	-- A key that was still being made isn't needed any more.
+	offers[Bare(name)], replies[Bare(name)] = nil, nil
+	friend.linked, friend.last, friend.fresh = true, name, nil
 	for _, list in ipairs({ hellos, guesses }) do
 		for index = #list, 1, -1 do
 			if list[index].friend == friend then
@@ -2534,13 +2852,307 @@ local function Greeted(name, kind, secret, theirSecret)
 			end
 		end
 	end
-	if kind == "?" or kind == "q" then
-		Hello(friend, name, Quietly(friend) and "a" or "!")
+	Remember(friend, Battle(function(_, _, guid)
+		local char = guid and friend.characters[guid]
+		return char ~= nil and char.name ~= nil and Key(ns.FullName(char)) == Key(name)
+	end))
+	peer.queue[1] = "I:2:" .. friend.mySecret
+	if new then
+		peer.queue[2] = "N:new"
 	end
 	SendKind(friend)
 	SendVersion(friend)
 	SendHave(friend)
 	Changed()
+end
+
+-- since: when this side last asked. Both ask at the same time after logging in, and then
+-- the second proof starts nothing anew.
+local function Proven(who, name, quiet, since, new)
+	if not Known(who) then
+		-- Removed here, and now they hear it.
+		who.heard = true
+		Say(name, "X:1")
+		return
+	end
+	local peer = Peer(who)
+	if not (peer.online and peer.name and Key(peer.name) == Key(name) and (peer.began or 0) > since) then
+		Begin(who, name, quiet, new)
+	end
+end
+
+-- Someone with the right name and the wrong answer.
+local function Refuse(who)
+	if Known(who) then
+		Peer(who).refused = true
+		Changed()
+	end
+end
+
+local GREET = {}
+GREET["?"] = function(name, me, rest, kind)
+	local number, list = rest:match("^(%x+):([%x,]*)$")
+	if not ns.IsHex(number, 32) then
+		return
+	end
+	local friend, wanted = FindFriend(name), {}
+	for id in list:gmatch("%x+") do
+		wanted[id] = true
+	end
+	-- "may" also takes sheets that the owner has to be asked about.
+	local function fromApp(may)
+		for _, link in ipairs(friend and Links(friend) or {}) do
+			if (wanted[link.mine] or wanted[ns.KeyID(link.key)]) and (may or Vouches(link, friend)) then
+				return friend, link.key
+			end
+		end
+	end
+	local who, key = fromApp(false)
+	if not who then
+		who, key = FindKey(wanted)
+	end
+	if not who then
+		who, key = fromApp(true)
+	end
+	if who then
+		if not key or Known(who) and not MayTalk(who) or not Known(who) and not MayStop(who) then
+			return
+		end
+		serial = serial + 1
+		local mine = ns.RandomHex()
+		answers[Bare(name)] = { who = who, key = key, number = mine, theirs = number, quiet = kind == "q", serial = serial }
+		Say(name, ("%s:2:%s:%s:%s:%s"):format(Known(who) and Quietly(who) and "a" or "!", number, mine, ns.KeyID(key), ns.Prove(key, "answer", number, mine, me, Bare(name))))
+		return
+	end
+	if friend then
+		serial = serial + 1
+		Peer(friend).unproven = serial
+	else
+		for _, stop in pairs(ns.db.stopped) do
+			if not stop.keys and not stop.heard and stop.names[Key(name)] then
+				StopOld(name, stop)
+				return
+			end
+		end
+		if kind == "?" then
+			Request(name)
+		end
+		return
+	end
+	if not MayTalk(friend) or Owes(friend) then
+		return
+	elseif list == "" and (friend.keys or friend.broken) then
+		-- Sent before they had the key, or they lost it. If so, this makes them offer one.
+		Hello(friend, name, Asking(friend))
+	else
+		local half = ns.RandomHex()
+		local offer = { friend = friend, name = name, half = half, hash = ns.Hash(half), at = GetTime() }
+		offers[Bare(name)] = offer
+		local battle = friend.kind ~= "own" and OnBattleNet(name)
+		if battle and SendBattle(battle.id, ("k:2:%s:%s"):format(offer.hash, number)) then
+			offer.via = battle.id
+			C_Timer.After(10, function()
+				if offers[Bare(name)] == offer and Known(friend) and MayTalk(friend) then
+					-- No answer. It wasn't them, or this game doesn't pass it on.
+					offer.again, offer.at = true, GetTime()
+					Say(name, "k:2:" .. offer.hash .. ":again")
+				end
+			end)
+		else
+			Say(name, "k:2:" .. offer.hash)
+		end
+	end
+end
+GREET.q = GREET["?"]
+
+GREET["!"] = function(name, me, rest, kind)
+	local number, theirs, id, proof = rest:match("^(%x+):(%x+):(%x+):(%x+)$")
+	local ask = asks[Bare(name)]
+	if not ask or ask.number ~= number or not ns.IsHex(theirs, 32) then
+		return
+	end
+	local keys = KeysOf(ask.who)
+	for _, link in ipairs(Known(ask.who) and Links(ask.who) or {}) do
+		keys[#keys + 1] = link.key
+	end
+	for _, key in ipairs(keys) do
+		if ns.KeyID(key) == id then
+			if ns.Prove(key, "answer", number, theirs, Bare(name), me) ~= proof then
+				Refuse(ask.who)
+				return
+			elseif Known(ask.who) and not MayTalk(ask.who) then
+				return
+			end
+			asks[Bare(name)] = nil
+			local new = Known(ask.who) and not HasKey(ask.who, key)
+			if new and not Accept(ask.who, name, key) then
+				return
+			end
+			Say(name, ("=:2:%s:%s"):format(theirs, ns.Prove(key, "confirm", number, theirs, me, Bare(name))))
+			Proven(ask.who, name, kind == "a", ask.serial, new)
+			return
+		end
+	end
+end
+GREET.a = GREET["!"]
+
+GREET["="] = function(name, me, rest)
+	local number, proof = rest:match("^(%x+):(%x+)$")
+	local answer = answers[Bare(name)]
+	if not answer or answer.number ~= number then
+		return
+	end
+	answers[Bare(name)] = nil
+	if ns.Prove(answer.key, "confirm", answer.theirs, number, Bare(name), me) ~= proof then
+		Refuse(answer.who)
+	elseif not Known(answer.who) then
+		Proven(answer.who, name)
+	elseif MayTalk(answer.who) then
+		local new = not HasKey(answer.who, answer.key)
+		if Accept(answer.who, name, answer.key) then
+			Proven(answer.who, name, answer.quiet, answer.serial, new)
+		end
+	end
+end
+
+-- ---- Making a key
+
+-- via: the Battle.net game account it came from, or nil for a whisper. It goes back the same way.
+local function Back(name, via, text)
+	if via then
+		SendBattle(via, text)
+	else
+		Say(name, text)
+	end
+end
+
+GREET.k = function(name, me, rest, _, via)
+	local hash, again = rest:match("^(%x+)(.*)$")
+	local friend, offer, reply = FindFriend(name), offers[Bare(name)], replies[Bare(name)]
+	if not friend or not ns.IsHex(hash, 64) or not MayTalk(friend) or Owes(friend) then
+		return
+	end
+	local peer = Peer(friend)
+	if peer.online and peer.name and Key(peer.name) == Key(name) and peer.began > (peer.unproven or 0) then
+		return -- from before they proved it another way
+	elseif offer and GetTime() - offer.at < 60 then
+		-- Both noticed at once. What began on Battle.net comes first, and then the first
+		-- name's offer, on both sides.
+		local mine, theirs = offer.via ~= nil, via ~= nil or again == ":again"
+		if mine and not theirs or mine == theirs and me < Bare(name) then
+			return
+		end
+	end
+	offers[Bare(name)] = nil
+	if not reply or reply.hash ~= hash or reply.friend ~= friend then
+		reply = { friend = friend, hash = hash, half = ns.RandomHex(), name = name }
+		replies[Bare(name)] = reply
+	end
+	-- The same offer can come both ways. Then either goes on.
+	if via then
+		reply.via = via
+	else
+		reply.whispered = true
+	end
+	Back(name, via, ("r:2:%s:%s"):format(hash:sub(1, 16), reply.half))
+end
+
+local function NewKey(first, second)
+	return ns.Hash("key\n" .. first .. "\n" .. second):sub(1, 32)
+end
+
+local function Account(via)
+	return via and Battle(function(id) return id == via end)
+end
+
+GREET.r = function(name, _, rest, _, via)
+	local hash, half = rest:match("^(%x+):(%x+)$")
+	local offer = offers[Bare(name)]
+	if not offer or offer.via ~= via and not (offer.again and not via) or offer.hash:sub(1, 16) ~= hash or not ns.IsHex(half, 32) or not Known(offer.friend) then
+		return
+	end
+	offers[Bare(name)], replies[Bare(name)] = nil, nil
+	Back(name, via, "s:2:" .. offer.half)
+	if Paired(offer.friend, name, NewKey(offer.half, half), Account(via)) and MayTalk(offer.friend) then
+		Hello(offer.friend, name, Asking(offer.friend))
+	end
+end
+
+GREET.s = function(name, _, half, _, via)
+	local reply = replies[Bare(name)]
+	if not reply or reply.via ~= via and not (reply.whispered and not via) or not ns.IsHex(half, 32) or ns.Hash(half) ~= reply.hash or not Known(reply.friend) then
+		return
+	end
+	replies[Bare(name)], offers[Bare(name)] = nil, nil
+	if Paired(reply.friend, name, NewKey(half, reply.half), Account(via)) and via and MayTalk(reply.friend) then
+		-- Battle.net can be slower than the whisper that the other side sends next.
+		Hello(reply.friend, name, Asking(reply.friend))
+	end
+end
+
+-- Only for making a key. Everything else is whispered. Whoever plays the character that was
+-- asked knows its number, and nobody else does.
+local function ReceivedBattle(prefix, text, _, from)
+	prefix, text, from = ns.Clean(prefix), ns.Clean(text), ns.Clean(from)
+	if prefix ~= PREFIX or type(text) ~= "string" or type(from) ~= "number" or not ns.db or not MyName() then
+		return
+	end
+	local step, rest = text:match("^([krs]):2:(.*)$")
+	local name
+	if step == "k" then
+		local hash, number = rest:match("^(%x+):(%x+)$")
+		for _, ask in pairs(asks) do
+			if ask.number == number and Known(ask.who) then
+				name, rest = ask.name, hash
+			end
+		end
+	elseif step == "r" then
+		for key, offer in pairs(offers) do
+			name = offer.via == from and key or name
+		end
+		name = name and offers[name].name
+	elseif step == "s" then
+		for _, reply in pairs(replies) do
+			name = reply.via == from and reply.name or name
+		end
+	end
+	if name then
+		GREET[step](name, Bare(MyName()), rest, step, from)
+	end
+end
+
+-- They stopped sharing. What they sent goes.
+local function Ended(friend)
+	friend.ended, friend.endedSecret, friend.theirSecret = true, friend.theirSecret, nil
+	friend.endedKeys = friend.endedKeys or {}
+	for _, key in ipairs(friend.keys or {}) do
+		friend.endedKeys[key] = true
+	end
+	friend.keys, friend.fresh, friend.broken = nil, nil, nil
+	Forget(friend)
+	GoneOffline(friend)
+end
+
+-- An addon from before there were keys.
+local function GreetedOld(name, kind, secret, theirSecret)
+	local stop = ns.db.stopped[secret]
+	local friend = FindFriend(name)
+	if friend then
+		local peer = Peer(friend)
+		if not ns.IsConnected(friend) and not peer.behind and MayTalk(friend) then
+			peer.behind = true
+			Hello(friend, name, Asking(friend)) -- tells their addon that there is a newer one
+			Changed()
+		end
+	elseif stop then
+		-- That secret is worth nothing here any more, so it can go back to whoever sent it.
+		if kind ~= "!" and MayStop(stop) then
+			Say(name, ("!:1:%s:%s"):format(theirSecret, secret))
+			Say(name, "X:1")
+		end
+	elseif kind == "?" then
+		Request(name)
+	end
 end
 
 local function Received(prefix, text, channel, sender)
@@ -2550,7 +3162,7 @@ local function Received(prefix, text, channel, sender)
 	end
 	local test = text:match("^T:(%d+)$")
 	if test then
-		ns.TestArrived(test)
+		ns.TestArrived(test, Bare(sender) == Bare(MyName()))
 		return
 	end
 	-- Forever sends plain full names. Elsewhere a realm can follow.
@@ -2558,14 +3170,27 @@ local function Received(prefix, text, channel, sender)
 	local kind, secret, theirSecret = text:match("^([?!qa]):1:(%x*):(%x+)$")
 	if kind then
 		if #theirSecret <= 32 then
-			Greeted(name, kind, secret, theirSecret)
+			GreetedOld(name, kind, secret, theirSecret)
+		end
+		return
+	end
+	local step, rest = text:match("^(.):2:(.*)$")
+	if step and GREET[step] then
+		if MyName() then
+			GREET[step](name, Bare(MyName()), rest, step)
+		end
+		return
+	elseif text == "x:2" then
+		-- Removed there before there were keys. Nobody has to prove that.
+		local friend = FindFriend(name)
+		if friend and IsOld(friend) then
+			Ended(friend)
 		end
 		return
 	end
 	-- A greeting this version can't read yet: they have a much newer addon.
-	local ahead = tonumber(text:match("^[?!]:(%d%d?):") or 1) > 1
-	if ahead then
-		local friend = FindFriend(name, "")
+	if (tonumber(text:match("^[?!]:(%d%d?):")) or 2) > 2 then
+		local friend = FindFriend(name)
 		if friend then
 			Peer(friend).ahead = true
 			ns.SawVersion(nil)
@@ -2573,20 +3198,18 @@ local function Received(prefix, text, channel, sender)
 		end
 		return
 	end
-	for _, stop in pairs(ns.db.stopped) do
-		if stop.last and Key(stop.last) == Key(name) then
-			-- Their answer to the greeting that came with it.
-			stop.heard = true
-		end
-	end
 	for _, friend in ipairs(ns.db.friends) do
 		local peer = Peer(friend)
 		if friend.linked and peer.online and peer.name and Key(peer.name) == Key(name) and MayTalk(friend) then
 			peer.heard = GetTime()
 			if text == "X:1" then
-				friend.ended, friend.endedSecret, friend.theirSecret = true, friend.theirSecret, nil
-				Forget(friend)
-				GoneOffline(friend)
+				Ended(friend)
+			elseif text:find("^I:2:") then
+				local id = text:sub(5)
+				if id:find("^%x+$") and #id <= 32 and friend.theirSecret ~= id then
+					friend.theirSecret = id
+					ns.QueuePush()
+				end
 			elseif text == "B:1" then
 				GoneOffline(friend)
 				-- They may be playing on their other account as well.
@@ -2605,6 +3228,8 @@ local function Received(prefix, text, channel, sender)
 				if peer.version and not peer.quiet then
 					ns.SawCloseBefore(peer.version, text:sub(9))
 				end
+			elseif text == "N:new" then
+				friend.told = nil -- they started over, and know none of the characters here
 			elseif text == "C:1" then
 				peer.rows = true
 			elseif text == "N:progress" then
@@ -2668,14 +3293,22 @@ function ns.FriendStatus(friend)
 		return "You appear offline to them too. They still get your changes."
 	elseif not ns.IsOwn(friend) and friend.sheet and not ns.Choice(friend) then
 		return "The sheet you chose isn't there any more. Nothing is sent until you choose again."
-	elseif not MayTalk(friend) then
+	elseif Owes(friend) or not MayTalk(friend) then
 		return "Paused: you don't share the character you're playing now."
 	elseif friend.broken and not ns.IsConnected(friend) then
-		return "Broken. Nothing is sent or received until you approve this connection again."
+		return IsOld(friend) and "Waiting for your approval. Nothing is sent or received until then." or "Broken. Nothing is sent or received until you approve this connection again."
 	elseif friend.ended then
 		return name .. " stopped sharing with you, so neither of you gets anything from the other."
 	elseif peer.ahead and not ns.IsConnected(friend) then
 		return "Their addon is too new for yours. Update yours to share with them."
+	elseif peer.refused and not ns.IsConnected(friend) then
+		return "Someone with their name couldn't prove that it's them, so nothing is sent."
+	elseif peer.behind and not ns.IsConnected(friend) then
+		return "Their addon is too old for the new safety check. Sharing goes on once they update it."
+	elseif friend.fresh and not ns.IsConnected(friend) then
+		return "Waiting for " .. name .. " to approve you. The code is " .. ns.KeyCode(friend.fresh) .. ". Tell them outside the game, so they know it's you."
+	elseif IsOld(friend) then
+		return "Waiting. Sharing has a new safety check, and you both approve each other once. You both need the newest addon and have to be online."
 	elseif not friend.linked and friend.kind == "own" then
 		return "Waiting. On the other account, add " .. (MyName() or "this character") .. ". Both accounts have to be online."
 	elseif not friend.linked then
@@ -2734,6 +3367,22 @@ function ns.Chose(friend)
 	ns.ChoiceChanged(friend)
 end
 
+-- What still waits to be sent was packed before the choice. Nothing of it may go out now.
+local function DropWaiting(peer)
+	local left, dropped = {}, false
+	for _, text in ipairs(peer.queue) do
+		if text:find("^[OoUuDd]:") then
+			dropped = true
+		else
+			left[#left + 1] = text
+		end
+	end
+	if dropped then
+		-- It isn't known how much of it arrived, so they get everything that is shared now.
+		peer.queue, peer.have, peer.outline, peer.total = left, {}, nil, #left
+	end
+end
+
 -- After a different choice: whoever can't be reached now is caught up later.
 function ns.ChoiceChanged(friend)
 	local peer = Peer(friend)
@@ -2745,7 +3394,8 @@ function ns.ChoiceChanged(friend)
 		GoneOffline(friend)
 	elseif peer.online then
 		-- Hiding the character being played still has to be passed on, once.
-		peer.leaving = not MayTalk(friend)
+		peer.leaving = Owes(friend) or not MayTalk(friend)
+		DropWaiting(peer)
 		ns.Push(friend)
 	else
 		GoneOffline(friend)
@@ -2762,6 +3412,8 @@ frame:SetScript("OnEvent", function(_, event, ...)
 		receiving = true
 		Received(...)
 		receiving = false
+	elseif event == "BN_CHAT_MSG_ADDON" then
+		ReceivedBattle(...)
 	elseif event == "CHAT_MSG_SYSTEM" then
 		Heard((...))
 	elseif event == "BN_INFO_CHANGED" or event == "BN_CONNECTED" or event == "BN_DISCONNECTED" then
@@ -2815,7 +3467,7 @@ if C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix and C_EncodingUtil then
 	frame:RegisterEvent("PLAYER_LOGOUT")
 	frame:RegisterEvent("PLAYER_ENTERING_WORLD")
 	frame:RegisterEvent("CHAT_MSG_SYSTEM")
-	for _, event in ipairs({ "BN_INFO_CHANGED", "BN_CONNECTED", "BN_DISCONNECTED", "PLAYER_CAMPING", "PLAYER_QUITING" }) do
+	for _, event in ipairs({ "BN_CHAT_MSG_ADDON", "BN_INFO_CHANGED", "BN_CONNECTED", "BN_DISCONNECTED", "PLAYER_CAMPING", "PLAYER_QUITING" }) do
 		pcall(frame.RegisterEvent, frame, event)
 	end
 	C_Timer.NewTicker(LOOK, LookAgain)

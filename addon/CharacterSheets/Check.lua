@@ -31,9 +31,11 @@ function ns.RunCheck()
 	ns.RefreshWindow()
 end
 
-function ns.TestArrived(text)
+-- mine: whether the game writes the sender's name the way it is known here. Friends can't
+-- prove who they are otherwise, because the names are part of the proof.
+function ns.TestArrived(text, mine)
 	if text == token then
-		Finish("ok")
+		Finish(mine and "ok" or "name")
 	end
 end
 
@@ -41,6 +43,7 @@ local MESSAGES = {
 	waiting = { "Checking…", "todo" },
 	ok = { "Works", "done" },
 	busy = { "Can't be checked during a fight or right now. Try again in a minute.", "todo" },
+	name = { "The game writes your name in a way the addon doesn't know, so friends can't be confirmed", "error" },
 	lost = { "No answer from the game. Try again in a minute.", "error" },
 }
 
@@ -59,6 +62,8 @@ function ns.AddonLines()
 	end
 	local test = MESSAGES[messages or "waiting"]
 	lines[#lines + 1] = { "Sharing in the game", test[1], test[2], messagesDetail }
+	local proves = ns.CanProve()
+	lines[#lines + 1] = { "Safety check for friends", proves and "Works" or "This game calculates differently, so friends can't be confirmed", proves and "done" or "error" }
 	local knows = ns.KnowsHidden()
 	lines[#lines + 1] = { "Appear Offline", not knows and "The game doesn't tell addons right now, so sharing goes on" or ns.IsHidden() and "On, so nothing is shared" or "Off", knows and "done" or "todo" }
 	local trees, second = ns.TalentCheck()

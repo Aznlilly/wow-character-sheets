@@ -36,12 +36,9 @@ Double-click `build.cmd` in the main folder, or run it in a terminal. On Linux, 
 - `CharacterSheets`: the addon folder, for installing by hand.
 - `CharacterSheets-addon.zip`: the same folder, for sending to someone.
 
-Every build first checks versions. The app, the addon and the sheets each have their own, and only what changed since the last build gets a new one:
+Every build first checks versions. The app, the addon, the sheets and the website share one, and it goes up when the app, the addon or the sheets changed since the last build: 0.29.0 becomes 0.29.1, or 0.30.0 when `CHANGELOG.md` lists something "New" under "Next".
 
-- App and addon: 0.9.0 becomes 0.9.1, or 0.10.0 when `CHANGELOG.md` lists something "New" for it under "Next".
-- Sheets: 5 becomes 6 when their tabs, columns or looks change. Existing sheets are then laid out again.
-
-After the build, the notes under "Next" move to the new version. `versions.json` remembers what was built, so keep it. A new addon alone doesn't raise the app's version, although the app comes with it: the app's settings show both.
+After the build, the notes under "Next" move to the new version. `versions.json` remembers what was built, so keep it. When the tabs, columns or looks of the sheets change, existing sheets are laid out again.
 
 If the way the addon saves its data changes, raise `ns.schema` in `Core.lua`, add a step to `ns.upgrades`, and raise `SCHEMA` in `core/src/model.rs`.
 

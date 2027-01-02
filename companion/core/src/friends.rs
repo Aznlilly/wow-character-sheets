@@ -3,7 +3,7 @@
 //! unexpected is skipped.
 use crate::model::{is_secondary, picture_from_link, Challenge, Character, Deed, Experience, Quest, Step, QUEST_STATES, TalentTree, Milestone, Reputation, Talent, Container, Data, ItemInfo, Line, Message, Profession, Recipe, Stack, PROGRESS_GROUPS, PROGRESS_STATES, DONE, PARTS};
 use crate::quests::About;
-use crate::share::{read_time, QUEST_NUMBER, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, IN_USE, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, RESTING, SLOTS, TAB_IDS, CHECK, FIRST_DAY, Cell, Tab, XP};
+use crate::share::{read_time, QUEST_NUMBER, ALL_POINTS, BETWEEN, BY_THIS_ONE, DEEDS, IN_USE, LAYOUT, SHEET_VERSION, LINE_BREAK, NOT_RECORDED, NOT_SHARED, ONE_NEEDS_IT, PART_TIMES, PLACE, QUALITIES, RESTING, SLOTS, TAB_IDS, CHECK, CONNECTION, FIRST_DAY, Cell, Tab, XP};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -30,6 +30,9 @@ pub struct Shared {
     /// It says what its contents should add up to. Sheets before version 14 don't.
     #[serde(skip)]
     pub checked: bool,
+    /// The sheet's public key, see `connect`.
+    #[serde(skip)]
+    pub key: Option<String>,
 }
 
 /// The first sheet version with a checksum.
@@ -599,5 +602,8 @@ pub fn read(sheet_id: &str, sheet: &Sheet) -> Result<Shared, String> {
     // may be in another language.
     characters.iter_mut().for_each(|c| c.professions.sort_by_key(|p| is_secondary(p.id, &p.name)));
     let (checked, edited) = check(sheet_id, sheet);
-    Ok(Shared { checked, edited, title: sheet.title.clone(), data: Data { characters, items: items.known, recipes, quests, tooltips: items.tooltips, ..Default::default() }, sections, newer })
+    // Everyone who can open the sheet sees it, but only its owner can put one there.
+    let found: Vec<String> = states.iter().flat_map(|t| t.rows.iter().filter_map(|r| t.text(r, CONNECTION))).collect();
+    let key = found.first().filter(|k| crate::connect::valid(k) && found.iter().all(|other| other == *k)).cloned();
+    Ok(Shared { checked, edited, key, title: sheet.title.clone(), data: Data { characters, items: items.known, recipes, quests, tooltips: items.tooltips, ..Default::default() }, sections, newer })
 }

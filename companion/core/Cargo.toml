@@ -9,6 +9,7 @@ serde_json.workspace = true
 base64 = "0.22"
 getrandom = "0.3"
 sha2 = "0.10"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 url = "2"
 png = "0.18"
 regex = "1"

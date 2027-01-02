@@ -10,6 +10,27 @@ The app, the addon, the sheets and the website share one version. Write what cha
 
 ### Sheet
 
+## 0.31.0 (2027-01-02)
+
+### App
+
+- New: if you and a friend add each other's sheets, both apps confirm in the game that it's really the two of you. Nobody has to compare a code or approve anything, also after WoW was reinstalled. It works the same for your own WoW accounts on one computer.
+- New: a new sheet gets a suggested name with a silly codeword, like “My characters - Sneaky Fluffy Murloc Muffin”, so your friends' sheets don't all have the same name. You can still type your own. Sheets you already have keep their names.
+- Fix: when a friend takes their sheet back or deletes it, what was read from it is removed here and in the game. Until now the last copy stayed.
+- Fix: says that removing a sheet or a friend here doesn't stop people from opening a sheet you shared in Google.
+
+### Addon
+
+- New: nobody can pass as a friend by taking a character name that came free. Each connection has its own secret key, and both addons prove that they have it before anything is shared.
+- New: friends are confirmed through the sheets you added in the app, or else through Battle.net if you are friends there. Only when neither works do you both see a six-digit code to compare outside the game, and approve each other once.
+- New: sharing waits while one of you has an older addon, and says so.
+- Fix: when you stop sharing something while it's still being sent, the rest isn't sent any more.
+- Fix: a friend who was away when you stopped sharing a character hears it the next time you're both online, also if you only play that character.
+
+### Sheet
+
+- New: a hidden column with a public key, which lets a friend's app confirm in the game that this sheet is yours. It gives no access to anything, and every sheet has its own.
+
 ## 0.30.0 (2027-01-02)
 
 ### App

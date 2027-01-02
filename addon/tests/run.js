@@ -27,7 +27,7 @@ function client({ shared, from = dir }) {
   };
   const fire = (event, ...args) => {
     lua.lua_getglobal(L, to_luastring("Fire"));
-    for (const a of [event, ...args]) lua.lua_pushstring(L, Uint8Array.from(Buffer.from(a)));
+    for (const a of [event, ...args]) typeof a === "number" ? lua.lua_pushinteger(L, a) : lua.lua_pushstring(L, Uint8Array.from(Buffer.from(a)));
     call(args.length + 1);
   };
   run(read(__dirname, "client.lua"), "client.lua");
@@ -49,7 +49,7 @@ function client({ shared, from = dir }) {
 function world(people) {
   const players = {}, names = {}, online = {}, sent = {}, mailbox = [], log = [], unknown = [], shown = [];
   let drop = 0;
-  const wire = { change: message => [message] }; // what becomes of a message on its way
+  const wire = { change: message => [message], battle: {} }; // what becomes of a message on its way
   const begin = me => {
     const [name, shared, from] = people[me];
     const p = players[me] = client({ shared, from });
@@ -72,11 +72,19 @@ function world(people) {
       for (const out of wire.change(text)) mailbox.push([to, prefix, out, names[me]]);
       return 0;
     });
+    // Battle.net goes to whoever has that number, whatever they play. wire.battle: { player: number }.
+    p.give("BattleSend", (id, prefix, text) => {
+      const to = Object.keys(wire.battle).find(k => online[k] && wire.battle[k] === +id.toString());
+      log.push({ from: me, name: names[me], battle: to ?? "nobody", to: "", text: text.toString() });
+      if (!to || wire.battleDown) return to ? 0 : 12;
+      mailbox.push([to, prefix, text, wire.battle[me]]);
+      return 0;
+    });
     p.run(read(__dirname, "player.lua"), "player.lua");
     return p;
   };
   Object.keys(people).forEach(begin);
-  const deliver = () => { for (const [to, prefix, text, from] of mailbox.splice(0)) if (online[to]) players[to].fire("CHAT_MSG_ADDON", prefix, text, "WHISPER", from, names[to]); };
+  const deliver = () => { for (const [to, prefix, text, from] of mailbox.splice(0)) if (online[to]) typeof from === "number" ? players[to].fire("BN_CHAT_MSG_ADDON", prefix, text, "WHISPER", from) : players[to].fire("CHAT_MSG_ADDON", prefix, text, "WHISPER", from, names[to]); };
   const tell = () => {
     for (const [me, line] of unknown.splice(0)) {
       players[me].fire("CHAT_MSG_SYSTEM", line);
@@ -99,22 +107,12 @@ if (process.argv[2] === "crowd") {
   require("./crowd.js")(world, +process.argv[3] || 25, process.argv[4] === "basic");
   return;
 }
-if (process.argv[2] === "only") {
-  process.argv.slice(3).forEach(name => require(`./${name}.js`)(world)); // "node run.js only reinstall offline"
-  return;
-}
-client({ shared: true }).run(read(__dirname, "tests.lua"), "tests.lua");
-require("./sync.js")(world({ a: ["Mira Vale", false], b: ["Pip Oakhollow", true] }));
-require("./conflicts.js")(world);
-require("./progress.js")(world);
-require("./legacy.js")(world);
-require("./talents.js")(world);
-require("./history.js")(world);
-require("./experience.js")(world);
-require("./quests.js")(world);
-require("./offline.js")(world);
-require("./reinstall.js")(world);
-require("./hidden.js")(world);
-require("./pace.js")(world);
-require("./update.js")(world);
-require("./accounts.js")(world({ friend: ["Mira Vale", false], one: ["Pip Oakhollow", false], two: ["Bram Moss", false] }));
+const suites = {
+  tests: () => client({ shared: true }).run(read(__dirname, "tests.lua"), "tests.lua"),
+  sync: () => require("./sync.js")(world({ a: ["Mira Vale", false], b: ["Pip Oakhollow", true] })),
+  accounts: () => require("./accounts.js")(world({ friend: ["Mira Vale", false], one: ["Pip Oakhollow", false], two: ["Bram Moss", false] })),
+};
+for (const name of ["proof", "vouch", "revoke", "conflicts", "progress", "legacy", "talents", "history", "experience", "quests", "offline", "reinstall", "hidden", "pace", "update"]) suites[name] = () => require(`./${name}.js`)(world);
+// "node run.js only reinstall offline" runs those two. OLD, a previous addon folder, tests old and
+// new together. Except in reinstall.js, it has to be one that knows keys (Proof.lua).
+for (const name of process.argv[2] === "only" ? process.argv.slice(3) : Object.keys(suites)) suites[name]();

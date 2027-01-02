@@ -1,15 +1,15 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.30.0"
+ns.version = "0.31.0"
 -- The last version that changed the addon. The app and the addon share one version, so a
 -- new one can bring the same addon, and nobody has to hear of that or type /reload.
 -- `versions check` sets it.
-ns.changed = "0.30.0"
+ns.changed = "0.31.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
-ns.closeBefore = "0.19.0"
+ns.closeBefore = "0.31.0"
 ns.schema = 1 -- how the saved data is laid out
 -- What brings older saved data up to date: ns.upgrades[1] turns layout 1 into 2,
 -- and so on. Whoever raises ns.schema adds a step here. The companion app reads the
@@ -91,6 +91,19 @@ local function Mend(db)
 			end
 			for _, name in ipairs({ "skip", "own" }) do
 				friend.choice[name] = type(friend.choice[name]) == "table" and friend.choice[name] or {}
+			end
+			local keys = {}
+			for _, key in ipairs(type(friend.keys) == "table" and friend.keys or {}) do
+				keys[#keys + 1] = ns.IsHex(key, 32) and key or nil
+			end
+			friend.keys = #keys > 0 and keys or nil
+			-- Before there were keys it had none, and then they make one.
+			if type(friend.broken) ~= "table" or type(friend.broken.name) ~= "string" or not ns.IsHex(friend.broken.key, 32) then
+				friend.broken = nil
+			end
+			friend.tags = type(friend.tags) == "table" and next(friend.tags) and friend.tags or nil
+			if not ns.IsHex(friend.fresh, 32) then
+				friend.fresh = nil
 			end
 			friends[#friends + 1] = friend
 		end

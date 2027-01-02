@@ -1,14 +1,15 @@
 //! The app's settings and data, shared by the window and the background check.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
+use sheets_core::connect;
 use sheets_core::addon::{is_newer, version_number, Addon};
 use sheets_core::figure::{self, Figure};
 use sheets_core::friends::{self, Shared, Sheet};
-use sheets_core::google::{Google, Grant, OauthClient, SystemStore, NOTHING_CHOSEN, SHEET_GONE};
+use sheets_core::google::{Google, Grant, OauthClient, SystemStore, NOTHING_CHOSEN, SHEET_GONE, TAKEN_BACK};
 use sheets_core::handoff;
 use sheets_core::locate::{self, AddonState, Kept, NextStep, SavedFile};
 use sheets_core::model::{Character, Data, LiveFriend, SheetFriend, PARTS, SCHEMA};
-use sheets_core::share::{checksum, data_for, tabs, Cell, Share, Tab, FOR_THE_APP, LAYOUT};
+use sheets_core::share::{checksum, data_for, tabs, Cell, Scope, Share, Tab, FOR_THE_APP, LAYOUT};
 use sheets_core::updates::{self, New, Updates};
 use sheets_core::visual::{canvases, day_text, Canvas};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -44,6 +45,10 @@ struct Settings {
     /// game's files was lost there, because the addon never removes anything.
     recorded: BTreeMap<String, BTreeMap<String, Recorded>>,
     friends: Vec<Friend>,
+    /// The halves of the sheets' keys that stay here, by the share's id. See `connect`.
+    sheet_keys: BTreeMap<String, String>,
+    /// What the owner's own accounts on this computer know each other by in the game.
+    own_key: Option<String>,
     /// How often friends' sheets are read again. 0 is never, only when asked.
     friend_minutes: Option<u64>,
     /// Off by default: closing the window leaves the app in the tray.
@@ -65,6 +70,11 @@ struct Settings {
 }
 
 impl Settings {
+    fn equip(&mut self) {
+        connect::equip(&mut self.shares, &mut self.sheet_keys);
+        self.own_key = self.own_key.take().or_else(connect::own);
+    }
+
     /// 0 when nothing should happen by itself.
     fn update_hours(&self) -> u64 {
         if self.manual_updates { 0 } else { self.update_hours.unwrap_or(UPDATE_HOURS).max(1) }
@@ -210,10 +220,46 @@ impl Inner {
             let own = live.iter().filter(|(_, f, _)| f.own).flat_map(|(_, f, _)| f.dressed());
             text += &handoff::own_figures(own, figures);
         }
+        text += &handoff::links(&self.links(), self.settings.own_key.as_deref());
         text += &handoff::newest(&self.newest_addon, self.settings.manual_updates, self.newest_needs_close, self.restart_before.as_deref());
         let written = locate::write_shared(game, &text);
         // The game may be reading the file right now, so a failure is tried again.
         self.hand_off_at = written.is_err().then(|| Instant::now() + Duration::from_secs(30));
+    }
+
+    /// Nothing that was read from a friend's sheet stays here, or in the game.
+    fn forget_sheet(&mut self, folder: &Path, id: &str) {
+        if self.settings.friends.iter().any(|f| f.id == id) {
+            let _ = fs::remove_file(friend_file(folder, id));
+        }
+        if self.shared.remove(id).is_some() {
+            self.hand_off_at = Some(Instant::now());
+        }
+    }
+
+    /// Every pair of a friend's sheet and one of the owner's. The friend's app comes to the
+    /// same secret once they added that one.
+    fn links(&self) -> Vec<handoff::Link<'_>> {
+        let mut links = Vec::new();
+        for friend in &self.settings.friends {
+            let Some(shared) = self.shared.get(&friend.id).filter(|s| !s.edited) else { continue };
+            let Some(theirs) = &shared.key else { continue };
+            for share in self.settings.shares.iter().filter(|s| s.sheet_id.is_some()) {
+                let Some(mine) = &share.public_key else { continue };
+                let Some(secret) = self.settings.sheet_keys.get(&share.id).and_then(|own| connect::secret(own, theirs)) else { continue };
+                let accounts = self.data.characters.iter().filter(|c| share.includes(c)).map(|c| c.account.as_str()).collect();
+                links.push(handoff::Link {
+                    friend: &friend.name,
+                    in_game: friend.in_game.as_deref(),
+                    data: &shared.data,
+                    mine: connect::name(mine),
+                    theirs: connect::name(theirs),
+                    secret,
+                    accounts: (share.scope != Scope::All || !share.skip.is_empty()).then_some(accounts),
+                });
+            }
+        }
+        links
     }
 
     /// Friends who share in the game, with the account they share with and their
@@ -472,6 +518,10 @@ impl App {
             settings.app_version = Some(version.clone());
         }
         settings.shares.iter_mut().for_each(Share::upgrade);
+        let keys = (settings.sheet_keys.clone(), settings.own_key.clone());
+        settings.equip();
+        // New ones have to be saved, or friends would get others after every start.
+        let equipped = keys != (settings.sheet_keys.clone(), settings.own_key.clone());
         if !settings.game.as_ref().is_some_and(|g| g.is_dir()) {
             settings.game = locate::find_game();
         }
@@ -503,7 +553,7 @@ impl App {
             google: Mutex::new(Google::new(Default::default(), Box::new(SystemStore))),
             gave_up: AtomicBool::new(false),
         };
-        if updated {
+        if updated || equipped {
             let _ = app.save(&app.inner());
         }
         if let Some(program) = &app.program {
@@ -921,6 +971,7 @@ impl App {
                 inner.settings.shares.push(share);
             }
         }
+        inner.settings.equip();
         inner.hand_off_at = Some(Instant::now());
         self.save(&inner)?;
         Ok(id)
@@ -929,6 +980,7 @@ impl App {
     pub fn remove_share(&self, id: &str) -> Result<(), String> {
         let mut inner = self.inner();
         inner.settings.shares.retain(|s| s.id != id);
+        inner.settings.equip();
         inner.hand_off_at = Some(Instant::now());
         inner.share_errors.remove(id);
         self.save(&inner)
@@ -1094,8 +1146,11 @@ impl App {
         let (shared, sheet) = match result {
             Ok(read) => read,
             Err(e) => {
-                // Keeps showing what was read before.
+                // Keeps showing what was read before, unless they took it back.
                 if known.is_some() {
+                    if e == TAKEN_BACK {
+                        inner.forget_sheet(&self.folder, id);
+                    }
                     inner.friend_errors.insert(id.to_string(), e.clone());
                 }
                 return Err(e);
@@ -1200,12 +1255,8 @@ impl App {
 
     pub fn remove_friend(&self, id: &str) -> Result<(), String> {
         let mut inner = self.inner();
-        if inner.settings.friends.iter().any(|f| f.id == id) {
-            let _ = fs::remove_file(friend_file(&self.folder, id));
-        }
+        inner.forget_sheet(&self.folder, id);
         inner.settings.friends.retain(|f| f.id != id);
-        inner.shared.remove(id);
-        inner.hand_off_at = Some(Instant::now());
         inner.friend_errors.remove(id);
         self.save(&inner)
     }
@@ -1459,6 +1510,49 @@ mod tests {
             app.update();
             assert_eq!(installed(), if manual { "93.0.0" } else { "94.0.0" });
         }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn sheets_keep_their_keys_and_a_friend_gets_the_same_secret() {
+        let folder = std::env::temp_dir().join(format!("sheet-keys-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let share = |id: &str| Share { id: id.into(), name: id.into(), sheet_id: Some(id.into()), ..Default::default() };
+        let before = Settings { shares: vec![share("one"), share("two")], ..Default::default() };
+        fs::write(folder.join("settings.json"), serde_json::to_string(&before).unwrap()).unwrap();
+        let keys = || {
+            let app = App::load(folder.clone(), "1.0.0".into());
+            let inner = app.inner();
+            (inner.settings.shares.iter().map(|s| s.public_key.clone().unwrap()).collect::<Vec<_>>(), inner.settings.own_key.clone().unwrap())
+        };
+        let first = keys();
+        assert!(first == keys() && first.0[0] != first.0[1]);
+
+        let (mut friends, mut secrets) = (vec![share("theirs")], BTreeMap::new());
+        connect::equip(&mut friends, &mut secrets);
+        let app = App::load(folder.clone(), "1.0.0".into());
+        let mut inner = app.inner();
+        inner.settings.friends = vec![serde_json::from_value(serde_json::json!({ "id": "theirs", "name": "Pip" })).unwrap()];
+        inner.shared.insert("theirs".into(), Shared { key: friends[0].public_key.clone(), ..Default::default() });
+        let links = inner.links();
+        let expected: Vec<_> = first.0.iter().map(|mine| connect::secret(&secrets["theirs"], mine).unwrap()).collect();
+        assert_eq!(links.iter().map(|l| l.secret.clone()).collect::<Vec<_>>(), expected);
+        drop(links);
+
+        // The friend takes the sheet back: what was read from it goes, here and in the game.
+        let kept = friend_file(&folder, "theirs");
+        fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        fs::write(&kept, "{}").unwrap();
+        let before = inner.shared["theirs"].clone();
+        inner.hand_off_at = None;
+        inner.forget_sheet(&folder, "theirs");
+        assert!(!kept.exists() && inner.links().is_empty() && inner.hand_off_at.is_some() && inner.settings.friends.len() == 1);
+        inner.shared.insert("theirs".into(), before);
+
+        // A sheet that someone changed by hand vouches for nobody.
+        inner.shared.get_mut("theirs").unwrap().edited = true;
+        assert!(inner.links().is_empty());
+        drop(inner);
         fs::remove_dir_all(folder).unwrap();
     }
 

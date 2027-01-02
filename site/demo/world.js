@@ -232,12 +232,12 @@ function friend(id, name, minutes, sections, characters, more) {
 }
 const share = (id, name, parts, more) => ({ id, name, scope: "accounts", accounts: ["one", "two"], characters: [], skip: [], own: {}, auto: true, accountNames: false, sheetId: `demo-${id}`, title: null, publishedAt: NOW - 240, ...Object.fromEntries(PARTS.map(([key]) => [key, parts.includes(key)])), ...more });
 const EVERYTHING = PARTS.map(p => p[0]);
-const VERSION = "0.30.0";
+const VERSION = "0.31.0";
 const world = {
   game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: VERSION, addonStep: null, versions: { app: VERSION, addon: VERSION }, updates: { app: null, waiting: false, needsReload: false, checkedAt: NOW - 1800, problem: null }, updateHours: 6,
   data: DATA, dataError: null, lost: [], savedAt: NOW - 130, googleReady: true, signedIn: true, shareErrors: {}, friendMinutes: 15, quitOnClose: false, hideInGame: false,
   accounts: [{ id: "one", name: "Main", used: true, characters: 2, savedAt: NOW - 150 }, { id: "two", name: "Alts", used: true, characters: 2, savedAt: NOW - 3 * 86400 }],
-  shares: [share("a", "My characters", EVERYTHING, { accountNames: true }), share("b", "What I can craft", ["professions", "recipes"])],
+  shares: [share("a", "My characters - Sneaky Fluffy Murloc Muffin", EVERYTHING, { accountNames: true }), share("b", "What I can craft - Grumpy Dancing Kobold Teapot", ["professions", "recipes"])],
   friends: [friend("jo", "Jo", 6, ["gear", "bags", "professions", "recipes"], [
     person("pip", "", "Pip Lark", 58, "Human", "Priest", 0, 0, { gear: wear(58, "Cloth", ["Spirit", "Intellect", "Increases healing done by spells by up to 22."], [[1, "Halo of Plain Tin", 3, "crown"], [3, "Mantle of Kind Words", 3], [15, "Shawl of the Night Watch", 2], [5, "Vestments of Morning", 4], [10, "Gloves of Kind Words", 3], [6, "Cord of Plain Prayer", 2], [7, "Skirt of Morning", 3], [8, "Sandals of the Mile", 3], [11, "Ring of Second Chances", 4], [13, "Little Brass Bell", 3], [16, "Candlebearer", 3, "staff"], [18, "Wand of Low Light", 2, "wand"]]), bags: [filled(16, 7, [USABLE[1], USABLE[2], ...g("Sunpetal", "Silk Cloth", "Nightbell")])], professions: crafts([["Alchemy", 288], ["Herbalism", 291], ["First Aid", 300]]) }),
     person("oona", "", "Oona Moss", 33, "Dwarf", "Hunter", 0, 0, { gear: wear(33, "Leather", ["Agility", "Stamina", ""], [[1, "Hood of the Tall Grass", 2, "hood"], [3, "Trailworn Spaulders", 2], [5, "Trailworn Jerkin", 2], [7, "Trailworn Chaps", 2], [8, "Boots of the Tall Grass", 3], [16, "Skinner's Hatchet", 2, "axe"], [18, "Bow of the Tall Grass", 3]]), bags: [filled(16, 12, [...g("Thick Hide", "Light Leather", "Boar Haunch"), USABLE[6]])], professions: crafts([["Leatherworking", 188], ["Skinning", 201], ["Fishing", 90]]) }),

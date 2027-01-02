@@ -22,6 +22,7 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 /// Shown whenever Google no longer accepts the saved sign-in.
 pub const SIGNED_OUT: &str = "Your Google sign-in has expired. Sign in again.";
 pub const NOTHING_CHOSEN: &str = "No sheet was chosen.";
+pub const TAKEN_BACK: &str = "This sheet isn't shared with you any more, or needs to be added again.";
 pub const SHEET_GONE: &str = "This sheet no longer exists in Google Drive. Publish again to create a new one.";
 
 /// The identity of this app at Google, from the file Google Cloud downloads.
@@ -329,7 +330,7 @@ impl Google {
         let get = |url: url::Url| -> Result<Value, String> {
             let reply = self.http.get(url).bearer_auth(&token).send().map_err(offline)?;
             if matches!(reply.status().as_u16(), 403 | 404) {
-                return Err("This sheet isn't shared with you any more, or needs to be added again.".into());
+                return Err(TAKEN_BACK.into());
             }
             accept(reply)
         };

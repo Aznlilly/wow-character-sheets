@@ -102,10 +102,26 @@ function sheetPicks(c) {
       h("p", { class: "dim small" }, [into.length && `Adds ${fullName(c)} to ${names(into)}.`, out.length && `Takes ${fullName(c)} out of ${names(out)}.`].filter(Boolean).join(" "))),
       button("Cancel", () => { picked = null; render(); }, { kind: "quiet", disabled: busy }), button("Apply", apply, { kind: "main", id: "apply-sheets", disabled: busy })));
 }
+// Long lists, so that even among many thousands of sheets hardly any two share a name.
+const CUTE = "Airy Amused Baffled Baggy Balmy Bashful Beaming Blinking Blushing Bold Bouncy Brave Breezy Bright Brisk Bubbly Bumbling Bumpy Burping Bustling Buttered Buttery Buzzing Candied Caring Carefree Chatty Cheeky Cheerful Cheery Cheesy Chilly Chipper Chirpy Chummy Clever Clumsy Cozy Crafty Creaky Crinkly Crispy Crumbly Crunchy Cuddly Curious Curly Dainty Dancing Dapper Daring Daydreaming Dazzled Dizzy Doodling Dozy Dreamy Drowsy Dusty Eager Earnest Electric Elegant Fancy Fearless Feisty Festive Fidgety Fizzy Flappy Fluffy Flying Foamy Forgetful Freckled Friendly Frilly Frisky Frosted Fuzzy Gallant Gentle Giddy Giggling Glazed Gleeful Glittery Glowing Goofy Graceful Grinning Groovy Grumpy Happy Hasty Heroic Hiccuping Honking Hopeful Hopping Humble Humming Hungry Itchy Jaunty Jazzy Jiggly Jingling Jolly Jovial Joyful Juggling Jumpy Kindly Knitted Lanky Laughing Leaping Lively Loopy Lucky Lumpy Marching Mellow Merry Mighty Minty Mischievous Modest Mumbling Musical Napping Nibbling Nifty Nimble Nosy Oversized Patient Peckish Peppy Perky Pillowy Playful Plucky Plump Pocketsize Polite Prancing Proud Puffy Puzzled Quacking Quaint Quick Quiet Quirky Rambling Roaming Roasted Rolling Rosy Rowdy Rustling Salty Sassy Scruffy Shaggy Shiny Shy Silly Singing Skipping Sleepy Slippery Smiling Snazzy Sneaky Sneezing Snoring Snug Snuggly Soggy Sparkly Speedy Spinning Spotted Springy Squeaky Squishy Steamy Sticky Striped Sugary Sunny Surprised Swift Tickled Tidy Tiny Tiptoeing Toasty Tumbling Twinkly Twirling Upbeat Velvety Waddling Wandering Warm Whimsical Whispering Whistling Wiggly Winking Witty Wobbly Wondering Woolly Yawning Yodeling Zany Zesty Zigzag Zippy".split(" ");
+// From the game, without playable races, where they start, or class pets: those could pass for a hint about someone's characters.
+const AZEROTH = "Arcanite Azshara Basilisk Blackrock Bloodpetal Chimaera Crocolisk Darkmoon Deadmines Defias Devilsaur Dragonling Drake Dryad Felboar Felcloth Felwood Flamewaker Frostsaber Furbolg Gadgetzan Ghoul Gnoll Gryphon Harpy Hearthstone Hippogryph Hogger Kobold Kodo Lasher Mageweave Makrura Maraudon Mechanostrider Mithril Mooncloth Moonglade Moonkin Murloc Naga Nightsaber Ogre Onyxia Owlbeast Peon Plainstrider Quilboar Ragnaros Ragefire Runecloth Satyr Scholomance Silithid Silithus Stranglethorn Stratholme Tallstrider Tanaris Thorium Timbermaw Treant Trogg Uldaman Westfall Whelpling Winterspring Wisp Wyvern Zeppelin Zhevra Alterac Arathi Ashenvale Azeroth Barrens Desolace Duskwood Dustwallow Everlook Feralas Kalimdor Redridge Ratchet".split(" ");
+const SILLY = "Accordion Acorn Anchovy Apron Bagel Banjo Bathtub Beanbag Beanie Beet Biscuit Blanket Blueberry Bobble Bonbon Bonnet Bookmark Boots Bowtie Broccoli Brownie Bubble Bucket Burrito Button Cabbage Cactus Candle Cannoli Caramel Carrot Cashew Casserole Cauliflower Cheesecake Cherry Chestnut Chowder Churro Cinnamon Clog Coconut Cookie Cracker Cranberry Crayon Croissant Crouton Crumpet Cucumber Cupcake Custard Donut Doodle Doorbell Dumpling Eggplant Falafel Fiddle Flapjack Fondue Fritter Fudge Galoshes Garlic Gherkin Gingerbread Gnocchi Granola Gravy Gumdrop Hammock Hazelnut Honeycomb Hotcake Icicle Jam Jellybean Kazoo Ketchup Kettle Kumquat Ladle Lasagna Lemonade Licorice Lollipop Macaron Macaroni Mango Maraca Marble Marmalade Marshmallow Meatball Meringue Milkshake Mitten Mop Muffin Mushroom Mustard Nacho Napkin Noodle Nougat Nugget Nutmeg Oatmeal Olive Omelet Onion Origami Pajamas Pancake Papaya Parsnip Pastry Peanut Pebble Pepper Piccolo Pickle Pie Pillow Pineapple Pinecone Pistachio Pizza Plum Popcorn Popsicle Porridge Potato Pretzel Pudding Puddle Pumpkin Puppet Puzzle Quiche Quilt Radish Raisin Raspberry Ravioli Relish Rhubarb Risotto Rutabaga Sandwich Sauce Scarf Scone Shortcake Slipper Smoothie Snack Snowball Sock Sombrero Sorbet Souffle Soup Spaghetti Spatula Spoon Sprinkle Sprout Squash Strudel Suspenders Sweater Syrup Taco Taffy Tambourine Tapioca Tartlet Teacup Teapot Toast Toffee Tortilla Trampoline Trombone Trousers Truffle Tuba Turnip Ukulele Umbrella Waffle Walnut Whisk Wonton Xylophone Yogurt Yoyo Zucchini".split(" ");
+/** Ends a suggested name with a codeword, so not everyone's sheet has the same one. It is
+ * picked at random: friends see it, and it must not say anything about the characters. */
+function withCodeword(name) {
+  const any = words => words[Math.floor(Math.random() * words.length)], taken = state.shares.map(s => s.name).join("\n");
+  let codeword;
+  for (let tries = 0; tries < 50 && (!codeword || taken.includes(codeword)); tries++) {
+    const first = any(CUTE);
+    codeword = `${first} ${any(CUTE.filter(word => word !== first))} ${any(AZEROTH)} ${any(SILLY)}`;
+  }
+  return `${name} - ${codeword}`;
+}
 const TEMPLATES = [
-  ["lock", "Just for me", "Every character with everything on it.", () => newDraft("My characters", PARTS.map(([key]) => key), state.accounts.map(a => a.id), { accountNames: manyAccounts(), newCharacters: true, newAccounts: true })],
-  ["professions", "What I can craft", "Professions and recipes, for friends or a guild.", () => newDraft("What I can craft", ["professions", "recipes"], firstAccount())],
-  ["share", "Your own mix", "Start with names and levels, then add what you like.", () => newDraft("", [], firstAccount())],
+  ["lock", "Just for me", "Every character with everything on it.", () => newDraft(withCodeword("My characters"), PARTS.map(([key]) => key), state.accounts.map(a => a.id), { accountNames: manyAccounts(), newCharacters: true, newAccounts: true })],
+  ["professions", "What I can craft", "Professions and recipes, for friends or a guild.", () => newDraft(withCodeword("What I can craft"), ["professions", "recipes"], firstAccount())],
+  ["share", "Your own mix", "Start with names and levels, then add what you like.", () => newDraft(withCodeword("My characters"), [], firstAccount())],
 ];
 /** With several accounts, a sheet for others starts with none, so none is ever shared by accident. */
 const firstAccount = () => manyAccounts() ? [] : state.accounts.map(a => a.id);
@@ -272,8 +288,8 @@ function editor() {
           d.sheetId && h("p", { class: "faint small" }, "This changes the name here. To rename the file itself, open it in Google.")),
         characters, parts,
         h("section", { class: "panel" }, option("auto", null, "Keep it up to date", "Updates the sheet when the game saves something new.", d.auto, yes => { d.auto = yes; render(); })),
-        d.sheetId && h("p", { class: "faint small" }, "What you turn off is removed from the sheet. People who can edit it can still find it in Google's version history."),
-        d.id && h("div", {}, button("Stop updating and remove from this app", () => { const id = d.id; draft = null; act("remove", () => invoke("remove_share", { id }), "Removed here. The sheet itself is still in your Google Drive."); }, { kind: "quiet danger", icon: "trash", disabled: busy }))),
+        d.sheetId && h("p", { class: "faint small" }, "What you turn off is removed from the sheet. People who can edit it can still find it in Google's version history. To take the whole sheet back from someone, open it in Google, press Share and remove them."),
+        d.id && h("div", {}, button("Stop updating and remove from this app", () => { const id = d.id; draft = null; act("remove", () => invoke("remove_share", { id }), "Removed here. The sheet is still in your Google Drive, and people you shared it with can still open it."); }, { kind: "quiet danger", icon: "trash", disabled: busy }))),
       h("div", { class: "stack" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "What people will see")), paper(),
         h("p", { class: "faint small" }, "New sheets are private. To share one, open it in Google, press Share and add your friend's Google address. Then send them the link."))),
     now && h("div", { class: "note pending" }, h("div", { class: "grow" }, h("b", {}, "Not applied yet"), h("p", { class: "dim small" },
@@ -365,7 +381,7 @@ function friendCard(name) {
         !f.error && h("span", { class: "dim small" }, `Read ${ago(f.refreshedAt)}`),
         button("Open", () => invoke("open_link", { link: f.id }).catch(e => toast(String(e), true)), { kind: "main small", icon: "open" }),
         button("Copy link", () => copyLink({ sheetId: f.id }), { kind: "small", icon: "link" }),
-        button("Remove", () => act("unfriend", () => invoke("remove_friend", { id: f.id }), `Removed ${f.title || f.name}.`), { kind: "quiet small danger", disabled: busy }))),
+        button("Remove", () => act("unfriend", () => invoke("remove_friend", { id: f.id }), `Removed ${f.title || f.name}. They can still open sheets you shared with them.`), { kind: "quiet small danger", disabled: busy }))),
       otherWay(name, sheets, games)),
     games.length > 0 && h("p", { class: "faint small" }, sheets.length ? "Two ways, one friend: the newest data is shown." : "To rename or remove them, open Sharing in the game."));
 }

@@ -30,6 +30,8 @@ module.exports = world => {
     return { ...w, A, B, a, main, alt, leave, later, wipe, open, said: from => w.log.filter(m => m.from === from).length };
   };
   const old = process.env.OLD;
+  // What it takes to ask for approval, and nothing about any character.
+  const asking = m => /^[?krs]:2:/.test(m.text);
 
   // ---- The data is gone, and they add their friend again like anyone new.
   for (const as of ["main", "alt"]) {
@@ -40,14 +42,14 @@ module.exports = world => {
     // With the same choices as before. Anything they leave out goes away over there too.
     B(`local f = NS.NewFriend("Mira Vale"); for _, p in ipairs({ "gold", "bags", "bank" }) do f.choice[p] = true end; NS.Invite(f)`); settle();
     A(`Game.money = 777; Fire("PLAYER_MONEY")`); settle();
-    check(`nothing is sent before it's approved (${as}): ${log.filter(m => m.from === "a").slice(before).map(m => m.to + " " + m.text)}`, said("a") === before);
+    check(`nothing is sent before it's approved (${as}): ${log.filter(m => m.from === "a").slice(before).map(m => m.to + " " + m.text)}`, log.filter(m => m.from === "a").slice(before).every(asking));
     A(`local f = NS.db.friends[1]
       check("still one friend, and no request from a stranger", #NS.db.friends == 1 and next(NS.db.requests) == nil)
       check("marked as broken", f.broken and not NS.IsConnected(f) and NS.FriendStatus(f):find("^Broken") and NS.SharingWaits())
       check("what was there stays", f.characters[${MAIN}].bank and f.characters[${ALT}])
       check("asks", CharacterSheetsReconnect:IsShown() and CharacterSheetsReconnect.title:GetText() == "Reconnect with Pip Oakhollow?")
       NS.OpenWindow("friends")
-      check("says why", lines(CharacterSheetsWindow.pages.friends.choices):find("Only do that if you know it's them", 1, true))`);
+      check("says why", lines(CharacterSheetsWindow.pages.friends.choices):find("don't approve", 1, true))`);
     B(`local f = NS.db.friends[1]; check("gets nothing", not f.linked and next(f.characters) == nil and NS.FriendStatus(f):find("^Waiting"))`);
 
     // Not now: quiet until the next login, also when they keep greeting.
@@ -55,7 +57,7 @@ module.exports = world => {
     leave(B, "b"); w[as]();
     A(`check("doesn't ask twice", not CharacterSheetsReconnect:IsShown() and NS.db.friends[1].broken)`);
     leave(A, "a"); w.a();
-    check("still nothing", !log.slice(-1).some(m => m.from === "a" && m.to.includes("Oakhollow")));
+    check("still nothing", log.filter(m => m.from === "a").slice(before).every(m => asking(m) || m.text === "B:1"));
 
     A(`NS.Reconnect(NS.db.friends[1])`); settle();
     A(`local f = NS.db.friends[1]
@@ -80,14 +82,18 @@ module.exports = world => {
     }
   }
 
-  // ---- The one who reinstalled has an older addon, or the one who kept everything does.
+  // ---- One of them has an addon from before there were keys. Nothing goes either way, and
+  // both are told why. Anything else would let an impostor claim to have an old one.
   for (const mixed of old ? [{ b: old }, { a: old }] : []) {
-    const { A, B, settle, leave, wipe, main } = setup(mixed);
-    leave(B, "b"); wipe(); main();
-    B(`NS.AddFriend("Mira Vale")`); settle();
-    if (mixed.b) { A(`check("old addon, still asked", NS.db.friends[1].broken)`); B(`check("nothing yet", next(NS.db.friends[1].characters) == nil)`); A(`NS.Reconnect(NS.db.friends[1])`); settle(); }
-    for (const run of [A, B]) run(`check("connected with an old addon", NS.IsConnected(NS.db.friends[1]) and next(NS.db.friends[1].characters))`);
-    passed++;
+    const w = world({ a: ["Mira Vale", false, mixed.a], b: ["Pip Oakhollow", false, mixed.b] });
+    const A = src => w.a.run(src, "a"), B = src => w.b.run(src, "b"), [New, Old] = mixed.b ? [A, B] : [B, A];
+    for (const run of [A, B]) run(`Fire("ADDON_LOADED", "CharacterSheets")`);
+    A(`start("Player-9-000A", "Mira", "Vale", 500)`); B(`start("Player-9-00B1", "Pip", "Oakhollow", 70)`); w.settle();
+    A(`NS.AddFriend("Pip Oakhollow")`); B(`NS.AddFriend("Mira Vale")`); w.settle();
+    for (const run of [A, B]) run(`check("not connected", not NS.IsConnected(NS.db.friends[1]) and next(NS.db.friends[1].characters) == nil)`);
+    New(`check("says theirs is old", NS.FriendStatus(NS.db.friends[1]):find("too old", 1, true))`);
+    Old(`check("says this one is old", NS.FriendStatus(NS.db.friends[1]):find("too new", 1, true))`);
+    passed += 2;
   }
 
   // ---- Someone who only has the name learns nothing, and the real one still gets in.
@@ -99,27 +105,26 @@ module.exports = world => {
     C(`Fire("ADDON_LOADED", "CharacterSheets") start("Player-9-00C1", "Pip", "Oakhollow", 1)`); settle();
     const from = log.length;
     C(`NS.AddFriend("Mira Vale")`); settle();
-    check("not a word to them", !log.slice(from).some(m => m.from === "a"));
+    check("not a word to them", log.slice(from).every(m => m.from !== "a" || asking(m)));
     C(`check("and nothing there", next(NS.db.friends[1].characters) == nil)`);
     online.c = false; main();
     A(`check("the real one proves it", NS.IsConnected(NS.db.friends[1]) and not NS.db.friends[1].broken)`);
   }
 
   // ---- Stopping while they're away: they hear of it later, and nobody is asked again.
-  for (const mixed of old ? [null, { b: old }] : [null]) {
-    const { A, B, settle, leave, main, alt, a, said } = setup(mixed);
+  {
+    const { A, B, settle, leave, main, alt, a, said } = setup();
     leave(B, "b");
     A(`NS.RemoveFriend(NS.db.friends[1])`); settle();
     main();
     A(`check("no request", next(NS.db.requests) == nil and #NS.db.friends == 0)`);
     B(`local f = NS.db.friends[1]; check("they know, and have nothing left", not f.linked and next(f.characters) == nil)`);
-    if (!mixed) B(`check("says so", NS.FriendStatus(NS.db.friends[1]):find("stopped sharing", 1, true))`);
+    B(`check("says so", NS.FriendStatus(NS.db.friends[1]):find("stopped sharing", 1, true))`);
     leave(A, "a"); a(); leave(A, "a"); a();
     const before = said("a") + said("b");
     leave(B, "b"); main(); leave(A, "a"); a();
-    if (!mixed) check(`quiet afterwards, ${said("a") + said("b") - before} messages`, said("a") + said("b") - before === 0);
+    check(`quiet afterwards, ${said("a") + said("b") - before} messages`, said("a") + said("b") - before === 0);
     A(`check("still no request", next(NS.db.requests) == nil)`);
-    if (mixed) continue;
     // Asking again is a new request, and a yes connects them.
     B(`NS.AskAgain(NS.db.friends[1])`); settle();
     A(`check("a request", NS.db.requests["pip oakhollow"]); NS.AddFriend("Pip Oakhollow")`); settle();

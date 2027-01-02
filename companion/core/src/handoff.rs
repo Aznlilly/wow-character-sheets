@@ -350,6 +350,35 @@ pub fn lua(sources: &[Source], shares: &[Share], mine: &Data, at: i64) -> String
     out
 }
 
+/// A friend who can prove in the game that they own a sheet, see `connect`.
+pub struct Link<'a> {
+    /// What the person calls this friend, and whom in the game they added the sheet for.
+    pub friend: &'a str,
+    pub in_game: Option<&'a str>,
+    pub data: &'a Data,
+    /// The names of the two sheets: the owner's own and the friend's.
+    pub mine: String,
+    pub theirs: String,
+    pub secret: String,
+    /// The accounts in the owner's sheet. None for all of them.
+    pub accounts: Option<BTreeSet<&'a str>>,
+}
+
+/// `own` is for the owner's own accounts, which all read this file.
+pub fn links(links: &[Link], own: Option<&str>) -> String {
+    let all = list(links.iter().map(|l| {
+        let mut t = Table::default();
+        t.text("person", Some(l.friend)).text("inGame", l.in_game).text("mine", Some(&l.mine)).text("theirs", Some(&l.theirs)).text("key", Some(&l.secret));
+        t.raw("names", &list(l.data.characters.iter().map(|c| quoted(&c.full_name()))));
+        if let Some(accounts) = &l.accounts {
+            t.raw("accounts", &list(accounts.iter().map(|id| format!("[{}]=true", quoted(&account_key(id))))));
+        }
+        t.end()
+    }));
+    let own = own.map(|key| format!("ns.shared.ownKey={}\n", quoted(key))).unwrap_or_default();
+    format!("ns.shared.links={all}\n{own}")
+}
+
 /// Tells the addon which version of it this app has ready, and whether the app puts
 /// it in by itself. `close` is about the files in the game's folder. `before` is about
 /// versions, for a game that is still running an older one than is in its folder.

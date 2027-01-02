@@ -1,5 +1,6 @@
 //! Everything the companion app does that isn't drawing a window.
 pub mod addon;
+pub mod connect;
 pub mod figure;
 pub mod friends;
 pub mod gold;

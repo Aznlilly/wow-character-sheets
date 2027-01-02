@@ -86,8 +86,8 @@ module.exports = ({ a, b, settle, sent, names, online, mailbox, dropOne }) => {
     Fire("CHAT_MSG_ADDON", "CharacterSheets", "V:|cffff0000", "WHISPER", "Mira Vale")
     Fire("CHAT_MSG_ADDON", "CharacterSheets", "Z:9:unknown", "WHISPER", "Mira Vale")
     check("nonsense is passed over", NS.FriendStatus(f):find("0.10.0", 1, true) and NS.errors.sync == nil)
-    Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:2:x:y", "WHISPER", "Mira Vale")
-    Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:2:x:y", "WHISPER", "Some Stranger")
+    Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:3:x:y", "WHISPER", "Mira Vale")
+    Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:3:x:y", "WHISPER", "Some Stranger")
     check("a greeting from the future changes nothing", NS.IsConnected(f) and next(NS.db.requests) == nil)`);
 
   // Live changes: only what is different is sent.

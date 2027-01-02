@@ -738,10 +738,10 @@ fn sheets_hide_what_only_apps_read() {
         .collect();
     let expected: Vec<(i64, i64)> = out
         .iter()
-        .flat_map(|t| t.header.iter().enumerate().filter(|(_, h)| ["Icon", "Picture", "Place", "Sheet version"].contains(h)).map(|(i, _)| (t.id, i as i64)))
+        .flat_map(|t| t.header.iter().enumerate().filter(|(_, h)| ["Icon", "Picture", "Place", "Sheet version", "Connection"].contains(h)).map(|(i, _)| (t.id, i as i64)))
         .collect();
     assert_eq!(hidden, expected);
-    assert_eq!(hidden.len(), 12);
+    assert_eq!(hidden.len(), 13);
 }
 
 #[test]

@@ -109,11 +109,11 @@ module.exports = world => {
     NS.shared.app.close, NS.shared.app.manual = false, nil NS.CheckVersion()
     check("the app puts it in while playing", settings():find("puts it in while you play. Then type /reload twice", 1, true) and popup():find("|No restart needed|Open the Character Sheets app, which installs it. Then type /reload twice.", 1, true))
     NS.db.update = nil
-    Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:2:x:y", "WHISPER", "Some Stranger") RunTimers()
+    Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:3:x:y", "WHISPER", "Some Stranger") RunTimers()
     check("strangers can't", NS.NewVersion() == nil)
     local before = NS.db.friends[1].characters
-    Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:2:x:y", "WHISPER", "Pip Oakhollow") RunTimers()
-    Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:2:x:y", "WHISPER", "Pip Oakhollow") RunTimers()
+    Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:3:x:y", "WHISPER", "Pip Oakhollow") RunTimers()
+    Fire("CHAT_MSG_ADDON", "CharacterSheets", "?:3:x:y", "WHISPER", "Pip Oakhollow") RunTimers()
     check("too new to read", popup():find("^New version out, please update.*|Restart WoW to be safe|") and #said == 0 and NS.db.friends[1].characters == before)
     NS.version = "0.16.0" NS.shared.app.addon = "0.16.0" NS.CheckVersion()
     check("and gone after updating", NS.NewVersion() == nil)

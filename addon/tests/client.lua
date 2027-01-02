@@ -126,8 +126,10 @@ function GetLocale() return "enUS" end
 function Fire(e, ...)
 	for _, f in ipairs(Listeners[e] or {}) do f.scripts.OnEvent(f, e, ...) end
 end
-function RunTimers()
-	while #Game.timers > 0 do
+-- most: how many, to stop in the middle of something.
+function RunTimers(most)
+	while #Game.timers > 0 and most ~= 0 do
+		most = most and most - 1
 		table.sort(Game.timers, function(a, b) return a.at < b.at end)
 		local timer = table.remove(Game.timers, 1)
 		Now = math.max(Now, timer.at)
@@ -217,6 +219,13 @@ Players = {} -- who the game knows: [guid] = { name, own, tag, friend }
 function GetPlayerInfoByGUID(guid) local p = Players[guid]; if p then return "Mage", "MAGE", "Gnome", "Gnome", 3, p.name, "" end end
 C_AccountInfo = { IsGUIDRelatedToLocalAccount = function(guid) return Players[guid] ~= nil and Players[guid].own == true end }
 C_BattleNet = { GetAccountInfoByGUID = function(guid) local p = Players[guid]; return p and p.tag and { battleTag = p.tag, isFriend = p.friend == true } or nil end }
+-- Battle.net friends: { tag, { id of the game, character, its number } }. Tests fill it.
+Game.battle = {}
+BNGetNumFriends = function() return #Game.battle, 0 end
+C_BattleNet.GetFriendNumGameAccounts = function(at) return Game.battle[at][2] and 1 or 0 end
+C_BattleNet.GetFriendGameAccountInfo = function(at) local game = Game.battle[at][2] return { gameAccountID = game[1], characterName = game[2], playerGuid = game[3] } end
+C_BattleNet.GetFriendAccountInfo = function(at) return { battleTag = Game.battle[at][1], isFriend = true } end
+C_BattleNet.SendGameData = function(id, prefix, text) assert(#text <= 255) return BattleSend and BattleSend(tostring(id), prefix, text) or 12 end
 function BNGetInfo() return 1, "Me#1", nil, "", false, false, false, Game.hidden or false end
 function BNConnected() return Game.bnet ~= false end
 function BNFeaturesEnabled() return true end
@@ -413,7 +422,15 @@ Game.challenges = {}
 function GetCategoryList() local out = {}; for at in ipairs(Game.challenges) do out[at] = at end return out end
 function GetCategoryInfo(at) if at > 1000 then return Game.above[at], -1 end return Game.challenges[at][1], Game.challenges[at][3] or -1 end
 Game.above, Game.criteria = {}, {}
-bit = bit or { band = function(a, b) local out, at = 0, 1 while a > 0 and b > 0 do if a % 2 == 1 and b % 2 == 1 then out = out + at end a, b, at = math.floor(a / 2), math.floor(b / 2), at * 2 end return out end }
+-- The game's own functions on 32 bits. This Lua counts from below zero there.
+do
+	local function int(x) x = math.floor(x % 4294967296) return math.tointeger(x >= 2147483648 and x - 4294967296 or x) end
+	local function out(x) return x < 0 and x + 4294967296.0 or x end
+	bit = {
+		band = function(a, b) return out(int(a) & int(b)) end, bor = function(a, b) return out(int(a) | int(b)) end, bxor = function(a, b) return out(int(a) ~ int(b)) end,
+		bnot = function(a) return out(~int(a)) end, lshift = function(a, by) return out(int(a) << by) end, rshift = function(a, by) return out(int(a) >> by) end,
+	}
+end
 function GetAchievementNumCriteria(id) return #(Game.criteria[id] or {}) end
 -- { text, finished, how many, out of how many }
 function GetAchievementCriteriaInfo(id, index)

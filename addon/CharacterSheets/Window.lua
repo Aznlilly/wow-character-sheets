@@ -2350,9 +2350,10 @@ function pages.friends(parent)
 
 		lines = {}
 		if openFriend.broken and not new then
-			lines[#lines + 1] = { heading = "Approve this connection again?" }
+			lines[#lines + 1] = { heading = ns.BrokenTitle(openFriend) }
+			ns.shownKey = openFriend.broken.key
 			lines[#lines + 1] = { note = ns.WhyBroken(openFriend) }
-			lines[#lines + 1] = { buttons = { { text = "Approve", kind = "main", click = function() ns.Reconnect(openFriend) end } } }
+			lines[#lines + 1] = { buttons = { { text = "Approve", kind = "main", click = function() ns.Reconnect(openFriend, ns.shownKey) end } } }
 		elseif openFriend.ended then
 			lines[#lines + 1] = { note = "You can ask them to share again, or remove them." }
 			lines[#lines + 1] = { buttons = { { text = "Ask again", click = function() ns.AskAgain(openFriend) end } } }
@@ -2620,7 +2621,7 @@ function ns.ShowBroken()
 	ns.HoldUpdate()
 	if not again then
 		again = CreateFrame("Frame", "CharacterSheetsReconnect", UIParent)
-		again:SetSize(440, 196)
+		again:SetSize(440, 262)
 		again:SetPoint("TOP", 0, -140)
 		again:SetFrameStrata("DIALOG")
 		again:EnableMouse(true)
@@ -2632,14 +2633,14 @@ function ns.ShowBroken()
 		again.title:SetPoint("TOPLEFT", 74, -16)
 		again.title:SetPoint("TOPRIGHT", -16, -16)
 		again.text:SetPoint("TOPLEFT", 74, -44)
-		again.text:SetSize(350, 96)
+		again.text:SetSize(350, 162)
 		again.text:SetSpacing(4)
 		again.text:SetWordWrap(true)
 		again.text:SetJustifyV("TOP")
 		again.yes = skin.Button(again, "Approve", "main", function()
-			local one = again.friend
+			local one, key = again.friend, again.key
 			again:Hide()
-			ns.Reconnect(one)
+			ns.Reconnect(one, key)
 		end)
 		again.yes:SetPoint("BOTTOMRIGHT", -14, 14)
 		again.no = skin.Button(again, "Not now", nil, function() again:Hide() end)
@@ -2656,14 +2657,27 @@ function ns.ShowBroken()
 		end)
 		tinsert(UISpecialFrames, "CharacterSheetsReconnect") -- closes with Escape
 	end
-	again.friend = friend
-	again.title:SetText("Reconnect with " .. ns.FriendName(friend) .. "?")
+	again.friend, again.key = friend, friend.broken.key
+	again.title:SetText(ns.BrokenTitle(friend))
 	again.text:SetText(ns.WhyBroken(friend))
 	again:Show()
 end
 
+function ns.BrokenTitle(friend)
+	return (friend.keys or friend.ended) and "Reconnect with " .. ns.FriendName(friend) .. "?" or "Approve " .. ns.FriendName(friend) .. " once?"
+end
+
 function ns.WhyBroken(friend)
-	return ("%s added you again without the old connection. Their addon started over, or someone else has that name now. Nothing is sent until you approve. Only do that if you know it's %s."):format(friend.broken.name, friend.kind == "own" and "your own account, because it gets everything" or "them")
+	local code, own = "|cffffd100" .. ns.KeyCode(friend.broken.key) .. "|r", friend.kind == "own"
+	local why = (friend.keys or friend.ended) and friend.broken.name .. " added you again without the old connection. Their addon started over, or someone else has that name now."
+		or "Sharing now checks that it's really them, and not someone who took their character's name."
+	if friend.broken.by == "battle" then
+		return why .. "\n\nBattle.net says it's " .. friend.broken.who .. ". Approve if that's who you share with here."
+	elseif friend.broken.by == "sheet" then
+		return why .. "\n\nThey own the sheet you call “" .. (friend.broken.who or "?") .. "”. Approve if that's who you share with here."
+	end
+	return why .. (own and "\n\nYour other account has to show this code: " or "\n\nAsk them outside the game which code they see. It has to be ") .. code
+		.. ".\n\nIf it's another one, don't approve." .. (own and " That account gets everything." or "")
 end
 
 -- A fight closes it. It comes back afterwards.
