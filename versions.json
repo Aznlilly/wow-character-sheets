@@ -1,9 +1,9 @@
 {
-  "version": "0.33.0",
+  "version": "0.33.1",
   "layout": 24,
   "parts": {
     "addon": {
-      "content": "d3c8c721b47053afaf228fe0",
+      "content": "a1c2f52e66aa7c940bdfbff3",
       "at_start": "3a86004073239023770ea865"
     },
     "app": {

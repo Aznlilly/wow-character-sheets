@@ -232,7 +232,7 @@ function friend(id, name, minutes, sections, characters, more) {
 }
 const share = (id, name, parts, more) => ({ id, name, scope: "accounts", accounts: ["one", "two"], characters: [], skip: [], own: {}, auto: true, accountNames: false, sheetId: `demo-${id}`, title: null, publishedAt: NOW - 240, ...Object.fromEntries(PARTS.map(([key]) => [key, parts.includes(key)])), ...more });
 const EVERYTHING = PARTS.map(p => p[0]);
-const VERSION = "0.33.0";
+const VERSION = "0.33.1";
 const world = {
   game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: VERSION, addonStep: null, versions: { app: VERSION, addon: VERSION }, updates: { app: null, waiting: false, needsReload: false, checkedAt: NOW - 1800, problem: null }, updateHours: 6,
   data: DATA, dataError: null, lost: [], savedAt: NOW - 130, googleReady: true, signedIn: true, shareErrors: {}, friendMinutes: 15, quitOnClose: false, hideInGame: false,

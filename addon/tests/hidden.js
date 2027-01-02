@@ -78,6 +78,7 @@ module.exports = (world, older) => {
 
   // Own accounts stay together, in the open, unless that is turned off.
   passed += own(world, older);
+  if (!older) passed += newKey(world);
 
   // A game that doesn't say: sharing goes on, and the check tells.
   C(`function BNGetInfo() return 1, "Me#1" end`);
@@ -181,5 +182,73 @@ function own(world, older) {
   ok(B, "until it is turned off", `not NS.IsConnected(${f}) and ${gold(400)}`);
   A(`Game.hidden = false; Fire("BN_INFO_CHANGED")`); settle();
   ok(B, "and back", `NS.IsConnected(${f}) and ${gold(500)}`);
+  return passed;
+}
+
+// Own accounts from before there were keys get a new one while appearing offline. Both have to
+// say again that they are own accounts, so they have to stay in touch for that.
+function newKey(world) {
+  let passed = 0;
+  const KEY = "0123456789abcdef0123456789abcdef", f = "NS.db.friends[1]";
+  const gold = n => `${f}.characters["Player-9-000A"].money == ${n}`, earn = n => `Game.money = ${n}; Fire("PLAYER_MONEY")`;
+  // app: both read the key from the app on this computer. Otherwise the owner compares a code.
+  const start = app => {
+    const w = world({ a: ["Mira Vale", false], b: ["Pip Oakhollow", false] });
+    const A = src => { w.a.run(src, "player a"); w.settle(); }, B = src => { w.b.run(src, "player b"); w.settle(); };
+    const both = src => { w.a.run(src, "player a"); w.b.run(src, "player b"); w.settle(); };
+    A(`Fire("ADDON_LOADED", "CharacterSheets") start("Player-9-000A", "Mira", "Vale", 100)`);
+    B(`Fire("ADDON_LOADED", "CharacterSheets") start("Player-9-000B", "Pip", "Oakhollow", 100)`);
+    A(`NS.SetKind(NS.AddFriend("Pip Oakhollow"), "own")`); B(`NS.SetKind(NS.AddFriend("Mira Vale"), "own")`);
+    both(`${f}.keys = nil`);
+    if (app) both(`NS.shared = { sources = {}, sheets = {}, links = {}, ownKey = "${KEY}" }`);
+// One after the other, and out of reach in between.
+    const relog = () => {
+      for (const [id, run] of [["a", A], ["b", B]]) { run(`Fire("PLAYER_LOGOUT")`); w.online[id] = false; }
+      for (const [id, run] of [["a", A], ["b", B]]) { w.online[id] = true; run(`Fire("PLAYER_ENTERING_WORLD", true, false)`); }
+    };
+    return { w, A, B, both, relog, ok: (run, what, is) => { run(`check(${JSON.stringify(what)}, ${is})`); passed++; } };
+  };
+  const hide = `Game.hidden = true; Fire("BN_INFO_CHANGED")`, approve = `NS.Reconnect(${f})`;
+  for (const app of [true, false]) for (const two of [false, true]) {
+    const { A, B, relog, ok } = start(app), how = `${app ? "the app's key" : "a code"}, ${two ? "both" : "one"} offline`;
+    A(hide); if (two) B(hide);
+    relog();
+    if (!app) {
+      ok(A, "waits for the owner", `${f}.broken ~= nil and not NS.IsConnected(${f})`);
+      A(approve); B(approve);
+    }
+    A(earn(300));
+    for (const run of [A, B]) ok(run, `own accounts again with ${how}`, `NS.IsOwn(${f}) and NS.IsConnected(${f}) and ${f}.wasOwn == nil`);
+    ok(B, `in sync with ${how}`, gold(300));
+  }
+  // Stuck since 0.31.0 to 0.33.0, which forgot what the other side had said.
+  {
+    const { A, B, both, relog, ok } = start(true);
+    both(`${f}.keys = { "${KEY}" }; ${f}.theirKind = nil`);
+    A(hide); relog(); A(earn(400));
+    ok(B, "goes on by itself", `NS.IsOwn(${f}) and ${gold(400)}`);
+  }
+  // Own accounts never had to choose characters, so a newer one isn't among the chosen.
+  {
+    const { A, B, relog, ok } = start(true);
+    A(`${f}.choice.seen = {}`); relog(); A(earn(500));
+    ok(B, "also on a newer character, online", `NS.IsOwn(${f}) and ${gold(500)}`);
+  }
+  // Turned off it stays off.
+  {
+    const { w, A, B, relog, ok } = start(true);
+    A(`NS.ShareHidden(${f}, false)`); A(hide);
+    const from = w.log.length; relog(); A(earn(600));
+    ok(B, "off stays off", `not NS.IsConnected(${f}) and not (${gold(600)})`);
+    if (w.log.slice(from).some(m => m.from === "a")) throw new Error("the hidden account said something");
+  }
+  // The other side calls it a friend now: no more than a friend gets, and gone.
+  {
+    const { A, B, relog, ok } = start(true);
+    B(`${f}.kind = "friend"; ${f}.keys = { "${KEY}" }`);
+    A(hide); relog(); A(earn(700));
+    ok(A, "no own account any more", `not NS.IsOwn(${f}) and not NS.IsConnected(${f}) and ${f}.wasOwn == nil`);
+    ok(B, "and out of sight", `not NS.IsConnected(${f}) and not (${gold(700)})`);
+  }
   return passed;
 }

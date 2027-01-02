@@ -10,6 +10,12 @@ The app, the addon, the sheets and the website share one version. Write what cha
 
 ### Sheet
 
+## 0.33.1 (2027-01-02)
+
+### Addon
+
+- Fix: your own accounts stay in sync again while one of them appears offline. Since 0.31.0 they could stop until both were online at once. With the app on the same PC, a pair that got stuck goes on by itself.
+
 ## 0.33.0 (2027-01-02)
 
 ### App

@@ -348,16 +348,37 @@ function ns.IsHidden()
 	return ns.db ~= nil and ns.db.appearsOffline == true
 end
 
+-- Both sides said that they are the owner's accounts, or did before this connection got a new
+-- key. Each has to say it again then, and can only do so while they stay in touch. That says
+-- nothing about what is shared: until both said it, only what any friend would get.
+local function StaysInTouch(friend)
+	if ns.IsOwn(friend) then
+		return true
+	elseif friend.kind ~= "own" or friend.theirKind or not friend.linked then
+		return false
+	elseif friend.wasOwn then
+		return true
+	end
+	-- 0.31.0 to 0.33.0 didn't remember it. The app's key is only for accounts on this computer.
+	local key = ns.shared and ns.shared.ownKey
+	for _, held in ipairs(key and friend.keys or {}) do
+		if held == key then
+			return true
+		end
+	end
+	return false
+end
+
 -- Whether someone still gets the changes then.
 function ns.SharesHidden(friend)
-	if ns.IsOwn(friend) then
+	if StaysInTouch(friend) then
 		return not friend.choice.aloneHidden
 	end
 	return friend.choice.whileHidden == true
 end
 
 function ns.ShareHidden(friend, on)
-	if ns.IsOwn(friend) then
+	if StaysInTouch(friend) then
 		friend.choice.aloneHidden = not on or nil
 	else
 		friend.choice.whileHidden = on or nil
@@ -398,7 +419,7 @@ local function MayTalk(friend)
 		return false
 	end
 	local choice, me = ns.Choice(friend), ns.Character()
-	if me and ns.IsOwn(friend) then
+	if me and StaysInTouch(friend) then
 		return true
 	end
 	return choice ~= nil and me ~= nil and Allowed(choice, me.guid, "me") ~= nil or Owes(friend)
@@ -977,13 +998,13 @@ local function CheckPresence()
 	for _, friend in ipairs(ns.db.friends) do
 		local peer = Peer(friend)
 		if hidden then
-			if peer.online and peer.name and not (ns.IsOwn(friend) and MayTalk(friend)) then
+			if peer.online and peer.name and not (StaysInTouch(friend) and MayTalk(friend)) then
 				goodbyes[#goodbyes + 1] = peer.name
 				GoneOffline(friend)
 			end
 		end
 		peer.wait, peer.nextLook = nil, nil
-		if not peer.online or not ns.IsOwn(friend) then
+		if not peer.online or not StaysInTouch(friend) then
 			ns.Greet(friend)
 		end
 	end
@@ -1444,7 +1465,7 @@ function ns.SetKind(friend, kind)
 	if friend.kind == kind then
 		return
 	end
-	friend.kind = kind
+	friend.kind, friend.wasOwn = kind, nil
 	if Peer(friend).online then
 		SendKind(friend)
 	end
@@ -1685,7 +1706,7 @@ end
 
 -- Between the owner's own accounts there is nothing to hide.
 local function Quietly(friend)
-	return ns.IsHidden() and not ns.IsOwn(friend)
+	return ns.IsHidden() and not StaysInTouch(friend)
 end
 function Asking(friend)
 	return Quietly(friend) and "q" or "?"
@@ -2793,6 +2814,7 @@ local function Approve(friend, name, key)
 	friend.fresh, friend.last, friend.linked = key, name, true
 	-- They have to hear about every character again, and say again whether this is their
 	-- own account.
+	friend.wasOwn = ns.IsOwn(friend) or friend.wasOwn
 	friend.broken, friend.ended, friend.endedSecret, friend.told, friend.theirKind = nil, nil, nil, nil, nil
 	GoneOffline(friend)
 	ns.QueuePush()
@@ -3294,7 +3316,13 @@ local function Received(prefix, text, channel, sender)
 				end
 			elseif text == "K:1:own" or text == "K:1:friend" then
 				local was = ns.IsOwn(friend)
-				friend.theirKind = text:sub(5)
+				friend.theirKind, friend.wasOwn = text:sub(5), nil
+				if ns.IsHidden() and not MayTalk(friend) then
+					-- Not an own account any more, so they don't get to see this one either.
+					goodbyes[#goodbyes + 1] = peer.name
+					GoneOffline(friend)
+					SayGoodbye()
+				end
 				if ns.IsOwn(friend) ~= was then
 					ns.ChoiceChanged(friend)
 				end
@@ -3315,7 +3343,7 @@ end
 function ns.FriendStatus(friend)
 	local peer, name = Peer(friend), ns.FriendName(friend)
 	if ns.IsHidden() then
-		if ns.IsOwn(friend) and MayTalk(friend) then
+		if StaysInTouch(friend) and MayTalk(friend) then
 			return peer.online and "Connected. You appear offline, but your own accounts stay in sync." or "Offline." .. (friend.at and (" Last update " .. ns.Ago(friend.at) .. ".") or "")
 		elseif not MayTalk(friend) then
 			return "You appear offline, so nothing is sent or received. It goes on once you are online again."
