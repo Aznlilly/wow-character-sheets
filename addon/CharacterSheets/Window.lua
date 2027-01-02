@@ -2293,8 +2293,8 @@ function pages.friends(parent)
 			end
 			local connected = ns.IsConnected(friend)
 			lines[#lines + 1] = {
-				text = ns.FriendName(friend), sub = friend == newFriend and "Not added yet" or HasDraft(friend) and "Not applied yet" or connected and "Live" or friend.linked and "Offline" or friend.kind == "own" and "Add it there too" or "Waiting for them",
-				dot = (friend == newFriend or HasDraft(friend)) and "warn" or connected and "good" or friend.linked and "faint" or "warn", active = friend == openFriend,
+				text = ns.FriendName(friend), sub = friend == newFriend and "Not added yet" or HasDraft(friend) and "Not applied yet" or connected and "Live" or friend.broken and "Approve again" or friend.ended and "Stopped sharing" or friend.linked and "Offline" or friend.kind == "own" and "Add it there too" or "Waiting for them",
+				dot = (friend == newFriend or HasDraft(friend)) and "warn" or connected and "good" or friend.linked and not friend.broken and "faint" or "warn", active = friend == openFriend,
 				click = function()
 					openFriend = friend
 					ns.RefreshWindow()
@@ -2323,7 +2323,7 @@ function pages.friends(parent)
 			barText:SetText(new and (friend.kind == "own" and "Everything on this account goes to that one, once it says the same." or "They get what is turned on here, once they add you too.") or Changes(friend))
 			apply:Label(new and "Add" or "Apply")
 		end
-		skin.Paint(dot, not new and ns.IsConnected(openFriend) and C.good or friend.linked and C.faint or C.warn)
+		skin.Paint(dot, not new and ns.IsConnected(openFriend) and C.good or friend.linked and not friend.broken and C.faint or C.warn)
 		remove:SetShown(not new)
 		remove:Label(sure == openFriend and "Really remove?" or "Remove")
 		local own, whole = friend.kind == "own", not new and ns.IsOwn(friend)
@@ -2348,7 +2348,24 @@ function pages.friends(parent)
 			name:SetText(fromSheet and person or friend.label or own and "" or friend.added)
 		end
 
-		lines = { { heading = "Who is this?", segments = {
+		lines = {}
+		if openFriend.broken and not new then
+			lines[#lines + 1] = { heading = "Approve this connection again?" }
+			lines[#lines + 1] = { note = ns.WhyBroken(openFriend) }
+			lines[#lines + 1] = { buttons = { { text = "Approve", kind = "main", click = function() ns.Reconnect(openFriend) end } } }
+		elseif openFriend.ended then
+			lines[#lines + 1] = { note = "You can ask them to share again, or remove them." }
+			lines[#lines + 1] = { buttons = { { text = "Ask again", click = function() ns.AskAgain(openFriend) end } } }
+		end
+		local lost = 0
+		for _ in pairs(not new and ns.StillLost(openFriend) or {}) do
+			lost = lost + 1
+		end
+		if lost > 0 then
+			lines[#lines + 1] = { note = (lost == 1 and "They still see one character" or "They still see " .. lost .. " characters") .. " from before your addon started over. Each one updates once you play it and share it." }
+			lines[#lines + 1] = { buttons = { { text = "Stop showing " .. (lost == 1 and "it" or "them"), kind = "quiet", click = function() ns.ForgetLost(openFriend) end } } }
+		end
+		lines[#lines + 1] = { heading = "Who is this?", segments = {
 			{ text = "A friend", on = not own, click = function()
 				-- Back to how it was, which can also be that nobody said.
 				friend.kind = friend.of.kind == "own" and "friend" or friend.of.kind or false
@@ -2358,7 +2375,7 @@ function pages.friends(parent)
 				friend.kind = "own"
 				Chosen()
 			end },
-		} } }
+		} }
 		if friend.recognized == "own" then
 			lines[#lines + 1] = { note = "The game says this is one of your own accounts." }
 		elseif friend.recognized == "friend" then
@@ -2476,6 +2493,7 @@ function ns.Pick(spec)
 		picker:EnableMouse(true)
 		picker:SetScript("OnHide", function(self)
 			if not self:IsShown() then
+				ns.ShowBroken()
 				ns.TellAgain()
 			end
 		end)
@@ -2543,6 +2561,7 @@ function ns.Pick(spec)
 	picker.list:SetPoint("BOTTOMLEFT", 18, 54)
 	DrawPicker()
 	ns.HoldUpdate()
+	ns.HoldBroken()
 	picker:Show()
 end
 
@@ -2579,6 +2598,83 @@ function ns.ShowOffer()
 	})
 end
 
+-- ---- Someone who has to be approved again
+
+-- Their addon started over, and they added this player again. This side still has the old
+-- connection, so this is where the question goes.
+local again
+local declined = {} -- until the next login
+function ns.ShowBroken()
+	local friend
+	for _, other in ipairs(ns.db.friends) do
+		friend = friend or other.broken and not declined[other] and other
+	end
+	if not friend then
+		if again then
+			again:Hide()
+		end
+		return
+	elseif InCombatLockdown() or picker and picker:IsShown() then
+		return -- until the fight is over, or the other question is answered
+	end
+	ns.HoldUpdate()
+	if not again then
+		again = CreateFrame("Frame", "CharacterSheetsReconnect", UIParent)
+		again:SetSize(440, 196)
+		again:SetPoint("TOP", 0, -140)
+		again:SetFrameStrata("DIALOG")
+		again:EnableMouse(true)
+		skin.Box(again, "back")
+		skin.Box(again, "edge", "outline", "BORDER")
+		local logo = skin.Picture(again, "logo", 44)
+		logo:SetPoint("TOPLEFT", 16, -18)
+		again.title, again.text = skin.Text(again, "heading"), skin.Text(again, "small", "dim")
+		again.title:SetPoint("TOPLEFT", 74, -16)
+		again.title:SetPoint("TOPRIGHT", -16, -16)
+		again.text:SetPoint("TOPLEFT", 74, -44)
+		again.text:SetSize(350, 96)
+		again.text:SetSpacing(4)
+		again.text:SetWordWrap(true)
+		again.text:SetJustifyV("TOP")
+		again.yes = skin.Button(again, "Approve", "main", function()
+			local one = again.friend
+			again:Hide()
+			ns.Reconnect(one)
+		end)
+		again.yes:SetPoint("BOTTOMRIGHT", -14, 14)
+		again.no = skin.Button(again, "Not now", nil, function() again:Hide() end)
+		again.no:SetPoint("RIGHT", again.yes, "LEFT", -8, 0)
+		-- However it closes, that means not now. Hiding the whole interface leaves it open.
+		again:SetScript("OnHide", function(self)
+			if not self:IsShown() and not self.held then
+				declined[self.friend] = true
+				C_Timer.After(1, function()
+					ns.ShowBroken()
+					ns.TellAgain()
+				end)
+			end
+		end)
+		tinsert(UISpecialFrames, "CharacterSheetsReconnect") -- closes with Escape
+	end
+	again.friend = friend
+	again.title:SetText("Reconnect with " .. ns.FriendName(friend) .. "?")
+	again.text:SetText(ns.WhyBroken(friend))
+	again:Show()
+end
+
+function ns.WhyBroken(friend)
+	return ("%s added you again without the old connection. Their addon started over, or someone else has that name now. Nothing is sent until you approve. Only do that if you know it's %s."):format(friend.broken.name, friend.kind == "own" and "your own account, because it gets everything" or "them")
+end
+
+-- A fight closes it. It comes back afterwards.
+function ns.HoldBroken()
+	if again and again:IsShown() then
+		again.held = true
+		again:Hide()
+		again.held = nil
+	end
+end
+
 -- ---- A new version
 
 local update
@@ -2602,7 +2698,7 @@ end
 
 -- Says so in a small window. Returns whether that was possible: one question at a time.
 function ns.ShowUpdate()
-	if picker and picker:IsShown() then
+	if picker and picker:IsShown() or again and again:IsShown() then
 		return false
 	elseif not update then
 		update = CreateFrame("Frame", "CharacterSheetsUpdate", UIParent)
@@ -2909,7 +3005,7 @@ function RefreshSidebar()
 		skin.Paint(button.label, on and C.text or C.dim)
 		skin.Paint(button.icon, on and C.text or C.dim)
 		button.count:SetText(counts[key] or "")
-		button.dot:SetShown(key == "friends" and next(ns.db.requests) ~= nil or key == "settings" and ns.NewVersion() ~= nil and not ns.db.update.skipped)
+		button.dot:SetShown(key == "friends" and ns.SharingWaits() or key == "settings" and ns.NewVersion() ~= nil and not ns.db.update.skipped)
 		if button.dot:IsShown() then
 			button.count:SetText("")
 		end

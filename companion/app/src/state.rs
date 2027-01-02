@@ -7,7 +7,7 @@ use sheets_core::friends::{self, Shared, Sheet};
 use sheets_core::google::{Google, Grant, OauthClient, SystemStore, NOTHING_CHOSEN, SHEET_GONE};
 use sheets_core::handoff;
 use sheets_core::locate::{self, AddonState, Kept, NextStep, SavedFile};
-use sheets_core::model::{Data, LiveFriend, SheetFriend, SCHEMA};
+use sheets_core::model::{Character, Data, LiveFriend, SheetFriend, PARTS, SCHEMA};
 use sheets_core::share::{checksum, data_for, tabs, Cell, Share, Tab, FOR_THE_APP, LAYOUT};
 use sheets_core::updates::{self, New, Updates};
 use sheets_core::visual::{canvases, day_text, Canvas};
@@ -40,6 +40,9 @@ struct Settings {
     shares: Vec<Share>,
     /// Every WoW account seen so far, in the order they appeared.
     accounts: Vec<Account>,
+    /// What was recorded of each character, by account. Whatever goes missing from the
+    /// game's files was lost there, because the addon never removes anything.
+    recorded: BTreeMap<String, BTreeMap<String, Recorded>>,
     friends: Vec<Friend>,
     /// How often friends' sheets are read again. 0 is never, only when asked.
     friend_minutes: Option<u64>,
@@ -74,6 +77,17 @@ struct Account {
     /// Chosen by the person. The id can be a login name, so it isn't shown in sheets.
     name: String,
     used: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+struct Recorded {
+    name: String,
+    parts: BTreeSet<String>,
+}
+
+fn recorded(data: &Data) -> BTreeMap<String, Recorded> {
+    let parts = |c: &Character| PARTS.iter().filter(|p| c.recorded(p)).map(|p| p.to_string()).collect();
+    data.characters.iter().map(|c| (c.guid.clone(), Recorded { name: c.full_name(), parts: parts(c) })).collect()
 }
 
 const PREVIEW_ROWS: usize = 14;
@@ -231,6 +245,49 @@ impl Inner {
         mine.chain(shown).chain(live).filter_map(|c| c.picture.clone()).collect()
     }
 
+    /// Characters that were recorded before and now aren't, or not as much of them: the game
+    /// was reinstalled, or its files were deleted or damaged.
+    fn lost(&self) -> Vec<String> {
+        if self.loaded.is_none() {
+            return Vec::new();
+        }
+        let used = self.settings.accounts.iter().filter(|a| a.used).filter_map(|a| self.settings.recorded.get_key_value(&a.id));
+        let lost = used.flat_map(|(id, before)| {
+            let now = self.by_account.get(id).map(recorded).unwrap_or_default();
+            before.iter().filter(move |(guid, was)| now.get(*guid).is_none_or(|is| !was.parts.is_subset(&is.parts))).map(|(_, was)| was.name.clone())
+        });
+        lost.collect()
+    }
+
+    /// The sheets to update by themselves now.
+    fn due(&self) -> Vec<String> {
+        // A sheet can be the only place that still has what was lost.
+        if !self.lost().is_empty() {
+            return Vec::new();
+        }
+        let newest = self.saved_at();
+        let waiting = |id: &str| self.retry_after.get(id).is_some_and(|t| Instant::now() < *t);
+        let shares = self.settings.shares.iter();
+        let due = shares.filter(|s| s.auto && s.sheet_id.is_some() && (s.stale || s.published_sum.is_none() || newest > s.published_at) && !waiting(&s.id));
+        due.map(|s| s.id.clone()).collect()
+    }
+
+    /// Adds what was recorded since. Returns whether there was anything.
+    fn remember(&mut self) -> bool {
+        let mut changed = false;
+        for (id, data) in &self.by_account {
+            let known = self.settings.recorded.entry(id.clone()).or_default();
+            for (guid, is) in recorded(data) {
+                let was = known.entry(guid).or_default();
+                let all = Recorded { name: is.name, parts: was.parts.union(&is.parts).cloned().collect() };
+                if *was != all {
+                    (*was, changed) = (all, true);
+                }
+            }
+        }
+        changed
+    }
+
     fn saved_at(&self) -> Option<i64> {
         self.seen.iter().filter_map(|f| seconds(f.modified?)).max()
     }
@@ -272,6 +329,8 @@ pub struct View {
     saved_at: Option<i64>,
     data: Data,
     data_error: Option<String>,
+    /// Characters whose saved data is gone, while sheets wait for an answer.
+    lost: Vec<String>,
     google_ready: bool,
     signed_in: bool,
     /// Something about how the sign-in is kept on this computer.
@@ -495,6 +554,7 @@ impl App {
             saved_at: inner.saved_at(),
             data: inner.data.clone(),
             data_error: inner.data_error.clone(),
+            lost: if inner.settings.shares.iter().any(|s| s.auto && s.sheet_id.is_some()) { inner.lost() } else { Vec::new() },
             google_ready,
             signed_in,
             sign_in_problem: SystemStore::problem(),
@@ -666,9 +726,17 @@ impl App {
         installed
     }
 
-    /// The game may have been installed after this app.
+    /// The sheets may go on with what there is now.
+    pub fn accept_lost(&self) -> Result<(), String> {
+        let mut inner = self.inner();
+        inner.settings.recorded.clear();
+        inner.remember();
+        self.save(&inner)
+    }
+
+    /// The game may have been installed after this app, or again somewhere else.
     fn find_missing_game(&self) -> bool {
-        match self.game().is_none().then(locate::find_game).flatten() {
+        match (!self.game().is_some_and(|g| g.is_dir())).then(locate::find_game).flatten() {
             Some(game) => self.set_game(game).is_ok(),
             None => false,
         }
@@ -758,7 +826,9 @@ impl App {
         let (game, before) = {
             let inner = self.inner();
             let Some(game) = inner.settings.game.clone() else { return false };
-            (game, inner.settings.addon_placed)
+            // Gone with the whole game isn't the same as taken out by someone.
+            let started_over = locate::started_over(&game, inner.settings.accounts.iter().map(|a| a.id.as_str()));
+            (game, inner.settings.addon_placed && !started_over)
         };
         let mut placed = before;
         self.look_at_files();
@@ -1258,6 +1328,7 @@ impl App {
                     discovered |= share.decide(&guid, wanted);
                 }
             }
+            discovered |= inner.remember();
             inner.combine();
             inner.loaded = Some(files.clone());
             if discovered {
@@ -1281,15 +1352,7 @@ impl App {
             if inner.loaded.as_ref() != Some(&files) || inner.data_error.is_some() {
                 return changed;
             }
-            let newest = inner.saved_at();
-            let waiting = |id: &str| inner.retry_after.get(id).is_some_and(|t| Instant::now() < *t);
-            inner
-                .settings
-                .shares
-                .iter()
-                .filter(|s| s.auto && s.sheet_id.is_some() && (s.stale || s.published_sum.is_none() || newest > s.published_at) && !waiting(&s.id))
-                .map(|s| s.id.clone())
-                .collect()
+            inner.due()
         };
         for id in due {
             let _ = self.publish_if(&id, false);
@@ -1396,6 +1459,65 @@ mod tests {
             app.update();
             assert_eq!(installed(), if manual { "93.0.0" } else { "94.0.0" });
         }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_reinstalled_game_gets_the_addon_back_and_empties_no_sheet() {
+        let folder = std::env::temp_dir().join(format!("reinstalled-{}", std::process::id()));
+        let game = folder.join("_forever_");
+        let account = game.join("WTF/Account/SOMEONE");
+        let saved = account.join("SavedVariables/CharacterSheets.lua");
+        let save = |text: &str| {
+            fs::create_dir_all(saved.parent().unwrap()).unwrap();
+            fs::write(&saved, text).unwrap();
+        };
+        let everything = include_str!("../../core/tests/data/CharacterSheets.lua");
+        let little = r#"CharacterSheetsDB = { ["characters"] = { ["Player-1-0001"] = { ["name"] = "Bram", ["surname"] = "Oakhollow", ["level"] = 60, ["scanned"] = { ["character"] = 1 } } } }"#;
+        save(everything);
+        let app = App::load(folder.clone(), "1.0.0".into());
+        {
+            let mut inner = app.inner();
+            inner.settings.game = Some(game.clone());
+            inner.settings.shares = vec![Share { id: "one".into(), name: "One".into(), sheet_id: Some("sheet".into()), ..Default::default() }];
+        }
+        // Never automatic while the app runs its checks, so this test can't reach Google.
+        let due = || {
+            (0..3).for_each(|_| {
+                app.tick();
+            });
+            let mut inner = app.inner();
+            inner.settings.shares[0].auto = true;
+            let due = !inner.due().is_empty();
+            inner.settings.shares[0].auto = false;
+            due
+        };
+        assert!(due() && app.inner().lost().is_empty() && app.keep_addon());
+
+        // Someone takes the addon out, with its data: it stays out.
+        let installed = || locate::addon_version(&game).is_some();
+        fs::remove_dir_all(game.join("Interface")).unwrap();
+        assert!(!app.keep_addon() && !installed());
+
+        // The whole game is gone, and comes back empty.
+        fs::remove_dir_all(&game).unwrap();
+        assert!(!app.keep_addon() && !due());
+        fs::create_dir_all(&game).unwrap();
+        assert!(app.keep_addon() && installed());
+        let all = app.inner().lost();
+        assert!(all.len() > 1 && !due());
+
+        // One character is back, with little. Then all of it.
+        save(little);
+        assert!(!due() && app.inner().lost() == all && app.inner().data.characters.len() == 1);
+        save(everything);
+        assert!(due() && app.inner().lost().is_empty());
+
+        // Or they go on with what there is.
+        save(little);
+        assert!(!due());
+        app.accept_lost().unwrap();
+        assert!(due());
         fs::remove_dir_all(folder).unwrap();
     }
 }

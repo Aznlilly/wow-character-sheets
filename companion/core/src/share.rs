@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The version of the app, the addon and the sheets. `versions check` sets it.
-pub const VERSION: &str = "0.29.0";
+pub const VERSION: &str = "0.30.0";
 
 /// Which tabs and columns the sheets of this app have, and how they look. Only apps read
 /// this number: each compares it with its own, so it stays a plain number that goes up.

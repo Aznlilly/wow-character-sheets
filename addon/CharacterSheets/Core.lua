@@ -1,11 +1,11 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.29.0"
+ns.version = "0.30.0"
 -- The last version that changed the addon. The app and the addon share one version, so a
 -- new one can bring the same addon, and nobody has to hear of that or type /reload.
 -- `versions check` sets it.
-ns.changed = "0.29.0"
+ns.changed = "0.30.0"
 -- Coming from a version before this one, the game has to be closed for the update:
 -- it brought new files or pictures. `versions check` sets it. For anything later a
 -- /reload is enough.
@@ -70,6 +70,34 @@ local function Upgraded(saved)
 	return copy
 end
 
+-- Friends without a name or a secret can't be reached. Anyone else stays, but gets
+-- nothing where the choice made for them is gone.
+local function Mend(db)
+	local friends = {}
+	for _, friend in pairs(db.friends) do
+		if type(friend) == "table" and type(friend.added) == "string" and type(friend.mySecret) == "string" then
+			for _, name in ipairs({ "parts", "characters", "recipes", "sums" }) do
+				friend[name] = type(friend[name]) == "table" and friend[name] or {}
+			end
+			for guid, char in pairs(friend.characters) do
+				if type(char) ~= "table" then
+					friend.characters[guid], friend.sums[guid] = nil, nil
+				elseif type(friend.sums[guid]) ~= "table" then
+					friend.sums[guid] = {}
+				end
+			end
+			if type(friend.choice) ~= "table" then
+				friend.choice = { own = { me = false } }
+			end
+			for _, name in ipairs({ "skip", "own" }) do
+				friend.choice[name] = type(friend.choice[name]) == "table" and friend.choice[name] or {}
+			end
+			friends[#friends + 1] = friend
+		end
+	end
+	db.friends = friends
+end
+
 local function InitDB()
 	if type(CharacterSheetsDB) ~= "table" then
 		ns.isNew = true
@@ -85,17 +113,22 @@ local function InitDB()
 	end
 	db.schema = db.schema or ns.schema
 	db.addonVersion = ns.version
-	db.characters = db.characters or {}
-	db.items = db.items or {}
-	db.recipes = db.recipes or {}
-	db.tooltips = db.tooltips or {}
-	db.settings = db.settings or {}
-	db.friends = db.friends or {}
-	db.requests = db.requests or {}
-	db.ignored = db.ignored or {}
-	db.removed = db.removed or {}
-	db.sheetAdds = db.sheetAdds or {}
+	-- When this saved data began. The companion app, and friends' addons, can tell by it that
+	-- it started over, such as after a reinstall. 1 is from before this was recorded.
+	db.born = db.born or ns.isNew and GetServerTime() or 1
+	-- Files can come back incomplete. Whatever doesn't have the right shape starts empty.
+	for _, name in ipairs({ "characters", "items", "recipes", "tooltips", "settings", "friends", "requests", "ignored", "removed", "stopped", "sheetAdds" }) do
+		db[name] = type(db[name]) == "table" and db[name] or {}
+	end
+	for guid, char in pairs(db.characters) do
+		if type(char) ~= "table" then
+			db.characters[guid] = nil
+		else
+			char.guid, char.scanned = char.guid or guid, type(char.scanned) == "table" and char.scanned or {}
+		end
+	end
 	ns.db = db
+	Mend(db)
 	for _, friend in ipairs(db.friends) do
 		-- From before new characters had to be added: all there are were shared.
 		if not friend.choice.seen then
@@ -217,8 +250,14 @@ function handlers.PLAYER_ENTERING_WORLD()
 	end
 end
 
-function handlers.PLAYER_REGEN_DISABLED() ns.HoldUpdate() end
-function handlers.PLAYER_REGEN_ENABLED() ns.TellAgain() end
+function handlers.PLAYER_REGEN_DISABLED()
+	ns.HoldUpdate()
+	ns.HoldBroken()
+end
+function handlers.PLAYER_REGEN_ENABLED()
+	ns.ShowBroken()
+	ns.TellAgain()
+end
 function handlers.PLAYER_LEVEL_UP()
 	ns.Queue("character", 1)
 	ns.Queue("experience", 1)

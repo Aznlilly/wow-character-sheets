@@ -50,7 +50,8 @@ function world(people) {
   const players = {}, names = {}, online = {}, sent = {}, mailbox = [], log = [], unknown = [], shown = [];
   let drop = 0;
   const wire = { change: message => [message] }; // what becomes of a message on its way
-  for (const [me, [name, shared, from]] of Object.entries(people)) {
+  const begin = me => {
+    const [name, shared, from] = people[me];
     const p = players[me] = client({ shared, from });
     Object.assign(names, { [me]: name });
     Object.assign(online, { [me]: true });
@@ -72,7 +73,9 @@ function world(people) {
       return 0;
     });
     p.run(read(__dirname, "player.lua"), "player.lua");
-  }
+    return p;
+  };
+  Object.keys(people).forEach(begin);
   const deliver = () => { for (const [to, prefix, text, from] of mailbox.splice(0)) if (online[to]) players[to].fire("CHAT_MSG_ADDON", prefix, text, "WHISPER", from, names[to]); };
   const tell = () => {
     for (const [me, line] of unknown.splice(0)) {
@@ -90,10 +93,14 @@ function world(people) {
     }
     throw new Error("The addons never stop talking");
   };
-  return { ...players, settle, deliver, sent, names, online, log, shown, wire, dropOne: () => { drop = 1; } };
+  return { ...players, reinstall: begin, settle, deliver, sent, names, online, log, shown, wire, dropOne: () => { drop = 1; } };
 }
 if (process.argv[2] === "crowd") {
   require("./crowd.js")(world, +process.argv[3] || 25, process.argv[4] === "basic");
+  return;
+}
+if (process.argv[2] === "only") {
+  process.argv.slice(3).forEach(name => require(`./${name}.js`)(world)); // "node run.js only reinstall offline"
   return;
 }
 client({ shared: true }).run(read(__dirname, "tests.lua"), "tests.lua");
@@ -106,6 +113,7 @@ require("./history.js")(world);
 require("./experience.js")(world);
 require("./quests.js")(world);
 require("./offline.js")(world);
+require("./reinstall.js")(world);
 require("./hidden.js")(world);
 require("./pace.js")(world);
 require("./update.js")(world);

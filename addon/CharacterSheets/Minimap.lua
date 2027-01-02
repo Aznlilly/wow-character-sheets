@@ -2,7 +2,7 @@
 local _, ns = ...
 
 -- This is the last file in the .toc. See Upgraded in Core.lua.
-ns.lastFile = "0.29.0"
+ns.lastFile = "0.30.0"
 
 local ICON = "Interface\\AddOns\\CharacterSheets\\Media\\logo.tga"
 local button
@@ -25,7 +25,7 @@ end
 function ns.UpdateMinimapButton()
 	if button then
 		button:SetShown(not ns.db.settings.hideMinimap)
-		button.dot:SetShown(next(ns.db.requests) ~= nil)
+		button.dot:SetShown(ns.SharingWaits())
 	end
 end
 
@@ -69,6 +69,8 @@ function ns.CreateMinimapButton()
 		GameTooltip:SetText("Character Sheets")
 		if next(ns.db.requests) then
 			GameTooltip:AddLine("Someone wants to share characters with you.", 1, 0.8, 0.3, true)
+		elseif ns.SharingWaits() then
+			GameTooltip:AddLine("A friend has to be approved again.", 1, 0.8, 0.3, true)
 		end
 		GameTooltip:AddLine("Click to open. Right-click for settings. Drag to move.", 1, 1, 1, true)
 		GameTooltip:Show()

@@ -10,6 +10,23 @@ The app, the addon, the sheets and the website share one version. Write what cha
 
 ### Sheet
 
+## 0.30.0 (2027-01-02)
+
+### App
+
+- New: after WoW was reinstalled, sheets that update by themselves keep what they have until your characters are recorded again. The app says which ones are missing, and you can let the sheets go on without them.
+- Fix: finds the game again when it was installed in another place while the app was running.
+- Fix: puts the addon back after the whole game was reinstalled. An addon you took out yourself still stays out.
+
+### Addon
+
+- New: when a friend reinstalled without a backup and adds you again, you're asked to approve the connection again. Nothing is sent before that. The same goes for your own other accounts.
+- New: after they're approved, what they shared earlier stays with you until they record it again. They can take characters back that they haven't played since.
+- Fix: a friend who started over and came back on another character showed up as a stranger.
+- Fix: removing a friend while they were offline never reached them. They kept what you had shared, and their addon asked you to share again at every login.
+- New: says so when someone stopped sharing with you, with a button to ask them again.
+- Fix: saved data that came back damaged no longer stops the addon. What's intact stays.
+
 ## 0.29.0 (2026-12-30)
 
 ### App

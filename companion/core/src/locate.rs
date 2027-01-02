@@ -161,6 +161,14 @@ pub enum Kept {
     Waiting,
 }
 
+/// Whether the game was installed anew: it's there, and none of the accounts that played
+/// have a folder in it. Removing an addon, or its data, leaves those folders.
+pub fn started_over<'a>(game: &Path, accounts: impl IntoIterator<Item = &'a str>) -> bool {
+    let folder = child(game, &["WTF", "Account"]);
+    let mut accounts = accounts.into_iter().peekable();
+    game.is_dir() && accounts.peek().is_some() && accounts.all(|id| !folder.join(id).is_dir())
+}
+
 /// Puts the addon in the game, and keeps it whole and up to date. `placed` remembers
 /// that it was there: if it's gone after that, someone removed it, and it stays away
 /// until they ask. Files someone changed stay as well, until the next version.

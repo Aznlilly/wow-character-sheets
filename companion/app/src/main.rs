@@ -36,6 +36,11 @@ fn choose_game(handle: AppHandle, app: State<App>) -> Reply<()> {
 }
 
 #[tauri::command(async)]
+fn accept_lost(app: State<App>) -> Reply<()> {
+    app.accept_lost()
+}
+
+#[tauri::command(async)]
 fn save_account(app: State<App>, id: String, name: String, used: bool) -> Reply<()> {
     app.save_account(&id, &name, used)
 }
@@ -338,7 +343,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            view, choose_game, save_account, install_addon, look_for_updates, set_update_hours, restart, sign_in, sign_out, save_share, remove_share, publish, preview, figure,
+            view, choose_game, accept_lost, save_account, install_addon, look_for_updates, set_update_hours, restart, sign_in, sign_out, save_share, remove_share, publish, preview, figure,
             open_sheet, open_link, open_quest, give_up, add_friend, refresh_friends, rename_friend, remove_friend, set_friend_minutes, autostart, set_autostart, app_menu, set_app_menu, set_quit_on_close, set_hide_in_game
         ])
         .run(context)

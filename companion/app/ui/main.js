@@ -142,6 +142,15 @@ function welcomePage() {
     h("div", {}, now < 0 ? button("Show my characters", () => go({ name: "characters" }), { kind: "main" }) : button("Look around first", () => go({ name: "characters" }), { kind: "quiet" })));
 }
 
+// ---- after a reinstall
+function lostNote() {
+  const some = state.lost.slice(0, 4).join(", ") + (state.lost.length > 4 ? ` and ${state.lost.length - 4} more` : "");
+  return h("div", { class: "note", style: { "margin-bottom": "20px" } }, svg("warn"), h("div", { class: "grow" }, h("b", {}, "Saved data is missing from the game"),
+    h("p", {}, `This happens after a reinstall. Affected: ${some}. Your sheets keep what they have until it's back.`),
+    h("p", { class: "dim" }, "Log in to each character, open their bank, a mailbox and each profession's window, then log out.")),
+    button("Update sheets anyway", () => act("lost", () => invoke("accept_lost"), "Your sheets go on with what there is now."), { disabled: busy }));
+}
+
 // ---- drawing
 let drawn = "";
 function drawMain() {
@@ -155,6 +164,7 @@ function drawMain() {
   const key = page.name + (page.guid || "") + !!draft, scrolled = key === drawn ? main.scrollTop : 0;
   drawn = key;
   main.replaceChildren(...[
+    state.lost?.length > 0 && page.name !== "welcome" && lostNote(),
     state.dataError && page.name !== "settings" && page.name !== "welcome" && h("div", { class: "note error", style: { "margin-bottom": "20px" } }, svg("warn"), state.dataError),
     character ? characterPage(character) : { characters: charactersPage, items: itemsPage, recipes: recipesPage, progress: progressPage, gold: goldPage, search: searchPage, sheets: sheetsPage, friends: friendsPage, settings: settingsPage, welcome: welcomePage }[page.name](),
   ].filter(Boolean));
