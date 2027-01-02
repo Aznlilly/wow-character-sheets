@@ -10,6 +10,21 @@ The app, the addon, the sheets and the website share one version. Write what cha
 
 ### Sheet
 
+## 0.33.0 (2027-01-02)
+
+### App
+
+- New: checks that a friend's sheet is really from that friend. If you add one friend's sheet to another friend, the app says whose it looks like and uses nothing from it until you move it, remove it, or say that it's right. Sheets that are already in the wrong place are noticed too.
+- Fix: adding a sheet you already have to another friend no longer moves it there without a word.
+
+### Addon
+
+- New: when the app finds that a sheet was added for the wrong friend, whatever that sheet confirmed in the game doesn't count any more.
+
+### Sheet
+
+- New: a hidden column by which friends who also share with you in the game recognize that the sheet is yours. Each friend only recognizes their own mark, so it tells nobody who or how many your friends are, or about other accounts.
+
 ## 0.32.0 (2027-01-02)
 
 ### App

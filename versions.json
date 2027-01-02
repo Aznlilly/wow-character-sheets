@@ -1,16 +1,16 @@
 {
-  "version": "0.32.0",
-  "layout": 23,
+  "version": "0.33.0",
+  "layout": 24,
   "parts": {
     "addon": {
-      "content": "1697f68b615d5a8593b0ce62",
+      "content": "d3c8c721b47053afaf228fe0",
       "at_start": "3a86004073239023770ea865"
     },
     "app": {
-      "content": "a3a430ca20b9a80b0f3c0d46"
+      "content": "9b5103ecbd7f640b728cd1fd"
     },
     "sheet": {
-      "content": "94bca037b27c797c00bdf468"
+      "content": "496862cb73deea2923306305"
     }
   }
 }

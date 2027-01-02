@@ -118,7 +118,7 @@ fn open_quest(handle: AppHandle, id: u32) -> Reply<()> {
 
 /// Opens Google's file window. `link` narrows it to one sheet.
 #[tauri::command(async)]
-fn add_friend(handle: AppHandle, app: State<App>, link: String, name: String, in_game: Option<String>) -> Reply<()> {
+fn add_friend(handle: AppHandle, app: State<App>, link: String, name: String, in_game: Option<String>) -> Reply<Option<String>> {
     let client = app.client().ok_or(state::NO_CLIENT)?;
     let only = match link.trim() {
         "" => None,
@@ -141,6 +141,16 @@ fn refresh_friends(app: State<App>) -> Reply<()> {
 #[tauri::command(async)]
 fn rename_friend(app: State<App>, id: String, name: String) -> Reply<()> {
     app.rename_friend(&id, &name)
+}
+
+#[tauri::command(async)]
+fn keep_sheet(app: State<App>, id: String) -> Reply<()> {
+    app.keep_sheet(&id)
+}
+
+#[tauri::command(async)]
+fn move_sheet(app: State<App>, id: String) -> Reply<()> {
+    app.move_sheet(&id)
 }
 
 #[tauri::command(async)]
@@ -360,7 +370,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             view, choose_game, accept_lost, save_account, install_addon, look_for_updates, set_update_hours, restart, sign_in, sign_out, save_share, remove_share, delete_share, recreate_share, open_trash, publish, preview, figure,
-            open_sheet, open_link, open_quest, give_up, add_friend, refresh_friends, rename_friend, remove_friend, set_friend_minutes, autostart, set_autostart, app_menu, set_app_menu, set_quit_on_close, set_hide_in_game
+            open_sheet, open_link, open_quest, give_up, add_friend, refresh_friends, rename_friend, keep_sheet, move_sheet, remove_friend, set_friend_minutes, autostart, set_autostart, app_menu, set_app_menu, set_quit_on_close, set_hide_in_game
         ])
         .run(context)
         .expect("the app could not start");

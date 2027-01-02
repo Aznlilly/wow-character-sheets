@@ -75,7 +75,8 @@ fn a_sheet_carries_only_the_public_one() {
 fn the_addon_gets_what_it_needs() {
     let data = Data { characters: vec![character()], ..Default::default() };
     let link = |accounts| Link { friend: "Pip\"]] os.exit()", in_game: None, data: &data, mine: "aa".into(), theirs: "bb".into(), secret: "cc".into(), accounts };
-    let text = links(&[link(None), link(Some(BTreeSet::from(["LOGIN#1"])))], Some("dd"));
+    let text = links(&[link(None), link(Some(BTreeSet::from(["LOGIN#1"])))], Some("dd"), &[("Mira Vale", "ee".into())]);
+    assert!(text.contains("ns.shared.wrong={{inGame=\"Mira Vale\",key=\"ee\"},}"), "{text}");
     assert!(text.contains(r#"names={"Pip Oakhollow",}"#) && text.contains("ns.shared.ownKey=\"dd\""), "{text}");
     assert!(text.contains(r#"person="Pip\"]] os.exit()""#), "{text}");
     assert!(!text.contains("LOGIN"), "folder names stay here: {text}");

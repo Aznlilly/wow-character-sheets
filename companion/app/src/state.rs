@@ -2,6 +2,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use sheets_core::connect;
+use sheets_core::whose::{whose, Added, Whose};
 use sheets_core::addon::{is_newer, version_number, Addon};
 use sheets_core::figure::{self, Figure};
 use sheets_core::friends::{self, Shared, Sheet};
@@ -49,6 +50,9 @@ struct Settings {
     /// game's files was lost there, because the addon never removes anything.
     recorded: BTreeMap<String, BTreeMap<String, Recorded>>,
     friends: Vec<Friend>,
+    /// Friends in the game that a sheet was added for, and the key of that sheet, which
+    /// turned out to be someone else's. It must not confirm them there.
+    not_theirs: Vec<NotTheirs>,
     /// The halves of the sheets' keys that stay here, by the share's id. See `connect`.
     sheet_keys: BTreeMap<String, String>,
     /// What the owner's own accounts on this computer know each other by in the game.
@@ -165,6 +169,28 @@ struct Friend {
     /// Whom in the game it was added for, by the name they were added with there.
     #[serde(default)]
     in_game: Option<String>,
+    /// The person said that it's really this friend's, whatever it looks like.
+    #[serde(default)]
+    sure: bool,
+    /// Added since the app looks whose sheet it is, so it may ask when nothing tells.
+    #[serde(default)]
+    ask: bool,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct NotTheirs {
+    in_game: String,
+    key: String,
+}
+
+/// Why a sheet may not be from the friend it was added for.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Doubt {
+    /// Whose it looks like. None when nothing tells.
+    other: Option<String>,
+    /// Who is in it, so the person can see for themselves.
+    characters: Vec<String>,
 }
 
 impl Inner {
@@ -209,7 +235,8 @@ impl Inner {
                     sources.push(handoff::Source { friend: None, account: Some(&account.name), account_id: Some(&account.id), data, sections: None, live: false, figures });
                 }
             }
-            for friend in &self.settings.friends {
+            let wrong = self.wrong_sheets();
+            for friend in self.settings.friends.iter().filter(|f| !wrong.contains(&f.id)) {
                 if let Some(shared) = self.shared.get(&friend.id) {
                     sources.push(handoff::Source { friend: Some(&friend.name), account: None, account_id: None, data: &shared.data, sections: Some(&shared.sections), live: false, figures });
                 }
@@ -225,11 +252,78 @@ impl Inner {
             let own = live.iter().filter(|(_, f, _)| f.own).flat_map(|(_, f, _)| f.dressed());
             text += &handoff::own_figures(own, figures);
         }
-        text += &handoff::links(&self.links(), self.settings.own_key.as_deref());
+        text += &handoff::links(&self.links(), self.settings.own_key.as_deref(), &self.wrong_links());
         text += &handoff::newest(&self.newest_addon, self.settings.manual_updates, self.newest_needs_close, self.restart_before.as_deref());
         let written = locate::write_shared(game, &text);
         // The game may be reading the file right now, so a failure is tried again.
         self.hand_off_at = written.is_err().then(|| Instant::now() + Duration::from_secs(30));
+    }
+
+    /// The numbers that friends in the game know the owner by. Only those who were shown a
+    /// character from an account in this sheet: for anyone else it would give away that the
+    /// sheet is from the same person.
+    fn numbers(&self, share: &Share) -> BTreeSet<&str> {
+        let accounts: BTreeSet<&str> = self.data.characters.iter().filter(|c| share.includes(c)).map(|c| c.account.as_str()).collect();
+        let files = accounts.into_iter().filter_map(|id| self.by_account.get(id));
+        files
+            .flat_map(|data| data.friends.iter().filter(|f| !f.own && f.told.iter().any(|guid| data.characters.iter().any(|c| c.guid == *guid))))
+            .flat_map(|f| f.numbers.iter().map(String::as_str))
+            .collect()
+    }
+
+    /// Whose a friend's sheet is, as far as it can be told. None while it wasn't read.
+    fn whose(&self, id: &str) -> Option<Whose> {
+        let all: Vec<Added> = self
+            .settings
+            .friends
+            .iter()
+            .filter_map(|f| Some(Added { id: &f.id, name: &f.name, in_game: f.in_game.as_deref(), shared: self.shared.get(&f.id)? }))
+            .collect();
+        let live: Vec<&LiveFriend> = self.settings.accounts.iter().filter(|a| a.used).filter_map(|a| self.by_account.get(&a.id)).flat_map(|d| &d.friends).collect();
+        Some(whose(*all.iter().find(|s| s.id == id)?, &all, &live))
+    }
+
+    /// What the person has to decide about a friend's sheet, if anything.
+    fn doubt(&self, friend: &Friend) -> Option<Doubt> {
+        if friend.sure {
+            return None;
+        }
+        let other = match self.whose(&friend.id)? {
+            Whose::Other { name, .. } => Some(name),
+            Whose::Unclear { odd } if odd || friend.ask => None,
+            _ => return None,
+        };
+        let characters = self.shared.get(&friend.id)?.data.characters.iter().map(Character::full_name).collect();
+        Some(Doubt { other, characters })
+    }
+
+    /// Sheets on the card of someone they aren't from. Nothing of them is used before the
+    /// person decided.
+    fn wrong_sheets(&self) -> BTreeSet<String> {
+        self.settings.friends.iter().filter(|f| self.doubt(f).is_some_and(|d| d.other.is_some())).map(|f| f.id.clone()).collect()
+    }
+
+    /// What those sheets could have confirmed in the game.
+    fn wrong_links(&self) -> Vec<(&str, String)> {
+        let keys = &self.settings.sheet_keys;
+        self.settings.not_theirs.iter().flat_map(|n| keys.values().filter_map(|own| Some((n.in_game.as_str(), connect::secret(own, &n.key)?)))).collect()
+    }
+
+    /// Remembers that a sheet isn't from whom it was added for, before it goes to someone else.
+    fn disown(&mut self, id: &str) {
+        let Some(friend) = self.settings.friends.iter().find(|f| f.id == id) else { return };
+        let (Some(in_game), Some(key)) = (friend.in_game.clone(), self.shared.get(id).and_then(|s| s.key.clone())) else { return };
+        let wrong = NotTheirs { in_game, key };
+        if !self.settings.not_theirs.contains(&wrong) {
+            self.settings.not_theirs.push(wrong);
+        }
+    }
+
+    /// The person says that this sheet is from that friend after all.
+    fn own_up(&mut self, id: &str) {
+        let Some(friend) = self.settings.friends.iter().find(|f| f.id == id) else { return };
+        let Some(key) = self.shared.get(id).and_then(|s| s.key.as_ref()) else { return };
+        self.settings.not_theirs.retain(|n| n.key != *key || friend.in_game.as_ref() != Some(&n.in_game));
     }
 
     /// Nothing that was read from a friend's sheet stays here, or in the game.
@@ -246,7 +340,7 @@ impl Inner {
     /// same secret once they added that one.
     fn links(&self) -> Vec<handoff::Link<'_>> {
         let mut links = Vec::new();
-        for friend in &self.settings.friends {
+        for friend in self.settings.friends.iter().filter(|f| self.doubt(f).is_none()) {
             let Some(shared) = self.shared.get(&friend.id).filter(|s| !s.edited) else { continue };
             let Some(theirs) = &shared.key else { continue };
             for share in self.settings.shares.iter().filter(|s| s.sheet_id.is_some()) {
@@ -275,8 +369,11 @@ impl Inner {
         // The owner's other accounts are read from their own files.
         let mine = |f: &LiveFriend| f.own && f.data.characters.iter().any(|c| self.by_account.values().any(|d| d.characters.iter().any(|m| m.guid == c.guid)));
         let known = all.filter(|(_, f)| !f.data.characters.is_empty() && !mine(f));
+        // A sheet on the wrong card still has the name of the friend it was added for, but
+        // whoever is in it must not get that name.
+        let wrong = self.wrong_sheets();
         let sheets: Vec<SheetFriend> =
-            self.settings.friends.iter().map(|f| SheetFriend { name: &f.name, in_game: f.in_game.as_deref(), data: self.shared.get(&f.id).map(|s| &s.data) }).collect();
+            self.settings.friends.iter().map(|f| SheetFriend { name: &f.name, in_game: f.in_game.as_deref(), data: self.shared.get(&f.id).filter(|_| !wrong.contains(&f.id)).map(|s| &s.data) }).collect();
         known
             .map(|(id, friend)| {
                 let sheet = friend.sheet_name(&sheets).map(str::to_string);
@@ -289,7 +386,8 @@ impl Inner {
     /// Everyone whose gear can be seen, so whose figure can be too.
     fn pictures(&self) -> BTreeSet<String> {
         let mine = self.data.characters.iter();
-        let friends = self.shared.values().filter(|s| s.sections.contains(&"gear")).flat_map(|s| &s.data.characters);
+        let wrong = self.wrong_sheets();
+        let friends = self.shared.iter().filter(|(id, _)| !wrong.contains(*id)).map(|(_, s)| s).filter(|s| s.sections.contains(&"gear")).flat_map(|s| &s.data.characters);
         let shown = friends.filter(|c| !c.private.iter().any(|p| p == "gear"));
         let live = self.live_friends();
         let live = live.iter().flat_map(|(_, friend, _)| friend.dressed());
@@ -447,6 +545,7 @@ struct FriendView {
     #[serde(flatten)]
     shared: Shared,
     error: Option<String>,
+    doubt: Option<Doubt>,
 }
 
 /// A friend who shares in the game, in the same shape as one with a sheet.
@@ -497,6 +596,8 @@ fn write_safely(path: &Path, text: &str) -> Result<(), String> {
 fn contents(inner: &Inner, share: &Share) -> (Vec<Tab>, Vec<Canvas>) {
     let names = inner.settings.accounts.iter().map(|a| (a.id.clone(), a.name.clone())).collect();
     let data = data_for(&inner.by_account, &inner.data, share);
+    let secret = inner.settings.sheet_keys.get(&share.id);
+    let share = &Share { marks: secret.and_then(|own| connect::marks(inner.numbers(share).into_iter(), own)), ..share.clone() };
     (tabs(&data, share, &names), canvases(&data, share, &names))
 }
 
@@ -621,10 +722,19 @@ impl App {
                 .settings
                 .friends
                 .iter()
-                .map(|f| FriendView {
-                    friend: f.clone(),
-                    shared: inner.shared.get(&f.id).cloned().unwrap_or_default(),
-                    error: inner.friend_errors.get(&f.id).cloned(),
+                .map(|f| {
+                    let doubt = inner.doubt(f);
+                    let shared = inner.shared.get(&f.id);
+                    FriendView {
+                        friend: f.clone(),
+                        shared: if doubt.as_ref().is_some_and(|d| d.other.is_some()) {
+                            Shared { title: shared.map(|s| s.title.clone()).unwrap_or_default(), ..Default::default() }
+                        } else {
+                            shared.cloned().unwrap_or_default()
+                        },
+                        error: inner.friend_errors.get(&f.id).cloned(),
+                        doubt,
+                    }
                 })
                 .collect(),
             live_friends: inner
@@ -1222,28 +1332,77 @@ impl App {
     /// Adds the sheets a person chose in Google's file window.
     /// `name` is what the person calls this friend. When empty, the sheet's name is used.
     /// `in_game` is whom in the game it is for, by the name they were added with there.
-    pub fn add_friends(&self, client: &OauthClient, grant: &Grant, name: &str, in_game: Option<&str>) -> Result<(), String> {
+    /// Returns what to look at when a sheet may be from someone else.
+    pub fn add_friends(&self, client: &OauthClient, grant: &Grant, name: &str, in_game: Option<&str>) -> Result<Option<String>, String> {
         let own: Vec<String> = self.inner().settings.shares.iter().filter_map(|s| s.sheet_id.clone()).collect();
         self.google().complete_pick(client, grant, &own)?;
         if grant.picked.is_empty() {
             return Err(NOTHING_CHOSEN.into());
         }
         let mut problems = Vec::new();
+        let mut doubts = None;
         for id in &grant.picked {
+            // It would silently leave the card it's on.
+            let there = self.inner().settings.friends.iter().find(|f| f.id == *id).map(|f| f.name.clone()).filter(|there| !name.is_empty() && there != name);
             if own.contains(id) {
                 problems.push("That's one of your own sheets. Its characters are already here.".to_string());
+            } else if let Some(there) = there {
+                problems.push(format!("You already have that sheet, from {there}, so nothing changed. If it's really from {name}, remove it there first."));
             } else if let Err(e) = self.refresh_friend(client, id, true) {
                 problems.push(e);
             } else {
-                if let Some(added) = in_game {
-                    self.inner().settings.friends.iter_mut().filter(|f| f.id == *id).for_each(|f| f.in_game = Some(added.to_string()));
-                }
-                if !name.is_empty() {
-                    self.rename_friend(id, name)?;
-                }
+                doubts = self.place(id, name, in_game)?.or(doubts);
             }
         }
-        if problems.is_empty() { Ok(()) } else { Err(problems.join(" ")) }
+        if problems.is_empty() { Ok(doubts) } else { Err(problems.join(" ")) }
+    }
+
+    /// Puts a sheet that was just read on a friend's card, and looks whether it's theirs.
+    fn place(&self, id: &str, name: &str, in_game: Option<&str>) -> Result<Option<String>, String> {
+        let mut inner = self.inner();
+        for f in inner.settings.friends.iter_mut().filter(|f| f.id == id) {
+            if let Some(added) = in_game {
+                f.in_game = Some(added.to_string());
+            }
+            if !name.is_empty() {
+                f.name = name.to_string();
+            }
+            f.ask = true;
+        }
+        inner.hand_off_at = Some(Instant::now());
+        self.save(&inner)?;
+        let Some(friend) = inner.settings.friends.iter().find(|f| f.id == id).cloned() else { return Ok(None) };
+        let doubt = inner.doubt(&friend);
+        if doubt.is_none() {
+            inner.own_up(id);
+            self.save(&inner)?;
+        }
+        Ok(doubt.map(|d| match d.other {
+            Some(other) => format!("That looks like {other}'s sheet, not {}'s. Choose what to do with it on their card.", friend.name),
+            None => format!("Is that really {}'s sheet? Have a look at their card.", friend.name),
+        }))
+    }
+
+    /// The person looked, and it is from this friend.
+    pub fn keep_sheet(&self, id: &str) -> Result<(), String> {
+        let mut inner = self.inner();
+        inner.settings.friends.iter_mut().filter(|f| f.id == id).for_each(|f| f.sure = true);
+        inner.own_up(id);
+        inner.hand_off_at = Some(Instant::now());
+        self.save(&inner)
+    }
+
+    /// Puts a sheet on the card of whoever it is from.
+    pub fn move_sheet(&self, id: &str) -> Result<(), String> {
+        let mut inner = self.inner();
+        let Some(Whose::Other { name, in_game }) = inner.whose(id) else { return Err("It can't be told any more whose sheet that is.".into()) };
+        inner.disown(id);
+        for f in inner.settings.friends.iter_mut().filter(|f| f.id == id) {
+            (f.name, f.in_game) = (name.clone(), in_game.clone());
+        }
+        inner.own_up(id);
+        inner.hand_off_at = Some(Instant::now());
+        self.save(&inner)
     }
 
     fn refresh_friend(&self, client: &OauthClient, id: &str, add: bool) -> Result<(), String> {
@@ -1276,7 +1435,7 @@ impl App {
         let at = match known {
             Some(at) => at,
             None if add => {
-                inner.settings.friends.push(Friend { id: id.to_string(), name: sheet.title.clone(), refreshed_at: None, in_game: None });
+                inner.settings.friends.push(Friend { id: id.to_string(), name: sheet.title.clone(), refreshed_at: None, in_game: None, sure: false, ask: true });
                 inner.settings.friends.len() - 1
             }
             // Removed while it was being read.
@@ -1372,6 +1531,9 @@ impl App {
 
     pub fn remove_friend(&self, id: &str) -> Result<(), String> {
         let mut inner = self.inner();
+        if inner.settings.friends.iter().any(|f| f.id == id && inner.doubt(f).is_some()) {
+            inner.disown(id);
+        }
         inner.forget_sheet(&self.folder, id);
         inner.settings.friends.retain(|f| f.id != id);
         inner.friend_errors.remove(id);
@@ -1670,6 +1832,78 @@ mod tests {
         inner.shared.get_mut("theirs").unwrap().edited = true;
         assert!(inner.links().is_empty());
         drop(inner);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_sheet_on_the_wrong_card_is_held_back_until_someone_chooses() {
+        let folder = std::env::temp_dir().join(format!("whose-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let app = App::load(folder.clone(), "1.0.0".into());
+        let character = |name: &str, account: &str| Character { guid: format!("P-{name}"), name: name.into(), account: account.into(), picture: Some(format!("eu/{name}")), ..Default::default() };
+        let data = |names: &[&str]| Data { characters: names.iter().map(|n| character(n, "")).collect(), ..Default::default() };
+        let live = |added: &str, number: &str, told: &str| LiveFriend { added: added.into(), theirs: Some(number.into()), numbers: vec![format!("{number}0")], told: vec![told.into()], data: data(&[added]), ..Default::default() };
+        // Each sheet has its owner's mark, and characters that aren't shared in the game.
+        let sheet = |number: &str, names: &[&str]| {
+            let (mut shares, mut secrets) = (vec![Share { id: "s".into(), ..Default::default() }], BTreeMap::new());
+            connect::equip(&mut shares, &mut secrets);
+            let marks = connect::marks([number].into_iter(), &secrets["s"]).unwrap();
+            Shared { key: shares[0].public_key.clone(), marks: marks.split(' ').map(str::to_string).collect(), sections: vec!["gear"], title: names[0].into(), data: data(names), ..Default::default() }
+        };
+        {
+            let mut inner = app.inner();
+            inner.settings.shares = vec![Share { id: "mine".into(), name: "Mine".into(), sheet_id: Some("mine".into()), scope: Scope::Accounts, accounts: vec!["ONE".into()], ..Default::default() }];
+            inner.settings.equip();
+            inner.settings.accounts = ["ONE", "TWO"].map(|id| Account { id: id.into(), name: id.into(), used: true }).into();
+            inner.by_account.insert("ONE".into(), Data { characters: vec![character("Main", "ONE")], friends: vec![live("Mira", "aaaaaaaa", "P-Main"), live("Pip", "bbbbbbbb", "P-Main")], ..Default::default() });
+            // Someone who only knows the other account, and the same friend from there.
+            inner.by_account.insert("TWO".into(), Data { characters: vec![character("Alt", "TWO")], friends: vec![live("Wren", "cccccccc", "P-Alt")], ..Default::default() });
+            inner.combine();
+            let share = inner.settings.shares[0].clone();
+            assert_eq!(inner.numbers(&share).into_iter().collect::<Vec<_>>(), ["aaaaaaaa0", "bbbbbbbb0"], "nothing about the other account's friends");
+            let of = |id: &str| serde_json::from_value::<Friend>(serde_json::json!({ "id": id, "name": "Mira" })).unwrap();
+            inner.settings.friends = vec![of("good"), of("bad")];
+            inner.shared.insert("good".into(), sheet("aaaaaaaa", &["Hers"]));
+            inner.shared.insert("bad".into(), sheet("bbbbbbbb", &["His", "Pip"]));
+        }
+        assert_eq!(app.place("good", "Mira", Some("Mira")).unwrap(), None);
+        assert!(app.place("bad", "Mira", Some("Mira")).unwrap().unwrap().contains("Pip's sheet, not Mira's"));
+        let seen = || {
+            let view = serde_json::to_value(app.view()).unwrap();
+            let friends: Vec<_> = view["friends"].as_array().unwrap().iter().map(|f| (f["name"].as_str().unwrap().to_string(), f["data"]["characters"].as_array().unwrap().len(), f["doubt"]["other"].as_str().map(str::to_string))).collect();
+            let live: Vec<_> = view["liveFriends"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+            (friends, live)
+        };
+        let live_names = ["Mira", "Pip", "Wren"].map(String::from).to_vec();
+        assert_eq!(seen(), (vec![("Mira".into(), 1, None), ("Mira".into(), 0, Some("Pip".into()))], live_names.clone()));
+        {
+            let inner = app.inner();
+            assert!(!inner.pictures().contains("eu/His") && inner.pictures().contains("eu/Hers"));
+            assert_eq!(inner.links().iter().map(|l| (l.in_game, l.data.characters[0].name.as_str())).collect::<Vec<_>>(), [(Some("Mira"), "Hers")]);
+        }
+
+        // To the right card: it confirms him from now on, and never her.
+        app.move_sheet("bad").unwrap();
+        assert_eq!(seen(), (vec![("Mira".into(), 1, None), ("Pip".into(), 2, None)], live_names.clone()));
+        {
+            let inner = app.inner();
+            let links = inner.links();
+            assert_eq!(links.iter().map(|l| l.in_game).collect::<Vec<_>>(), [Some("Mira"), Some("Pip")]);
+            assert_eq!(inner.wrong_links(), [("Mira", links[1].secret.clone())]);
+        }
+        assert!(app.move_sheet("bad").is_err());
+
+        // Or they insist. That takes back the other, and is kept.
+        app.place("bad", "Mira", Some("Mira")).unwrap();
+        app.keep_sheet("bad").unwrap();
+        assert_eq!(seen().0[1], ("Mira".into(), 2, None));
+        assert!(app.inner().wrong_links().is_empty() && app.inner().links().len() == 2);
+        assert!(fs::read_to_string(folder.join("settings.json")).unwrap().contains(r#""sure": true"#));
+
+        // Removed while in doubt: what it may have confirmed doesn't count.
+        app.inner().settings.friends[1].sure = false;
+        app.remove_friend("bad").unwrap();
+        assert_eq!(app.inner().wrong_links().len(), 1);
         fs::remove_dir_all(folder).unwrap();
     }
 

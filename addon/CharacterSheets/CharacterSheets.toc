@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Character Sheets
 ## Notes: Share your characters with friends: gear, bags, bank, mail, professions, recipes, raid progress, talents and reputations. See theirs next to yours and search everyone at once.
-## Version: 0.32.0
+## Version: 0.33.0
 ## IconTexture: Interface\AddOns\CharacterSheets\Media\logo.tga
 ## SavedVariables: CharacterSheetsDB
 

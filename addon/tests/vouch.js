@@ -95,6 +95,24 @@ module.exports = world => {
     C(`NS.shared.links[1].key = "${"cd".repeat(16)}"`);
   }
 
+  // ---- His sheet was added for her friend by mistake, and he plays someone by that name. Once
+  // the app knows, what it confirmed is gone. A key they have otherwise stays.
+  for (const more of [false, true]) {
+    const w = setup({ sheet: "chosen" }), { A, B } = w;
+    w.meet.A(); w.meet.B(); w.pair(); together(A, "the wrong sheet confirms");
+    w.out();
+    A(`local f = NS.db.friends[1]; check("with its key", f.keys[1] == "${KEY}" and #f.keys == 1); ${more ? `f.keys[2] = "${"cd".repeat(16)}"` : ""}
+      NS.shared.links = {}; NS.shared.wrong = { { inGame = "pip oakhollow", key = "${KEY}" }, { inGame = "Somebody Else", key = "${"cd".repeat(16)}" } }; NS.DropWrongKeys()
+      check("dropped, and only that one", ${more ? `#f.keys == 1 and f.keys[1] == "${"cd".repeat(16)}"` : "f.keys == nil"})`);
+    if (!more) {
+      const from = w.log.length; w.in_();
+      check("nothing goes to him", !w.log.slice(from).some(m => m.from === "a" && data(m) && m.text !== "B:1"));
+      A(`local f = NS.db.friends[1]; check("and the sheet can't bring it back", not NS.IsConnected(f) and not (f.keys and f.keys[1] == "${KEY}"))`);
+      passed++;
+    }
+    passed += 3;
+  }
+
   // ---- Battle.net messages from someone who doesn't know the number that was whispered.
   {
     const w = setup({ battle: true }), { A, B, log } = w;

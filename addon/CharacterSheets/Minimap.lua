@@ -2,7 +2,7 @@
 local _, ns = ...
 
 -- This is the last file in the .toc. See Upgraded in Core.lua.
-ns.lastFile = "0.32.0"
+ns.lastFile = "0.33.0"
 
 local ICON = "Interface\\AddOns\\CharacterSheets\\Media\\logo.tga"
 local button

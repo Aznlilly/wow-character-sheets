@@ -7,13 +7,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The version of the app, the addon and the sheets. `versions check` sets it.
-pub const VERSION: &str = "0.32.0";
+pub const VERSION: &str = "0.33.0";
 
 /// Which tabs and columns the sheets of this app have, and how they look. Only apps read
 /// this number: each compares it with its own, so it stays a plain number that goes up.
 /// `versions check` raises it when any of that changes, and existing sheets are then
 /// laid out again.
-pub const LAYOUT: u32 = 23;
+pub const LAYOUT: u32 = 24;
 
 /// Which characters a sheet holds.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
@@ -97,6 +97,10 @@ pub struct Share {
     pub all_characters: Option<bool>,
     /// Goes into the sheet, see `connect`. The app fills it in.
     pub public_key: Option<String>,
+    /// Tells friends from the game whose sheet it is, see `connect::marks`. Filled in for
+    /// each update.
+    #[serde(skip)]
+    pub marks: Option<String>,
     /// The sheet version it was last updated with.
     pub layout: Option<u32>,
     /// Choices saved by a newer app. Kept, so going back a version loses nothing.
@@ -230,10 +234,12 @@ fn details(data: &Data, stack: &Stack) -> Cell {
 pub const FIRST_DAY: i64 = 25_569;
 
 /// Columns that only friends' apps read. They are in the sheet, but hidden.
-pub const FOR_THE_APP: [&str; 6] = ["Icon", "Picture", PLACE, SHEET_VERSION, CONNECTION, CHECK];
+pub const FOR_THE_APP: [&str; 7] = ["Icon", "Picture", PLACE, SHEET_VERSION, CONNECTION, MARKS, CHECK];
 pub const SHEET_VERSION: &str = "Sheet version";
 /// The sheet's public key, see `connect`. Worth nothing to whoever reads it.
 pub const CONNECTION: &str = "Connection";
+/// By which friends from the game recognize whose sheet it is, see `connect::marks`.
+pub const MARKS: &str = "Recognized by";
 /// Tells friends' apps whether someone changed the sheet by hand.
 pub const CHECK: &str = "Check";
 
@@ -735,11 +741,12 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
         header: ["Character", "Gear", "Bags", "Bank", "Mail", "Professions", "Recipes", "Progress", "Talents", "Reputation", "Legacy talents", "Legacy challenges", "Gold history", "Experience", "Quest log", "Quest history", "Gold", "Last recorded", SHEET_VERSION]
             .into_iter()
             .chain(PART_TIMES.map(|(_, title)| title))
-            .chain([CONNECTION])
+            .chain([CONNECTION, MARKS])
             .collect(),
         rows: chosen
             .iter()
-            .map(|c| {
+            .enumerate()
+            .map(|(row, c)| {
                 std::iter::once(text(c.full_name()))
                     .chain(PARTS.iter().map(|part| text(state(c, part))))
                     .chain([yes_no(share.shares(c, "gold")), text(time(c.last_seen())), number(LAYOUT.into())])
@@ -747,7 +754,8 @@ pub fn tabs(data: &Data, share: &Share, names: &BTreeMap<String, String>) -> Vec
                         let there = share.shares(c, part) && c.recorded(part);
                         text(if there { time(c.part_seen(part)) } else { String::new() })
                     }))
-                    .chain([optional(&share.public_key)])
+                    // Long, so only once.
+                    .chain([optional(&share.public_key), if row == 0 { optional(&share.marks) } else { text("") }])
                     .collect()
             })
             .collect(),

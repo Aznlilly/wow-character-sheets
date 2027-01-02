@@ -353,8 +353,9 @@ function friendsPage() {
 const addSheet = typed => act("friend", async () => {
   const wanted = typed.trim(), same = f => f.name.toLowerCase() === wanted.toLowerCase();
   const game = wanted && state.liveFriends.find(same), known = game || (wanted && state.friends.find(same));
+  let look;
   try {
-    await invoke("add_friend", { link, name: known ? known.name : wanted, inGame: game ? game.added : null });
+    look = await invoke("add_friend", { link, name: known ? known.name : wanted, inGame: game ? game.added : null });
   } catch (e) {
     // It takes more than a toast to say what to do about this.
     nothingChosen = e === "No sheet was chosen.";
@@ -364,7 +365,20 @@ const addSheet = typed => act("friend", async () => {
   link = friendName = "";
   adding = false;
   sheetFor = null;
+  // It's here, but may be from someone else: its card asks.
+  if (look) throw look;
 }, "Added. It refreshes by itself from now on.");
+/** A sheet that may be from someone else than the friend it was added for. */
+function whoseSheet(f, games) {
+  const { other, characters } = f.doubt, who = characters.length > 4 ? `${characters.slice(0, 3).join(", ")} and ${characters.length - 3} more` : characters.length ? list(characters) : "nobody";
+  const keep = () => act("whose", () => invoke("keep_sheet", { id: f.id }), `It stays with ${f.name}.`);
+  return h("div", { class: "note" }, svg("warn"), h("div", { class: "grow stack", style: { gap: "10px" } },
+    h("div", {}, h("b", {}, other ? `This looks like ${other}'s sheet, not ${f.name}'s` : `Is this really ${f.name}'s sheet?`),
+      h("p", { class: "dim small" }, other ? `${who} ${characters.length === 1 ? "is" : "are"} in it. Nothing from it is used, here or in the game, until you choose.`
+        : `${who} ${characters.length === 1 ? "is" : "are"} in it. Nothing shows that it's from the same person as ${games.length ? `${games[0].added} in the game, so it doesn't confirm them there until you say yes` : "the other sheet"}. If it isn't, remove it.`)),
+    h("div", { class: "row tight" }, other && button(`Move it to ${other}`, () => act("whose", () => invoke("move_sheet", { id: f.id }), `Moved to ${other}.`), { kind: "main", disabled: busy }),
+      button(other ? `It's really ${f.name}'s` : `Yes, it's ${f.name}'s`, keep, { kind: other ? "" : "main", disabled: busy }))));
+}
 const linkField = id => h("label", { class: "field" }, h("span", {}, "Link to their sheet"), h("input", { type: "text", class: "text", id, value: link, placeholder: "Leave empty to look through your Drive", oninput: e => { link = e.target.value; } }));
 const continueButton = add => busy === "friend" ? inBrowser() : button("Continue in Google", () => { nothingChosen = false; add(); }, { kind: "main", disabled: busy });
 const theirSteps = name => steps([`${name} opens their sheet in Google, presses Share and adds the Google address you use in this app.`, "They send you the link, and you paste it here.", "In Google's window, choose that same account and confirm the sheet."]);
@@ -409,14 +423,15 @@ function friendCard(name) {
       : h("h2", { style: { "font-size": "18px" } }, name)),
       theirs.length > 0 && button("Show characters", () => { document.getElementById("find").value = query = ""; go({ name: "character", guid: theirs[0].c.guid }); }, { icon: "characters" })),
     theirs.length > 0 && h("div", { class: "chips" }, theirs.slice(0, 12).map(({ c }) => h("button", { class: "chip", style: classStyle(c), onclick: () => openCharacter(c) }, h("b", {}, fullName(c)), c.level || "")), theirs.length > 12 && h("span", { class: "chip off" }, `${theirs.length - 12} more`)),
-    all.some(f => !f.error) && partChips(shared),
+    all.some(f => !f.error && !f.doubt?.other) && partChips(shared),
+    sheets.filter(f => f.doubt).map(f => whoseSheet(f, games)),
     h("div", { class: "ways" },
       games.map(f => h("div", {}, svg("live"), h("div", {}, "In the game ", h("span", { class: "dim small" }, `as ${f.added}`)), h("span", { class: "dim small" }, `Updated ${ago(f.refreshedAt)}`))),
       sheets.map(f => h("div", {}, svg("sheet"), h("div", {}, h("span", {}, f.title || "Google Sheet"), f.newer && h("p", { class: "dim small" }, "Made with a newer version of the app. Something may be missing here until you update yours."), f.edited && !f.error && h("p", { class: "dim small" }, "Someone changed this sheet by hand, so something may be missing or wrong. It comes right by itself when your friend's app updates it."), f.error && h("p", { class: "error small" }, f.error)),
-        !f.error && h("span", { class: "dim small" }, `Read ${ago(f.refreshedAt)}`),
+        !f.error && !f.doubt?.other && h("span", { class: "dim small" }, `Read ${ago(f.refreshedAt)}`),
         button("Open", () => invoke("open_link", { link: f.id }).catch(e => toast(String(e), true)), { kind: "main small", icon: "open" }),
         button("Copy link", () => copyLink({ sheetId: f.id }), { kind: "small", icon: "link" }),
         button("Remove", () => act("unfriend", () => invoke("remove_friend", { id: f.id }), `Removed ${f.title || f.name}. They can still open sheets you shared with them.`), { kind: "quiet small danger", disabled: busy }))),
       otherWay(name, sheets, games)),
-    games.length > 0 && h("p", { class: "faint small" }, sheets.length ? "Two ways, one friend: the newest data is shown." : "To rename or remove them, open Sharing in the game."));
+    games.length > 0 && !sheets.some(f => f.doubt?.other) && h("p", { class: "faint small" }, sheets.length ? "Two ways, one friend: the newest data is shown." : "To rename or remove them, open Sharing in the game."));
 }

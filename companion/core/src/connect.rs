@@ -79,3 +79,41 @@ pub fn name(public: &str) -> String {
 pub fn own() -> Option<String> {
     random::<16>().ok().map(|b| hex(&b))
 }
+
+/// So many are in a sheet at least, and always a multiple of it.
+const STEP: usize = 32;
+/// More friends than anyone has. A cell only holds so much.
+const MOST: usize = 256;
+
+fn short(text: String) -> String {
+    hex(&Sha256::digest(text)[..8])
+}
+
+fn mark(number: &str, public: &str) -> String {
+    short(format!("friend\n{number}\n{public}"))
+}
+
+/// Says whose sheet it is, to friends who share in the game with the same person. Each
+/// friendship there has a number that only the two of them know, and the sheet gets a mark
+/// made from each. A friend recognizes theirs, and can't tell what the others are, or how
+/// many: made-up ones fill them up. One number for a person, or for each WoW account, would
+/// tell friends which characters and sheets belong together.
+pub fn marks<'a>(numbers: impl Iterator<Item = &'a str>, secret: &str) -> Option<String> {
+    let public = public(secret)?;
+    let mut all: std::collections::BTreeSet<String> = numbers.map(|n| mark(n, &public)).take(MOST).collect();
+    let size = all.len().div_ceil(STEP).max(1) * STEP;
+    // Always the same ones, so a sheet without news stays as it is.
+    for filler in 0.. {
+        if all.len() == size {
+            break;
+        }
+        all.insert(short(format!("nobody\n{filler}\n{secret}")));
+    }
+    Some(all.into_iter().collect::<Vec<_>>().join(" "))
+}
+
+/// Whether the owner of a sheet is who gave this number in the game.
+pub fn marked(marks: &[String], number: &str, public: &str) -> bool {
+    let mark = mark(number, public);
+    marks.contains(&mark)
+}

@@ -364,8 +364,9 @@ pub struct Link<'a> {
     pub accounts: Option<BTreeSet<&'a str>>,
 }
 
-/// `own` is for the owner's own accounts, which all read this file.
-pub fn links(links: &[Link], own: Option<&str>) -> String {
+/// `own` is for the owner's own accounts, which all read this file. `wrong` has secrets from
+/// sheets that turned out not to be from whom they were added for in the game.
+pub fn links(links: &[Link], own: Option<&str>, wrong: &[(&str, String)]) -> String {
     let all = list(links.iter().map(|l| {
         let mut t = Table::default();
         t.text("person", Some(l.friend)).text("inGame", l.in_game).text("mine", Some(&l.mine)).text("theirs", Some(&l.theirs)).text("key", Some(&l.secret));
@@ -376,7 +377,8 @@ pub fn links(links: &[Link], own: Option<&str>) -> String {
         t.end()
     }));
     let own = own.map(|key| format!("ns.shared.ownKey={}\n", quoted(key))).unwrap_or_default();
-    format!("ns.shared.links={all}\n{own}")
+    let wrong = list(wrong.iter().map(|(in_game, key)| format!("{{inGame={},key={}}}", quoted(in_game), quoted(key))));
+    format!("ns.shared.links={all}\nns.shared.wrong={wrong}\n{own}")
 }
 
 /// Tells the addon which version of it this app has ready, and whether the app puts

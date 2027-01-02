@@ -1496,7 +1496,39 @@ end
 
 -- The newest comes first. A friend with two accounts, or one who started over, has more.
 local MOST_KEYS = 6
+
+-- A sheet that was added for a friend in the app and turned out to be someone else's. Its
+-- owner could pass as that friend with it, so it confirms nothing, and what it confirmed
+-- before doesn't count any more.
+local function IsWrong(who, key)
+	for _, wrong in ipairs(who.added and ns.shared and ns.shared.wrong or {}) do
+		if wrong.key == key and Key(wrong.inGame) == Key(who.added) then
+			return true
+		end
+	end
+	return false
+end
+
+function ns.DropWrongKeys()
+	for _, friend in ipairs(ns.db.friends) do
+		for index = #(friend.keys or {}), 1, -1 do
+			if IsWrong(friend, friend.keys[index]) then
+				table.remove(friend.keys, index)
+			end
+		end
+		if friend.keys and #friend.keys == 0 then
+			friend.keys = nil
+		end
+		if friend.broken and IsWrong(friend, friend.broken.key) then
+			friend.broken = nil
+		end
+	end
+end
+
 local function AddKey(who, key)
+	if IsWrong(who, key) then
+		return
+	end
 	local keys = { key }
 	for _, other in ipairs(who.keys or {}) do
 		if other ~= key and #keys < MOST_KEYS then

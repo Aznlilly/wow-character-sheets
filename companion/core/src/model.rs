@@ -53,6 +53,12 @@ pub struct LiveFriend {
     pub at: Option<i64>,
     pub sections: Vec<&'static str>,
     pub data: Data,
+    /// The numbers this friend knows the owner by, and the one the owner knows them by.
+    /// Each friendship has its own, see `connect::marks`.
+    pub numbers: Vec<String>,
+    pub theirs: Option<String>,
+    /// The owner's characters they were shown, by id.
+    pub told: Vec<String>,
 }
 
 /// A friend with a sheet, as far as it takes to tell whether someone in the game is the same one.
@@ -810,7 +816,11 @@ fn live_friend(v: &Value, known: &Data) -> LiveFriend {
         sections.push("account");
     }
     let own = ["kind", "theirKind"].iter().all(|k| v.get(k).str().as_deref() == Some("own"));
-    LiveFriend { added: v.get("added").str().unwrap_or_default(), label: v.get("label").str(), own, at: v.get("at").int(), sections, data }
+    let number = |n: &String| (8..=32).contains(&n.len()) && n.bytes().all(|b| b.is_ascii_hexdigit());
+    let listed = |v: &Value| -> Vec<String> { v.entries().filter_map(|(key, _)| if let Key::Str(name) = key { Some(name.clone()) } else { None }).collect() };
+    let numbers = v.get("mySecret").str().into_iter().chain(listed(v.get("also"))).filter(number).collect();
+    let (theirs, told) = (v.get("theirSecret").str().filter(number), listed(v.get("told")));
+    LiveFriend { numbers, theirs, told, added: v.get("added").str().unwrap_or_default(), label: v.get("label").str(), own, at: v.get("at").int(), sections, data }
 }
 
 fn trees(v: &Value) -> Vec<TalentTree> {
