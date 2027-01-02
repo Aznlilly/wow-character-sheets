@@ -117,7 +117,7 @@ jobs:
           cd companion/app
           cargo tauri build --bundles appimage -- --locked
           # All but the 16 bytes of a checksum that is written into it.
-          differ=$(cmp -l -n "$(stat -c %s "$LDAI_RUNTIME_FILE")" "$LDAI_RUNTIME_FILE" ../target/release/bundle/appimage/*.AppImage | wc -l)
+          differ=$({ cmp -l -n "$(stat -c %s "$LDAI_RUNTIME_FILE")" "$LDAI_RUNTIME_FILE" ../target/release/bundle/appimage/*.AppImage || test $? = 1; } | wc -l)
           test "$differ" -le 16 || { echo "The app starts with something else: $differ bytes differ."; exit 1; }
           cd "$HOME/.cache/tauri" && sha256sum -c SHA256SUMS
       - name: It starts
