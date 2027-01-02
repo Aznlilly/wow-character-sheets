@@ -168,6 +168,22 @@ fn remove_share(app: State<App>, id: String) -> Reply<()> {
     app.remove_share(&id)
 }
 
+/// Returns whether someone may still be able to open it.
+#[tauri::command(async)]
+fn delete_share(app: State<App>, id: String) -> Reply<bool> {
+    app.delete_share(&id)
+}
+
+#[tauri::command]
+fn open_trash(handle: AppHandle) -> Reply<()> {
+    desktop::open_url(&handle, "https://drive.google.com/drive/trash")
+}
+
+#[tauri::command(async)]
+fn recreate_share(app: State<App>, id: String) -> Reply<()> {
+    app.recreate_share(&id)
+}
+
 #[tauri::command(async)]
 fn publish(app: State<App>, id: String) -> Reply<()> {
     app.publish(&id)
@@ -311,8 +327,8 @@ fn main() {
             let handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 let app = handle.state::<App>();
-                let (read, repaired) = (app.refresh_friends_when_due(), app.repair_sheets_when_due());
-                if read || repaired {
+                let (deleted, read, repaired) = (app.find_deleted_when_due(), app.refresh_friends_when_due(), app.repair_sheets_when_due());
+                if deleted || read || repaired {
                     let _ = handle.emit("changed", ());
                 }
                 std::thread::sleep(Duration::from_secs(5));
@@ -343,7 +359,7 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            view, choose_game, accept_lost, save_account, install_addon, look_for_updates, set_update_hours, restart, sign_in, sign_out, save_share, remove_share, publish, preview, figure,
+            view, choose_game, accept_lost, save_account, install_addon, look_for_updates, set_update_hours, restart, sign_in, sign_out, save_share, remove_share, delete_share, recreate_share, open_trash, publish, preview, figure,
             open_sheet, open_link, open_quest, give_up, add_friend, refresh_friends, rename_friend, remove_friend, set_friend_minutes, autostart, set_autostart, app_menu, set_app_menu, set_quit_on_close, set_hide_in_game
         ])
         .run(context)

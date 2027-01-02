@@ -232,7 +232,7 @@ function friend(id, name, minutes, sections, characters, more) {
 }
 const share = (id, name, parts, more) => ({ id, name, scope: "accounts", accounts: ["one", "two"], characters: [], skip: [], own: {}, auto: true, accountNames: false, sheetId: `demo-${id}`, title: null, publishedAt: NOW - 240, ...Object.fromEntries(PARTS.map(([key]) => [key, parts.includes(key)])), ...more });
 const EVERYTHING = PARTS.map(p => p[0]);
-const VERSION = "0.31.0";
+const VERSION = "0.32.0";
 const world = {
   game: "C:\\Games\\World of Warcraft\\_forever_", addon: "installed", addonVersion: VERSION, addonStep: null, versions: { app: VERSION, addon: VERSION }, updates: { app: null, waiting: false, needsReload: false, checkedAt: NOW - 1800, problem: null }, updateHours: 6,
   data: DATA, dataError: null, lost: [], savedAt: NOW - 130, googleReady: true, signedIn: true, shareErrors: {}, friendMinutes: 15, quitOnClose: false, hideInGame: false,
@@ -300,6 +300,7 @@ const answers = {
   },
   publish({ id }) { world.shares.find(s => s.id === id).publishedAt = Date.now() / 1000; },
   remove_share({ id }) { world.shares = world.shares.filter(s => s.id !== id); },
+  delete_share({ id }) { world.shares = world.shares.filter(s => s.id !== id); return false; },
   save_account({ id, name, used }) { Object.assign(world.accounts.find(a => a.id === id), { name, used }); },
   rename_friend({ id, name }) { world.friends.find(f => f.id === id).name = name; },
   open_quest({ id }) { window.open(`https://www.wowhead.com/forever/quest=${Number(id)}`, "_blank", "noopener"); },

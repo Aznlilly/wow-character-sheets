@@ -37,7 +37,7 @@ function sidebar() {
       oninput: e => { query = e.target.value; if (query.trim()) { page = { name: "search" }; draft = null; } else if (page.name === "search") page = { name: "characters" }; drawMain(); },
       onkeydown: e => { if (e.key === "Escape" && query) { query = ""; go({ name: "characters" }); } } }), h("kbd", {}, "Ctrl K")),
     h("nav", {}, nav("characters", "characters", "Characters"), nav("items", "items", "Items"), nav("recipes", "recipes", "Recipes"), nav("progress", "progress", "Progress"), nav("gold", "history", "Gold"),
-      nav("sheets", "sheet", "Sheets", Object.keys(state.shareErrors).length ? alarm("A sheet couldn't be updated") : count(state.shares.length)),
+      nav("sheets", "sheet", "Sheets", state.shares.some(s => s.gone) ? alarm("A sheet was deleted in Google") : Object.keys(state.shareErrors).length ? alarm("A sheet couldn't be updated") : count(state.shares.length)),
       nav("friends", "friends", "Friends", state.friends.some(f => f.error) ? alarm("A friend's sheet can't be opened") : count(friends))),
     h("div", { class: "roster" }, mine.length > 1 && caption("My accounts"), mine.map((g, i) => fold(`mine-${i}`, g.account || "My characters", g.people, true)),
       others.length > 0 && caption("Friends"),

@@ -1,9 +1,9 @@
-use sheets_core::google::{requests, Endpoints, Google, OauthClient, SignIn, TokenStore, SHEET_GONE, SIGNED_OUT};
+use sheets_core::google::{requests, Endpoints, Google, OauthClient, SignIn, TokenStore, NO_DRIVE, SHEET_GONE, SIGNED_OUT};
 use sheets_core::luadata::{parse, Value};
 use sheets_core::model::{sort_professions, Data, PARTS, Profession, Line, Stack};
 use sheets_core::addon::{is_newer, Addon};
 use sheets_core::figure::{self, Figure};
-use sheets_core::share::{Cell, Scope, Share, Tab, LAYOUT, TAB_IDS};
+use sheets_core::share::{Gone, Cell, Scope, Share, Tab, LAYOUT, TAB_IDS};
 use sheets_core::updates::{self, Updates, REPO};
 use sheets_core::visual::{canvases, Canvas, Content};
 use sheets_core::{friends, google, handoff, locate, model::Character, share};
@@ -241,7 +241,7 @@ fn fake_google(reply: fn(&str, &str) -> (u16, String)) -> (Endpoints, Log) {
             write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
         }
     });
-    let endpoints = Endpoints { auth: "https://auth.example/".into(), token: format!("{base}/token"), revoke: format!("{base}/revoke"), sheets: format!("{base}/sheets") };
+    let endpoints = Endpoints { auth: "https://auth.example/".into(), token: format!("{base}/token"), revoke: format!("{base}/revoke"), sheets: format!("{base}/sheets"), drive: format!("{base}/files") };
     (endpoints, log)
 }
 
@@ -320,6 +320,48 @@ fn explains_expired_sign_ins_and_deleted_sheets() {
     store.save("R").unwrap();
     let mut google = Google::new(endpoints, Box::new(store));
     assert_eq!(google.publish(&client(), Some("GONE"), "x", &[], &[], &mut |_| {}).unwrap_err(), SHEET_GONE);
+}
+
+#[test]
+fn deleting_a_sheet_takes_everyones_access_first() {
+    let store = Memory::default();
+    store.save("R").unwrap();
+    let (endpoints, log) = fake_google(|line, body| match line {
+        l if l.contains("/token") => working(l, body),
+        l if l.contains("pageToken=more") => (200, r#"{"permissions":[{"id":"folder","role":"writer"},{"id":"left","role":"reader"}]}"#.into()),
+        l if l.contains("/permissions?") => (200, r#"{"nextPageToken":"more","permissions":[{"id":"me","role":"owner"},{"id":"anyoneWithLink","role":"reader"}]}"#.into()),
+        l if l.contains("/permissions/folder") => (403, r#"{"error":{"message":"inherited"}}"#.into()),
+        l if l.contains("/permissions/left") => (404, "{}".into()),
+        l if l.contains("/permissions/") => (204, String::new()),
+        _ => (200, r#"{"trashed":true}"#.into()),
+    });
+    let mut google = Google::new(endpoints, Box::new(store.clone()));
+    assert_eq!(google.discard(&client(), "S"), Ok(true), "the one from a folder stays");
+    assert_eq!(google.gone(&client(), "S"), Ok(Some(Gone::Trashed)));
+    let log = log.lock().unwrap();
+    let asked: Vec<&str> = log.iter().skip(3).map(|(l, _)| l.split(['?', ' ']).next().unwrap()).collect();
+    assert_eq!(asked, ["DELETE", "DELETE", "DELETE", "PATCH", "GET"]);
+    assert_eq!(log[6].1, r#"{"trashed":true}"#);
+
+    // Someone may still be able to open it, so it isn't thrown away when Google is down.
+    let (endpoints, log) = fake_google(|line, body| match line {
+        l if l.contains("/token") => working(l, body),
+        l if l.contains("/permissions?") => (200, r#"{"permissions":[{"id":"pip","role":"reader"}]}"#.into()),
+        _ => (503, "{}".into()),
+    });
+    let mut google = Google::new(endpoints, Box::new(store.clone()));
+    assert!(google.discard(&client(), "S").is_err() && google.gone(&client(), "S").is_err());
+    assert!(log.lock().unwrap().iter().all(|(l, _)| !l.starts_with("PATCH")));
+
+    let (endpoints, _) = fake_google(|line, body| match line {
+        l if l.contains("/token") => working(l, body),
+        l if l.contains("/GONE") => (404, "{}".into()),
+        _ => (403, r#"{"error":{"message":"Google Drive API has not been used in project 1 before or it is disabled."}}"#.into()),
+    });
+    let mut google = Google::new(endpoints, Box::new(store));
+    assert_eq!(google.discard(&client(), "GONE").unwrap_err(), SHEET_GONE);
+    assert_eq!(google.gone(&client(), "GONE"), Ok(Some(Gone::Missing)));
+    assert_eq!(google.discard(&client(), "S").unwrap_err(), NO_DRIVE);
 }
 
 /// The cells Google would hand back for a published share.

@@ -10,6 +10,14 @@ The app, the addon, the sheets and the website share one version. Write what cha
 
 ### Sheet
 
+## 0.32.0 (2027-01-02)
+
+### App
+
+- New: delete a sheet from the app. Everyone you shared it with loses access right away, and it goes to your Google Drive's trash, where you can get it back for 30 days. You can also keep it in Google and only remove it here.
+- New: notices when one of your sheets was deleted in Google, and offers to create it again or remove it here. If you put it back from the trash, updates go on by themselves.
+- New: when a friend moves their sheet to the trash, what was read from it is removed here and in the game.
+
 ## 0.31.0 (2027-01-02)
 
 ### App

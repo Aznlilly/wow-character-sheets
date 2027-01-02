@@ -1,7 +1,7 @@
 -- Core: saved data, shared helpers and the event wiring.
 local ADDON, ns = ...
 
-ns.version = "0.31.0"
+ns.version = "0.32.0"
 -- The last version that changed the addon. The app and the addon share one version, so a
 -- new one can bring the same addon, and nobody has to hear of that or type /reload.
 -- `versions check` sets it.

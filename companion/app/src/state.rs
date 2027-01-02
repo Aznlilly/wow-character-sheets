@@ -5,11 +5,11 @@ use sheets_core::connect;
 use sheets_core::addon::{is_newer, version_number, Addon};
 use sheets_core::figure::{self, Figure};
 use sheets_core::friends::{self, Shared, Sheet};
-use sheets_core::google::{Google, Grant, OauthClient, SystemStore, NOTHING_CHOSEN, SHEET_GONE, TAKEN_BACK};
+use sheets_core::google::{Google, Grant, OauthClient, SystemStore, FRIEND_DELETED, NOTHING_CHOSEN, SHEET_GONE, SHEET_TRASHED, TAKEN_BACK};
 use sheets_core::handoff;
 use sheets_core::locate::{self, AddonState, Kept, NextStep, SavedFile};
 use sheets_core::model::{Character, Data, LiveFriend, SheetFriend, PARTS, SCHEMA};
-use sheets_core::share::{checksum, data_for, tabs, Cell, Scope, Share, Tab, FOR_THE_APP, LAYOUT};
+use sheets_core::share::{checksum, data_for, tabs, Cell, Gone, Scope, Share, Tab, FOR_THE_APP, LAYOUT};
 use sheets_core::updates::{self, New, Updates};
 use sheets_core::visual::{canvases, day_text, Canvas};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -29,6 +29,10 @@ const ADDON_FILE: &str = "addon.json";
 /// How often to look for new versions, unless someone chose otherwise.
 const UPDATE_HOURS: u64 = 6;
 const LOOK_ON_OPENING: Duration = Duration::from_secs(600);
+/// How often to look whether the person's sheets are still in their Drive.
+const CHECK_DELETED: Duration = Duration::from_secs(10 * 60);
+/// The same when someone comes back to the window.
+const DELETED_ON_OPENING: Duration = Duration::from_secs(20);
 const LOOK_AGAIN: Duration = Duration::from_secs(3600);
 
 #[derive(Default, Serialize, Deserialize)]
@@ -129,6 +133,7 @@ struct Inner {
     friend_errors: HashMap<String, String>,
     friends_checked: Option<Instant>,
     sheets_checked: Option<Instant>,
+    deleted_checked: Option<Instant>,
     /// What was found in a sheet the last time it was repaired.
     repaired: HashMap<String, String>,
     /// When to write the addon's copy again. None while it's up to date.
@@ -314,7 +319,7 @@ impl Inner {
         let newest = self.saved_at();
         let waiting = |id: &str| self.retry_after.get(id).is_some_and(|t| Instant::now() < *t);
         let shares = self.settings.shares.iter();
-        let due = shares.filter(|s| s.auto && s.sheet_id.is_some() && (s.stale || s.published_sum.is_none() || newest > s.published_at) && !waiting(&s.id));
+        let due = shares.filter(|s| s.auto && s.sheet_id.is_some() && s.gone.is_none() && (s.stale || s.published_sum.is_none() || newest > s.published_at) && !waiting(&s.id));
         due.map(|s| s.id.clone()).collect()
     }
 
@@ -755,6 +760,12 @@ impl App {
         if state.looked.is_some_and(|at| at.elapsed() > LOOK_ON_OPENING) {
             state.next = None;
         }
+        drop(state);
+        // They may come from deleting a sheet in the browser.
+        let mut inner = self.inner();
+        if inner.deleted_checked.is_some_and(|at| at.elapsed() > DELETED_ON_OPENING) {
+            inner.deleted_checked = None;
+        }
     }
 
     /// When someone presses the button: looks for both parts, and an addon that is
@@ -955,6 +966,7 @@ impl App {
         match inner.settings.shares.iter_mut().find(|s| s.id == id) {
             Some(stored) => {
                 share.sheet_id = stored.sheet_id.take();
+                share.gone = stored.gone;
                 share.published_at = stored.published_at;
                 share.published_sum = None;
                 share.title = stored.title.take();
@@ -964,6 +976,7 @@ impl App {
             }
             None => {
                 share.sheet_id = None;
+                share.gone = None;
                 share.published_at = None;
                 share.published_sum = None;
                 share.layout = None;
@@ -984,6 +997,97 @@ impl App {
         inner.hand_off_at = Some(Instant::now());
         inner.share_errors.remove(id);
         self.save(&inner)
+    }
+
+    /// Deletes a sheet in Google and here. Returns whether someone may still be able to open it.
+    pub fn delete_share(&self, id: &str) -> Result<bool, String> {
+        if self.sheet_id(id).is_none() {
+            return self.remove_share(id).map(|_| false);
+        }
+        self.delete_with(&self.client().ok_or(NO_CLIENT)?, id)
+    }
+
+    fn delete_with(&self, client: &OauthClient, id: &str) -> Result<bool, String> {
+        // Held until it's gone here too, so an update can't come in between.
+        let mut google = self.google();
+        let sheet = self.sheet_id(id).ok_or("That sheet was removed.")?;
+        match google.discard(client, &sheet) {
+            Ok(open) => self.remove_share(id).map(|_| open),
+            Err(e) => {
+                if e == SHEET_GONE {
+                    self.mark_gone(id, &sheet, Some(Gone::Missing));
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// Makes a new sheet in place of one that was deleted, with the same choices.
+    pub fn recreate_share(&self, id: &str) -> Result<(), String> {
+        let client = self.client().ok_or(NO_CLIENT)?;
+        self.let_go(&client, id)?;
+        self.publish(id)
+    }
+
+    /// Forgets a deleted sheet, but not one that was put back in the meantime.
+    fn let_go(&self, client: &OauthClient, id: &str) -> Result<(), String> {
+        let mut google = self.google();
+        let Some(sheet) = self.sheet_id(id) else { return Ok(()) };
+        // Without an answer there is no telling, and there shouldn't be two.
+        if google.gone(client, &sheet)?.is_none() {
+            self.mark_gone(id, &sheet, None);
+            return Ok(());
+        }
+        self.update_share(id, |s| {
+            s.sheet_id = None;
+            s.gone = None;
+            s.layout = None;
+            s.published_at = None;
+            s.published_sum = None;
+        });
+        Ok(())
+    }
+
+    /// Returns whether that is news.
+    fn mark_gone(&self, id: &str, sheet: &str, gone: Option<Gone>) -> bool {
+        let mut inner = self.inner();
+        let Some(share) = inner.settings.shares.iter_mut().find(|s| s.id == id && s.sheet_id.as_deref() == Some(sheet) && s.gone != gone) else { return false };
+        share.gone = gone;
+        // Back again: it missed what happened since.
+        share.stale |= gone.is_none();
+        inner.share_errors.remove(id);
+        inner.retry_after.remove(id);
+        if let Err(e) = self.save(&inner) {
+            inner.share_errors.insert(id.to_string(), e);
+        }
+        true
+    }
+
+    /// Looks whether any of the person's own sheets were deleted in Google, or put back.
+    /// Returns true when something changed.
+    pub fn find_deleted_when_due(&self) -> bool {
+        {
+            let mut inner = self.inner();
+            if inner.deleted_checked.is_some_and(|at| at.elapsed() < CHECK_DELETED) || inner.settings.shares.iter().all(|s| s.sheet_id.is_none()) {
+                return false;
+            }
+            inner.deleted_checked = Some(Instant::now());
+        }
+        if sheets_core::google::TokenStore::load(&SystemStore).is_none() {
+            return false;
+        }
+        self.client().is_some_and(|client| self.find_deleted(&client))
+    }
+
+    fn find_deleted(&self, client: &OauthClient) -> bool {
+        let sheets: Vec<(String, String)> = self.inner().settings.shares.iter().filter_map(|s| Some((s.id.clone(), s.sheet_id.clone()?))).collect();
+        let mut news = false;
+        for (id, sheet) in sheets {
+            let found = self.google().gone(client, &sheet);
+            // No answer says nothing about the sheet.
+            news |= found.is_ok_and(|gone| self.mark_gone(&id, &sheet, gone));
+        }
+        news
     }
 
     pub fn sheet_id(&self, id: &str) -> Option<String> {
@@ -1080,6 +1184,17 @@ impl App {
             });
             return Ok(());
         }
+        if let Some(sheet) = &share.sheet_id {
+            // Without an answer, writing to it tells enough.
+            if let Ok(gone) = google.gone(&client, sheet) {
+                self.mark_gone(id, sheet, gone);
+                match gone {
+                    Some(Gone::Trashed) => return Err(SHEET_TRASHED.into()),
+                    Some(Gone::Missing) => return Err(SHEET_GONE.into()),
+                    None => {}
+                }
+            }
+        }
         // Cleared first, so a change made during the update marks it again.
         self.update_share(id, |s| s.stale = false);
         let mut created = |sheet: &str| self.update_share(id, |s| s.sheet_id = Some(sheet.to_string()));
@@ -1095,14 +1210,9 @@ impl App {
             }
             Err(e) => {
                 self.update_share(id, |s| s.stale = true);
-                if e == SHEET_GONE {
-                    // Automatic updates stop too: a new sheet has a new link, so
-                    // making one is the person's choice.
-                    self.update_share(id, |s| {
-                        s.sheet_id = None;
-                        s.layout = None;
-                        s.auto = false;
-                    });
+                if let (true, Some(sheet)) = (e == SHEET_GONE, &share.sheet_id) {
+                    // Updates stop until the person chooses: a new sheet has a new link.
+                    self.mark_gone(id, sheet, Some(Gone::Missing));
                 }
                 Err(e)
             }
@@ -1137,7 +1247,14 @@ impl App {
     }
 
     fn refresh_friend(&self, client: &OauthClient, id: &str, add: bool) -> Result<(), String> {
-        let result = self.google().read(client, id).map(|sheet| (friends::read(id, &sheet), sheet));
+        let result = {
+            let mut google = self.google();
+            // In the trash it can still be read, but it was taken back all the same.
+            google.read(client, id).and_then(|sheet| match google.gone(client, id) {
+                Ok(Some(Gone::Trashed)) => Err(FRIEND_DELETED.to_string()),
+                _ => Ok((friends::read(id, &sheet), sheet)),
+            })
+        };
         let mut inner = self.inner();
         let known = inner.settings.friends.iter().position(|f| f.id == id);
         // What was read before their sheet was changed by hand is worth more than what's
@@ -1148,7 +1265,7 @@ impl App {
             Err(e) => {
                 // Keeps showing what was read before, unless they took it back.
                 if known.is_some() {
-                    if e == TAKEN_BACK {
+                    if e == TAKEN_BACK || e == FRIEND_DELETED {
                         inner.forget_sheet(&self.folder, id);
                     }
                     inner.friend_errors.insert(id.to_string(), e.clone());
@@ -1200,7 +1317,7 @@ impl App {
             }
             inner.sheets_checked = Some(Instant::now());
             // The others wait for the person anyway, or are about to be written.
-            inner.settings.shares.iter().filter(|s| s.auto && !s.stale && s.layout == Some(LAYOUT)).cloned().collect()
+            inner.settings.shares.iter().filter(|s| s.auto && s.gone.is_none() && !s.stale && s.layout == Some(LAYOUT)).cloned().collect()
         };
         if shares.is_empty() || sheets_core::google::TokenStore::load(&SystemStore).is_none() {
             return false;
@@ -1553,6 +1670,111 @@ mod tests {
         inner.shared.get_mut("theirs").unwrap().edited = true;
         assert!(inner.links().is_empty());
         drop(inner);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    struct SignedIn;
+    impl sheets_core::google::TokenStore for SignedIn {
+        fn load(&self) -> Option<String> { Some("R".into()) }
+        fn save(&self, _: &str) -> Result<(), String> { Ok(()) }
+        fn clear(&self) {}
+    }
+
+    /// Stands in for Google Drive: what it says about each file, and what was asked of it.
+    type Drive = Arc<Mutex<(HashMap<String, &'static str>, Vec<String>)>>;
+    fn drive() -> (Google, Drive) {
+        let drive = Drive::default();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let files = drive.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut asked = [0; 4096];
+                let size = stream.read(&mut asked).unwrap_or(0);
+                let asked = String::from_utf8_lossy(&asked[..size]).into_owned();
+                let line = asked.lines().next().unwrap_or("").to_string();
+                let mut files = files.lock().unwrap();
+                let (status, body) = if line.contains("/token") {
+                    (200, r#"{"access_token":"A","expires_in":3600}"#)
+                } else if line.contains("/permissions") {
+                    (200, r#"{"permissions":[{"id":"me","role":"owner"},{"id":"pip","role":"reader"}]}"#)
+                } else {
+                    let id = line.split(['/', '?', ' ']).nth(3).unwrap_or("").to_string();
+                    match files.0.get(&id) {
+                        Some(&"offline") => (500, "{}"),
+                        Some(about) => (200, *about),
+                        None => (404, "{}"),
+                    }
+                };
+                files.1.push(line);
+                let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            }
+        });
+        let at = |path: &str| format!("{base}/{path}");
+        let endpoints = sheets_core::google::Endpoints { auth: at("auth"), token: at("token"), revoke: at("revoke"), sheets: at("sheets"), drive: at("files") };
+        (Google::new(endpoints, Box::new(SignedIn)), drive)
+    }
+
+    #[test]
+    fn a_deleted_sheet_is_noticed_and_waits_for_a_choice() {
+        let folder = std::env::temp_dir().join(format!("deleted-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let (google, drive) = drive();
+        let app = App::load(folder.clone(), "1.0.0".into());
+        *app.google() = google;
+        let client = OauthClient { client_id: "me".into(), client_secret: None };
+        let share = |id: &str| Share { id: id.into(), name: id.into(), sheet_id: Some(format!("file-{id}")), auto: true, layout: Some(LAYOUT), ..Default::default() };
+        {
+            let mut inner = app.inner();
+            inner.settings.shares = vec![share("one"), share("two")];
+            inner.loaded = Some(Vec::new());
+        }
+        let say = |id: &str, what: &'static str| drop(drive.lock().unwrap().0.insert(id.into(), what));
+        let gone = || app.inner().settings.shares.iter().map(|s| s.gone).collect::<Vec<_>>();
+        let (here, trashed) = (r#"{"trashed":false}"#, r#"{"trashed":true}"#);
+        say("file-one", here);
+        say("file-two", here);
+        assert!(!app.find_deleted(&client) && app.inner().due() == ["one", "two"]);
+
+        say("file-one", trashed);
+        assert!(app.find_deleted(&client) && !app.find_deleted(&client));
+        assert!(gone() == [Some(Gone::Trashed), None] && app.inner().due() == ["two"]);
+        // No answer changes nothing. Put back, it goes on with what it missed.
+        say("file-one", "offline");
+        assert!(!app.find_deleted(&client) && gone()[0] == Some(Gone::Trashed));
+        assert!(app.let_go(&client, "one").is_err() && app.sheet_id("one").is_some());
+        say("file-one", here);
+        assert!(app.find_deleted(&client) && gone()[0].is_none() && app.inner().settings.shares[0].stale);
+
+        // Deleted for good. The choice is kept over a change to the sheet, and a restart.
+        drive.lock().unwrap().0.remove("file-one");
+        assert!(app.find_deleted(&client) && gone()[0] == Some(Gone::Missing));
+        let changed = Share { id: "one".into(), name: "New name".into(), ..Default::default() };
+        app.save_share(changed).unwrap();
+        assert_eq!(App::load(folder.clone(), "1.0.0".into()).inner().settings.shares[0].gone, Some(Gone::Missing));
+
+        // A new one may take its place, but not if it was put back just before.
+        say("file-one", here);
+        app.let_go(&client, "one").unwrap();
+        assert!(app.sheet_id("one").is_some() && gone()[0].is_none());
+        drive.lock().unwrap().0.remove("file-one");
+        app.let_go(&client, "one").unwrap();
+        assert!(app.sheet_id("one").is_none() && gone()[0].is_none());
+
+        // Deleting: nothing is forgotten here unless Google did it.
+        say("file-two", "offline");
+        assert!(app.delete_with(&client, "two").is_err() && app.sheet_id("two").is_some());
+        say("file-two", here);
+        drive.lock().unwrap().1.clear();
+        assert_eq!(app.delete_with(&client, "two"), Ok(false));
+        assert!(app.inner().settings.shares.iter().all(|s| s.id != "two"));
+        let asked: Vec<String> = drive.lock().unwrap().1.iter().map(|l| l.split(['?', ' ']).take(2).collect::<Vec<_>>().join(" ")).collect();
+        assert_eq!(asked, ["GET /files/file-two/permissions", "DELETE /files/file-two/permissions/pip", "PATCH /files/file-two"]);
+
+        // One Google can't find stays, so the person can choose.
+        app.inner().settings.shares.push(share("three"));
+        assert_eq!(app.delete_with(&client, "three"), Err(SHEET_GONE.into()));
+        assert_eq!(app.inner().settings.shares.last().unwrap().gone, Some(Gone::Missing));
         fs::remove_dir_all(folder).unwrap();
     }
 

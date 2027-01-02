@@ -4,7 +4,7 @@
 //! can't see anything else in the person's Drive.
 use crate::quests;
 use crate::friends::{fingerprint, plain, valid_id, with_check, Sheet};
-use crate::share::{Cell, Tab, QUEST_NUMBER, CHECK, EMPTY, FOR_THE_APP, NOT_RECORDED, NOT_SHARED, FIRST_DAY, TAB_IDS};
+use crate::share::{Cell, Gone, Tab, QUEST_NUMBER, CHECK, EMPTY, FOR_THE_APP, NOT_RECORDED, NOT_SHARED, FIRST_DAY, TAB_IDS};
 use crate::visual::{Canvas, Content, Graph, BACK, BAR, BAR_REST, REST, CANVAS_IDS, FIGURE, GRAPH_IDS};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use reqwest::blocking::{Client, Response};
@@ -22,8 +22,12 @@ const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 /// Shown whenever Google no longer accepts the saved sign-in.
 pub const SIGNED_OUT: &str = "Your Google sign-in has expired. Sign in again.";
 pub const NOTHING_CHOSEN: &str = "No sheet was chosen.";
-pub const TAKEN_BACK: &str = "This sheet isn't shared with you any more, or needs to be added again.";
-pub const SHEET_GONE: &str = "This sheet no longer exists in Google Drive. Publish again to create a new one.";
+pub const TAKEN_BACK: &str = "This sheet was deleted, isn't shared with you any more, or needs to be added again.";
+pub const FRIEND_DELETED: &str = "Your friend deleted this sheet.";
+pub const SHEET_GONE: &str = "Google can't find this sheet. It was deleted, or belongs to another Google account than the one you're signed in with.";
+pub const SHEET_TRASHED: &str = "This sheet is in your Google Drive's trash.";
+/// The Drive API isn't turned on for the Google project this copy was built with.
+pub const NO_DRIVE: &str = "This copy of the app can't delete sheets in Google. Open the sheet in Google and delete it there.";
 
 /// The identity of this app at Google, from the file Google Cloud downloads.
 #[derive(Debug, Clone, Deserialize)]
@@ -52,6 +56,8 @@ pub struct Endpoints {
     pub token: String,
     pub revoke: String,
     pub sheets: String,
+    /// Files, for what the Sheets API can't do: deleting, and noticing that it happened.
+    pub drive: String,
 }
 
 impl Default for Endpoints {
@@ -61,6 +67,7 @@ impl Default for Endpoints {
             token: "https://oauth2.googleapis.com/token".into(),
             revoke: "https://oauth2.googleapis.com/revoke".into(),
             sheets: "https://sheets.googleapis.com/v4/spreadsheets".into(),
+            drive: "https://www.googleapis.com/drive/v3/files".into(),
         }
     }
 }
@@ -322,6 +329,65 @@ impl Google {
         // What Google makes of the values was looked at when they were written.
         let whole = tabs.iter().all(|t| sheet.tabs.contains_key(&t.id)) && written_check(&sheet).is_some_and(|sum| sum == fingerprint(id, &sheet));
         Ok((!whole || !drawn).then(|| URL_SAFE_NO_PAD.encode(there.finalize())))
+    }
+
+    /// A request about one file in Drive. None when there is no such file, or none that
+    /// this sign-in may see: Google doesn't tell those apart.
+    fn file(&self, token: &str, method: reqwest::Method, path: &[&str], query: &[(&str, &str)], body: Option<Value>) -> Result<Option<Value>, String> {
+        let mut url = url::Url::parse_with_params(&self.endpoints.drive, query).map_err(|e| e.to_string())?;
+        url.path_segments_mut().map_err(|_| "That isn't a web address.")?.extend(path);
+        let mut request = self.http.request(method, url).bearer_auth(token);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let reply = request.send().map_err(offline)?;
+        if reply.status().as_u16() == 404 {
+            return Ok(None);
+        }
+        accept(reply).map(Some).map_err(|e| if e.contains("(403)") && e.contains("API has not been used") { NO_DRIVE.into() } else { e })
+    }
+
+    /// Whether a sheet was deleted. In the trash, the Sheets API still reads and writes it
+    /// as if nothing happened.
+    pub fn gone(&mut self, client: &OauthClient, id: &str) -> Result<Option<Gone>, String> {
+        let token = self.access_token(client)?;
+        Ok(match self.file(&token, reqwest::Method::GET, &[id], &[("fields", "trashed")], None)? {
+            None => Some(Gone::Missing),
+            Some(about) => (about["trashed"] == true).then_some(Gone::Trashed),
+        })
+    }
+
+    /// Moves one of the person's own sheets to their trash. Everyone else loses access
+    /// first, because Google lets them go on opening a file until the trash is emptied.
+    /// Returns whether someone may still be able to open it.
+    pub fn discard(&mut self, client: &OauthClient, id: &str) -> Result<bool, String> {
+        use reqwest::Method;
+        let token = self.access_token(client)?;
+        let (mut others, mut page) = (Vec::new(), String::new());
+        loop {
+            let mut query = vec![("fields", "nextPageToken,permissions(id,role)"), ("pageSize", "100")];
+            if !page.is_empty() {
+                query.push(("pageToken", &page));
+            }
+            let found = self.file(&token, Method::GET, &[id, "permissions"], &query, None)?.ok_or(SHEET_GONE)?;
+            let all = found["permissions"].as_array().into_iter().flatten().filter(|p| p["role"] != "owner");
+            others.extend(all.filter_map(|p| p["id"].as_str().map(str::to_string)));
+            match found["nextPageToken"].as_str() {
+                Some(next) => page = next.to_string(),
+                None => break,
+            }
+        }
+        let mut open = false;
+        for person in &others {
+            match self.file(&token, Method::DELETE, &[id, "permissions", person], &[], None) {
+                Ok(_) => {}
+                // Access that comes with a shared folder can't be taken away here.
+                Err(e) if e.contains("(403)") => open = true,
+                Err(e) => return Err(e),
+            }
+        }
+        self.file(&token, Method::PATCH, &[id], &[("fields", "trashed")], Some(json!({"trashed": true})))?.ok_or(SHEET_GONE)?;
+        Ok(open)
     }
 
     /// The values in some of a spreadsheet's tabs, and its title.

@@ -1,5 +1,5 @@
 {
-  "version": "0.31.0",
+  "version": "0.32.0",
   "layout": 23,
   "parts": {
     "addon": {
@@ -7,7 +7,7 @@
       "at_start": "3a86004073239023770ea865"
     },
     "app": {
-      "content": "3ede4e22cb95cf1ef3cef41d"
+      "content": "a3a430ca20b9a80b0f3c0d46"
     },
     "sheet": {
       "content": "94bca037b27c797c00bdf468"

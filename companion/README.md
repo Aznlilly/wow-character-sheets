@@ -10,7 +10,7 @@ Reads what the addon records, shows it, and keeps any number of Google Sheets up
 People who use the app only press "Sign in with Google". For that, the app needs one Google client of its own, built in.
 
 1. [Create a project](https://console.cloud.google.com/projectcreate).
-2. Turn on the [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com) and the [Google Picker API](https://console.cloud.google.com/apis/library/picker.googleapis.com) for it. The second is for choosing friends' sheets.
+2. Turn on three APIs for it: the [Google Sheets API](https://console.cloud.google.com/apis/library/sheets.googleapis.com), the [Google Drive API](https://console.cloud.google.com/apis/library/drive.googleapis.com) for deleting sheets and noticing deleted ones, and the [Google Picker API](https://console.cloud.google.com/apis/library/picker.googleapis.com) for choosing friends' sheets.
 3. Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press Get started. Enter a name and your email, and choose External.
 4. Under [Clients](https://console.cloud.google.com/auth/clients), create one of type "Desktop app" and download its JSON file.
 5. Save that file as `secrets/google-client.json`, then build. Git ignores everything in that folder except its README. To try it without building, put it beside `character-sheets.exe` or the AppImage instead.

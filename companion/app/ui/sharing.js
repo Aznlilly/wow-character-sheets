@@ -60,7 +60,7 @@ async function saveInSheets(sheets, c, yes) {
   const drafts = sheets.map(s => setInSheet(s, c, yes));
   if (drafts.some(d => !state.data.characters.some(o => d.on.has(o.account) && !d.skip.has(o.guid)))) throw "A sheet needs at least one character.";
   for (const d of drafts) await invoke("save_share", { share: toShare(d) });
-  if (state.signedIn) for (const s of sheets.filter(s => s.sheetId && inSheet(s, c) !== yes)) await invoke("publish", { id: s.id });
+  if (state.signedIn) for (const s of sheets.filter(s => s.sheetId && !s.gone && inSheet(s, c) !== yes)) await invoke("publish", { id: s.id });
 }
 /** Asks once about characters a sheet doesn't have yet, on accounts that are in it. */
 function newInSheets() {
@@ -141,7 +141,7 @@ async function copyLink(s) {
 }
 function sheetsPage() {
   if (draft) return editor();
-  const shares = state.shares, published = shares.filter(s => s.sheetId);
+  const shares = state.shares, published = shares.filter(s => s.sheetId && !s.gone);
   if (!state.signedIn && !shares.length) return h("div", { class: "page" }, heading("Sheets"), h("div", { class: "panel empty" }, svg("sheet"),
     h("h2", {}, "Put your characters in a Google Sheet"),
     h("p", {}, "You choose what each sheet shows and who can open it. The app makes the sheet and keeps it up to date. It can only see sheets it made, or that you picked."),
@@ -161,22 +161,57 @@ function sheetsPage() {
       state.data.characters.length ? h("div", { class: "templates" }, TEMPLATES.map(([icon, title, text, make]) =>
         h("button", { class: "template", onclick: () => { draft = make(); render(); document.getElementById("main").scrollTop = 0; } }, svg(icon), h("h2", {}, title), h("p", {}, text)))) : noCharacters()));
 }
+// The sheet that someone is about to delete.
+let deleting = null;
+const ask = id => { deleting = id; render(); document.getElementById("delete-sheet")?.scrollIntoView({ block: "nearest" }); };
+const removeHere = (s, done) => act(s.id, () => invoke("remove_share", { id: s.id }).then(() => { deleting = null; }), done);
+/** Asks first: friends lose the sheet at once. */
+function confirmDelete(s) {
+  const remove = () => act(s.id, async () => {
+    const open = await invoke("delete_share", { id: s.id });
+    deleting = null;
+    if (open) throw `${s.name} is in your Google Drive's trash, but some people can still open it, maybe through a shared folder. Empty the trash to end that.`;
+  }, s.sheetId ? `${s.name} is in your Google Drive's trash.` : `${s.name} is deleted.`);
+  return h("div", { class: "note", id: "delete-sheet" }, svg("trash"), h("div", { class: "grow stack", style: { gap: "10px" } },
+    h("div", {}, h("b", {}, `Delete ${s.name}?`), h("p", { class: "dim small" }, s.sheetId
+      ? "Everyone you shared it with loses access right away. It goes to your Google Drive's trash, where you can get it back for 30 days. You'd have to share it again."
+      : "It isn't in Google yet, so only your choices for it are lost."),
+      h("p", { class: "dim small" }, "Sharing in the game goes on, except with friends who get the same as this sheet there. They get nothing until you choose again."),
+      s.sheetId && !state.signedIn && h("p", { class: "small error" }, "Sign in to Google to delete it there.")),
+    h("div", { class: "row tight" }, button(busy === s.id ? "Deleting…" : "Delete sheet", remove, { kind: "main", disabled: busy || s.sheetId && !state.signedIn }),
+      s.sheetId && button("Keep it in Google, only remove it here", () => removeHere(s, "Removed here. The sheet is still in your Google Drive, and people you shared it with can still open it."), { disabled: busy }),
+      button("Cancel", () => { deleting = null; render(); }, { kind: "quiet", disabled: busy }))));
+}
+/** A sheet that was deleted in Google: make it again, or remove it here too. */
+function goneNote(s) {
+  const trashed = s.gone === "trashed";
+  return h("div", { class: "note" }, svg("warn"), h("div", { class: "grow stack", style: { gap: "10px" } },
+    h("div", {}, h("b", {}, trashed ? "You deleted this sheet in Google" : "Google can't find this sheet"), h("p", { class: "dim small" }, trashed
+      ? "It's in your Google Drive's trash. Put it back there and updates go on. Until the trash is emptied, people you shared it with can still open it."
+      : "It was deleted for good, or it belongs to another Google account than the one you're signed in with."),
+      h("p", { class: "dim small" }, "If you create it again, it keeps your choices but gets a new link, so you have to share it again.")),
+    h("div", { class: "row tight" }, button(busy === s.id ? "Creating…" : "Create it again", () => act(s.id, () => invoke("recreate_share", { id: s.id }), `${s.name} is ready. Share the new link with your friends.`), { kind: "main", disabled: busy || !state.signedIn }),
+      button("Remove it here too", () => removeHere(s, `Removed ${s.name}.`), { icon: "trash", disabled: busy }),
+      trashed && button("Open the trash", () => invoke("open_trash").catch(e => toast(String(e), true)), { kind: "quiet", icon: "open" }))));
+}
 function sheetCard(s) {
   const d = toDraft(s), chosen = state.data.characters.filter(c => d.on.has(c.account) && !d.skip.has(c.guid)), error = state.shareErrors[s.id];
   const names = state.accounts.filter(a => d.on.has(a.id)).map(a => a.name);
   const parts = PARTS.map(([key]) => key).filter(key => d.differ ? names.length && state.accounts.some(a => d.on.has(a.id) && (d.own[a.id] || d.parts).has(key)) : d.parts.has(key));
-  const status = error ? ["bad", error] : !s.sheetId ? ["warn", "Not in Google yet"] : [s.auto && state.signedIn ? "good" : "", `Updated ${ago(s.publishedAt)}${s.auto ? "" : ". Only updates when you ask"}`];
+  const status = s.gone ? ["warn", "Deleted in Google"] : error ? ["bad", error] : !s.sheetId ? ["warn", "Not in Google yet"] : [s.auto && state.signedIn ? "good" : "", `Updated ${ago(s.publishedAt)}${s.auto ? "" : ". Only updates when you ask"}`];
   return h("section", { class: "panel stack" },
-    h("div", { class: "row" }, h("div", { class: "grow" }, h("h2", { style: { "font-size": "18px" } }, s.name), h("div", { class: `row tight small ${error ? "error" : "dim"}` }, h("span", { class: `dot ${status[0]}` }), status[1])),
-      s.sheetId ? [button("Open", () => invoke("open_sheet", { id: s.id }).catch(e => toast(String(e), true)), { kind: "main", icon: "open" }), button("Copy link", () => copyLink(s), { icon: "link" })]
+    h("div", { class: "row" }, h("div", { class: "grow" }, h("h2", { style: { "font-size": "18px" } }, s.name), h("div", { class: `row tight small ${error && !s.gone ? "error" : "dim"}` }, h("span", { class: `dot ${status[0]}` }), status[1])),
+      s.gone ? [] : s.sheetId ? [button("Open", () => invoke("open_sheet", { id: s.id }).catch(e => toast(String(e), true)), { kind: "main", icon: "open" }), button("Copy link", () => copyLink(s), { icon: "link" })]
         : button(busy === s.id ? "Creating…" : "Create in Google", () => act(s.id, () => invoke("publish", { id: s.id }), `${s.name} is ready.`), { kind: "main", disabled: busy || !state.signedIn }),
-      button("Edit", () => { draft = toDraft(s); render(); }, { icon: "edit" }),
-      s.sheetId && button("", () => act(s.id, () => invoke("publish", { id: s.id }), `${s.name} is up to date.`), { kind: "quiet square", icon: "refresh", title: "Update now", disabled: busy || !state.signedIn })),
+      !s.gone && button("Edit", () => { draft = toDraft(s); render(); }, { icon: "edit" }),
+      s.sheetId && !s.gone && button("", () => act(s.id, () => invoke("publish", { id: s.id }), `${s.name} is up to date.`), { kind: "quiet square", icon: "refresh", title: "Update now", disabled: busy || !state.signedIn }),
+      !s.gone && button("", () => ask(s.id), { kind: "quiet square danger", icon: "trash", title: "Delete this sheet", disabled: busy })),
+    s.gone ? goneNote(s) : deleting === s.id && confirmDelete(s),
     h("div", { class: "row", style: { gap: "14px" } }, h("div", { class: "row tight" }, chosen.slice(0, 8).map(c => crest(c, "xs"))),
       h("span", { class: "dim small" }, [plural(chosen.length, "character"), manyAccounts() && (names.length === state.accounts.length ? "all WoW accounts" : list(names))].filter(Boolean).join(", "))),
     partChips(parts),
     d.differ && h("p", { class: "faint small" }, "Some accounts share less than others."),
-    copied === s.id && h("div", { class: "note" }, svg("share"), h("div", { class: "grow" }, h("b", {}, "The link alone doesn't let anyone in"),
+    copied === s.id && !s.gone && h("div", { class: "note" }, svg("share"), h("div", { class: "grow" }, h("b", {}, "The link alone doesn't let anyone in"),
       steps(["Press Open, then Share at the top right in Google.", "Add the Google address your friend uses in this app. Viewer is enough.", "Send them the link."])),
       button("", () => { copied = null; render(); }, { kind: "quiet square small", icon: "close", title: "Close" })));
 }
@@ -288,8 +323,8 @@ function editor() {
           d.sheetId && h("p", { class: "faint small" }, "This changes the name here. To rename the file itself, open it in Google.")),
         characters, parts,
         h("section", { class: "panel" }, option("auto", null, "Keep it up to date", "Updates the sheet when the game saves something new.", d.auto, yes => { d.auto = yes; render(); })),
-        d.sheetId && h("p", { class: "faint small" }, "What you turn off is removed from the sheet. People who can edit it can still find it in Google's version history. To take the whole sheet back from someone, open it in Google, press Share and remove them."),
-        d.id && h("div", {}, button("Stop updating and remove from this app", () => { const id = d.id; draft = null; act("remove", () => invoke("remove_share", { id }), "Removed here. The sheet is still in your Google Drive, and people you shared it with can still open it."); }, { kind: "quiet danger", icon: "trash", disabled: busy }))),
+        d.sheetId && h("p", { class: "faint small" }, "What you turn off is removed from the sheet. People who can edit it can still find it in Google's version history. To take the whole sheet back from one person, open it in Google, press Share and remove them. To take it back from everyone, delete it."),
+        d.id && h("div", {}, button("Delete this sheet", () => { draft = null; ask(d.id); }, { kind: "quiet danger", icon: "trash", disabled: busy }))),
       h("div", { class: "stack" }, h("div", { class: "row" }, h("h2", { class: "grow" }, "What people will see")), paper(),
         h("p", { class: "faint small" }, "New sheets are private. To share one, open it in Google, press Share and add your friend's Google address. Then send them the link."))),
     now && h("div", { class: "note pending" }, h("div", { class: "grow" }, h("b", {}, "Not applied yet"), h("p", { class: "dim small" },

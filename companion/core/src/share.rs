@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// The version of the app, the addon and the sheets. `versions check` sets it.
-pub const VERSION: &str = "0.31.0";
+pub const VERSION: &str = "0.32.0";
 
 /// Which tabs and columns the sheets of this app have, and how they look. Only apps read
 /// this number: each compares it with its own, so it stays a plain number that goes up.
@@ -26,6 +26,16 @@ pub enum Scope {
     /// Only those in `characters`. The default, so a missing choice shares nobody.
     #[default]
     Characters,
+}
+
+/// What happened to a sheet that isn't in the person's Google Drive any more.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Gone {
+    /// It can still be put back.
+    Trashed,
+    /// Deleted for good, or it belongs to another Google account.
+    Missing,
 }
 
 /// One Google Sheet, with its own choice of characters and sections.
@@ -71,6 +81,9 @@ pub struct Share {
     /// Update the sheet whenever the game saves new data.
     pub auto: bool,
     pub sheet_id: Option<String>,
+    /// It was deleted in Google. Nothing is written until the person chooses what to do,
+    /// or puts it back.
+    pub gone: Option<Gone>,
     /// The Google file's name, when it has to differ from `name`: people the
     /// sheet is shared with can see it.
     pub title: Option<String>,
